@@ -1315,16 +1315,22 @@ const Capture* Editor::row(int i) const {
 void Editor::timerCallback() {
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
     auto fresh=proc.latest();
-    const int cursor=proc.playedSamples.load();
+    bool playbackChanged=false;
+    if(auto snapshot=proc.playbackSnapshot()) {
+        playbackChanged=snapshot->clip!=playingClip || snapshot->cursor!=lastUiCursor;
+        playingClip=std::move(snapshot->clip);
+        lastUiCursor=snapshot->cursor;
+    }
+    const int cursor=lastUiCursor;
     const auto tempo=proc.tempo();
     auto& controls=proc.getParameters();
-    bool dirty=fresh!=active||cursor!=lastUiCursor||tempo!=lastUiTempo||aiming||draggingBag>=0||draggingTarget>=0;
+    bool dirty=fresh!=active||playbackChanged||tempo!=lastUiTempo||aiming||draggingBag>=0||draggingTarget>=0;
     if(uiParams.size()!=size_t(controls.size())) uiParams.assign(size_t(controls.size()),-1.f);
     for(int i=0;i<controls.size();++i) {
         const auto v=controls[i]->getValue();
         if(v!=uiParams[size_t(i)]) {uiParams[size_t(i)]=v;dirty=true;}
     }
-    lastUiCursor=cursor;lastUiTempo=tempo;
+    lastUiTempo=tempo;
     if(clubOn) {
         const auto replay=proc.latestClub();
         if(replay!=clubReplay) {clubReplay=replay;clubView=proc.currentClub();dirty=true;}
@@ -1382,10 +1388,10 @@ void Editor::timerCallback() {
     if(laneOn && !clubOn) {
         refreshLaneInspector(p.lane);
         if(panel==Panel::cell) refreshCellFx(p.lane);
-        const bool isBreak=active && active->id==proc.audibleClip.load() && active->take.breakScene &&
-                           cursor>=0 && double(cursor)/active->take.rate>=active->take.breakAt;
+        const bool isBreak=laneDragSlot<0 && playingClip && playingClip->take.breakScene &&
+                           cursor>=0 && double(cursor)/playingClip->take.rate>=playingClip->take.breakAt;
         if(isBreak!=relayShowing) {
-            relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;laneDragSlot=-1;dirty=true;
+            relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;dirty=true;
         }
         undoDice.setEnabled(!busy && proc.canUndoRoll());
         for(int i=1;i<=16;++i) handoff.setItemEnabled(i+1,i<=p.lane.count());
@@ -1398,10 +1404,10 @@ void Editor::timerCallback() {
     }
     auto preceding=status;
     status=busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
-        (active && active->take.lane.enabled?"QUEUED / NEXT BEAT":active && active->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
-        cursor>=0&&proc.audibleClip.load()>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):pullingTable()?"RELEASE TO FIRE":"READY";
+        (playingClip && playingClip->take.lane.enabled?"QUEUED / NEXT BEAT":playingClip && playingClip->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
+        cursor>=0&&playingClip&&playingClip->id>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):pullingTable()?"RELEASE TO FIRE":"READY";
     if(clubOn) {
-        const bool clubPlaying=cursor>=0 && clubReplay && proc.audibleClip.load()==clubReplay->clip->id &&
+        const bool clubPlaying=cursor>=0 && clubReplay && playingClip==clubReplay->clip &&
             double(cursor)/clubReplay->clip->take.rate<clubReplay->clip->take.scene.stop;
         status=busy?"PREPARING SHOT":aiming?"RELEASE TO SHOOT":clubPlaying?"BALLS IN PLAY":clubView.won?"TABLE CLEARED":"READY";
     }
@@ -1608,7 +1614,7 @@ void Editor::mouseDrag(const MouseEvent& e) {
         const auto delta=laneDragY-e.position.y;
         if(e.getDistanceFromDragStart()>4 && std::abs(delta)>2.f) {
             proc.setLaneGain(laneDragSlot,jlimit(-36.f,6.f,laneDragDb+delta*.25f));
-            refreshLaneInspector(proc.params().lane);repaint();
+            refreshLaneInspector(proc.params().lane);repaint(77,285,582,245);
         }
         return;
     }
@@ -1627,7 +1633,7 @@ void Editor::mouseUp(const MouseEvent& e) {
     if(draggingTarget>=0) {
         draggingTarget=-1;setMouseCursor(MouseCursor::NormalCursor);repaint();return;
     }
-    if(laneDragSlot>=0) {laneDragSlot=-1;return;}
+    if(laneDragSlot>=0) {laneDragSlot=-1;timerCallback();return;}
     if(draggingBag>=0) {draggingBag=-1;return;}
     if(!aiming) return;
     const auto pull=aimOrigin-e.position;
@@ -1655,20 +1661,20 @@ void Editor::drawTable(Graphics& g,bool relay) {
     g.drawImageAt(tableTexture,0,0);
     g.saveState();
     g.reduceClipRegion(frame.expanded(1.f).toNearestInt());
-    int pos=proc.playedSamples.load(), id=proc.audibleClip.load();
-    double t=relay?std::max(0.,double(lastUiCursor)/active->take.rate-active->take.breakAt):
-        active && !active->take.lane.enabled && active->id==id && pos>=0?double(pos)/active->take.rate:-1;
-    const Scene* playback=active?(relay?active->take.breakScene.get():&active->take.scene):nullptr;
+    const auto* take=playingClip && playingClip->id>0 && lastUiCursor>=0?&playingClip->take:nullptr;
+    const Scene* playback=take?(relay?take->breakScene.get():take->lane.enabled?nullptr:&take->scene):nullptr;
+    double t=playback?double(lastUiCursor)/take->rate:-1.;
+    if(relay && playback) t=std::max(0.,t-take->breakAt);
     auto p=proc.params();
     const double soundTime=t;
     const bool showImpact=proc.get("impactui")>.5;
-    if(t>=0 && active->take.anchor>0.) t=std::min(t/active->take.anchor,1.)*playback->stop;
+    if(t>=0 && take->anchor>0.) t=std::min(t/take->anchor,1.)*playback->stop;
     auto sink=[&](size_t i,V original) {
         if(t<0||playback->bodies.empty()) return std::make_pair(original,1.f);
         const auto& scene=*playback;
         const auto gone=scene.gone[i];
         if(t<gone) return std::make_pair(original,1.f);
-        const double span=.13*(active->take.anchor>0.?std::max(1.,scene.stop/active->take.anchor):1.);
+        const double span=.13*(take->anchor>0.?std::max(1.,scene.stop/take->anchor):1.);
         const double f=std::clamp((t-gone)/span,0.,1.);
         const auto to=scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
         return std::make_pair(original+(to-original)*f,float(1.-f*f));
@@ -1763,7 +1769,7 @@ void Editor::drawTable(Graphics& g,bool relay) {
         drawCue(g,origin,direction,ray,p.power,pullingTable());
     }
     if(soundTime>=0 && showImpact) {
-        const auto& list=relay?active->take.breakVisuals:active->take.visuals;
+        const auto& list=relay?take->breakVisuals:take->visuals;
         const auto lo=std::lower_bound(list.begin(),list.end(),soundTime-.28,[](const auto& e,double t){return e.t<t;});
         auto it=std::upper_bound(lo,list.end(),soundTime,[](double t,const auto& e){return t<e.t;});
         int budget=12, inspected=0;
@@ -1779,17 +1785,17 @@ void Editor::drawTable(Graphics& g,bool relay) {
     g.restoreState();
 }
 void Editor::drawLane(Graphics& g,const Params& p) {
-    const int cursor=proc.playedSamples.load();
-    const bool showingTake=active && active->take.lane.enabled && active->id==proc.audibleClip.load() && cursor!=-1;
+    const int cursor=lastUiCursor;
+    const bool showingTake=playingClip && playingClip->take.lane.enabled && cursor!=-1;
     const auto& lane=p.lane;
     const auto audible=laneAudibility(lane);
     const int count=lane.count(), perBeat=int(std::lround(1./lane.beatStep()));
-    const bool sameGrid=showingTake && active->take.lane.count()==count && active->take.lane.division==lane.division;
-    const double time=sameGrid&&cursor>=0?double(cursor)/active->take.rate:-1.;
-    const double bpm=showingTake?active->take.laneBpm:std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
+    const bool sameGrid=showingTake && playingClip->take.lane.count()==count && playingClip->take.lane.division==lane.division;
+    const double time=sameGrid&&cursor>=0?double(cursor)/playingClip->take.rate:-1.;
+    const double bpm=showingTake?playingClip->take.laneBpm:std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
     const double span=count*lane.beatStep()*60./bpm;
     auto now=view(laneStart);
-    if(time>=0) now=view(at(active->take.scene,std::min(time,span)));
+    if(time>=0) now=view(at(playingClip->take.scene,std::min(time,span)));
     auto end=view(laneEnd);
     if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
     g.drawImageAt(laneTexture,0,0);
@@ -1864,7 +1870,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         if(replaced) g.endTransparencyLayer();
     }
     if(time>=0 && proc.get("impactui")>.5) {
-        const auto& marks=active->take.visuals;
+        const auto& marks=playingClip->take.visuals;
         int budget=8;
         for(auto it=marks.rbegin();it!=marks.rend()&&budget>0;++it) {
             const auto age=time-it->t;
@@ -1912,18 +1918,19 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
     if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
     g.drawImageAt(laneTexture,0,0);
     displayTitle(g,"Drum Rack",{77,146,166,36},24.f);
-    const auto bpm=std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
+    const bool playingLane=playingClip && playingClip->take.lane.enabled;
+    const auto bpm=playingLane?playingClip->take.laneBpm:std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
     word(g,fmt(bpm,1)+" BPM  /  "+fmt(count*lane.beatStep(),2)+" BEATS",{470,155,179,23},11,chalk,Justification::centredRight,true);
     word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"DIVISION",{183,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"SWING",{415,178,66,16},10,dim,Justification::centredLeft,true);
     word(g,lane.drumsEnabled?"CLICK A PAD TO TOGGLE EACH HIT":"DRUM LAYER OFF / CLICK A PAD TO ENABLE",{77,226,565,20},10,lane.drumsEnabled?dim:gold);
     int play=-1;
-    if(active && active->take.lane.enabled && active->take.lane.drumsEnabled && lastUiCursor>=0 &&
-        active->id==proc.audibleClip.load() && active->take.lane.count()==count) {
-        const auto& last=active->take.lane;
-        const auto t=double(lastUiCursor)/active->take.rate;
-        const auto step=last.beatStep()*60./active->take.laneBpm;
+    if(playingLane && playingClip->take.lane.drumsEnabled && lastUiCursor>=0 &&
+        playingClip->take.lane.count()==count && playingClip->take.lane.division==lane.division) {
+        const auto& last=playingClip->take.lane;
+        const auto t=double(lastUiCursor)/playingClip->take.rate;
+        const auto step=last.beatStep()*60./bpm;
         if(t<count*step) for(int i=0;i<count;++i) if(t>=step*last.gridIndex(i)) play=i;
     }
     const Colour accents[]{gold,pink,mint,ink[0]};
@@ -1951,7 +1958,7 @@ void Editor::drawClub(Graphics& g) {
     if(!tableTexture.isValid()) tableTexture=makeTableTexture();
     g.drawImageAt(tableTexture,0,0);
     double time=-1.;
-    if(clubReplay && proc.audibleClip.load()==clubReplay->clip->id && lastUiCursor>=0)
+    if(clubReplay && playingClip==clubReplay->clip && lastUiCursor>=0)
         time=double(lastUiCursor)/clubReplay->clip->take.rate;
     const Scene* sc=clubReplay?&clubReplay->clip->take.scene:nullptr;
     const bool moving=sc&&time>=0&&time<sc->stop;
@@ -2143,7 +2150,8 @@ void Editor::paint(Graphics& g) {
         const bool hasBreak=p.lane.handoff>0 && p.lane.handoff<=p.lane.count();
         word(g,hasBreak?"RELAY: GRID HANDS OFF TO THE PHYSICAL RACK.":"BREAK @ SENDS THE CUE INTO THE RACK.",
              {741,280,274,23},10,hasBreak?gold:dim);
-        word(g,"TEMPO IS CAPTURED WHEN YOU PRESS PLAY.",{741,330,274,23},10,dim);
+        word(g,p.sync?"HOST TEMPO IS READ WHEN YOU PRESS PLAY.":"MANUAL BPM CAN CHANGE DURING PLAYBACK.",
+             {741,330,274,23},10,dim);
         if(p.lane.handoff>p.lane.count())
             word(g,"BREAK STEP IS OUTSIDE THIS GRID.",{741,356,274,22},10,gold);
     }
@@ -2176,7 +2184,7 @@ void Editor::paint(Graphics& g) {
         auto& c=*item;
         const Rectangle<float> rowBounds(40.f,y+1.f,649.f,27.f);
         const bool current=previews[size_t(i)].getToggleState() ||
-            (c.sourceClip>0 && lastUiCursor>=0 && proc.audibleClip.load()==c.sourceClip);
+            (c.sourceClip>0 && playingClip && lastUiCursor>=0 && playingClip->id==c.sourceClip);
         g.setColour(current?Colour(0xff2a4534):Colour(0xff152019));g.fillRoundedRectangle(rowBounds,5.f);
         if(takeArrival>=0. && page==0 && i==0) {
             const auto t=float(jlimit(0.,1.,(Time::getMillisecondCounterHiRes()-takeArrival)/430.));

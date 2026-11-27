@@ -33,6 +33,7 @@ template<class F> void forEachLaneMixerId(F&& f) {
     for(const auto& ids:kDrumRowMixIds) for(auto* id:ids) f(id);
 }
 template<class F> void forEachLiveLaneParameter(F&& f) {
+    f("sync");f("bpm");
     forEachLaneSoundId(f);
     forEachLanePresetDrumId(f);
     forEachLaneMixerId(f);
@@ -172,6 +173,12 @@ Processor::~Processor() {
     session.deleteRecursively();
 }
 std::shared_ptr<const Clip> Processor::latest() const {ScopedLock l(meta); return lastClip;}
+std::optional<PlaybackSnapshot> Processor::playbackSnapshot() {
+    const SpinLock::ScopedTryLockType lock(audioGate);
+    if(!lock.isLocked()) return std::nullopt;
+    if(!active || active->playGeneration!=playGeneration.load()) return PlaybackSnapshot{};
+    return PlaybackSnapshot{next,playedSamples.load()};
+}
 std::vector<Capture> Processor::history() const {ScopedLock l(meta); return captures;}
 size_t Processor::takeCount() const {ScopedLock l(meta); return captures.size();}
 void Processor::stop() {
@@ -195,9 +202,11 @@ bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,b
                 fadingLane=next;
                 fadeCursor=cursor;
                 fadeLength=fadeRemaining=std::max(1,int(hostRate.load()*.005));
-                const auto seconds=std::fmod(cursor,double(active->loopSamples))/active->take.rate;
-                cursor=std::fmod(seconds*clip->take.rate,double(clip->loopSamples));
-            }
+                const auto samplesPerBeatRatio=(clip->take.rate/active->take.rate)*
+                    (active->take.laneBpm/clip->take.laneBpm);
+                const auto oldPhase=std::fmod(cursor,double(active->loopSamples));
+                cursor=std::fmod(oldPhase*samplesPerBeatRatio,double(clip->loopSamples));
+            } else if(!clip->sync) queued=false;
             next.swap(clip);
             active=next.get();
             audibleClip.store(active->id);
@@ -224,10 +233,10 @@ void Processor::parameterChanged(const String&,float) {
     laneEditRevision.fetch_add(1,std::memory_order_relaxed);
 }
 void Processor::timerCallback() {
-    if(stepLaneEnabled->load()<=.5f || busy.load()) return;
+    if(stepLaneEnabled->load()<=.5f || busy.load() || laneRefreshPending.load()) return;
     const auto playing=runningLane();
     if(playing && playing->laneRevision!=laneEditRevision.load(std::memory_order_relaxed))
-        queueLanePlayback(playing->laneRenderSeed,true);
+        queueLanePlayback(playing->laneRenderSeed,LaneRender::refresh);
 }
 bool Processor::toggleTakePreview(int id) {
     File file;
@@ -408,7 +417,7 @@ bool Processor::loadFactoryLane(int index) {
         set(kLaneMixIds[i],float(lane.fxMix[size_t(i)]));set(kLaneReverseIds[i],float(lane.fxReverse[size_t(i)]));
     }
     {ScopedLock guard(meta);laneUndo.reset();}
-    queueLanePlayback(0,true);
+    queueLanePlayback(0,LaneRender::replace);
     return true;
 }
 String Processor::serialiseLanePreset() const {
@@ -451,7 +460,7 @@ bool Processor::loadLanePreset(const String& xml) {
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
     {ScopedLock guard(meta);laneUndo.reset();}
-    queueLanePlayback(0,true);
+    queueLanePlayback(0,LaneRender::replace);
     return true;
 }
 void Processor::setLaneGain(int slot,float db) {
@@ -459,7 +468,9 @@ void Processor::setLaneGain(int slot,float db) {
     const int voice=int(get(kLaneStepIds[slot]));
     if(voice<=0) return;
     if(voice>types) set(kLaneStepIds[slot],float(voice-types)); // convert a legacy accent to explicit gain
-    set(kLaneGainIds[slot],db);
+    const auto* id=kLaneGainIds[slot];
+    const auto gain=state.getParameter(id)->getNormalisableRange().snapToLegalValue(db);
+    if(std::abs(gain-get(id))>1.e-4) set(id,gain);
 }
 void Processor::clearLaneSlot(int slot) {
     if(slot<0 || slot>=16) return;
@@ -500,7 +511,7 @@ bool Processor::rollPattern(uint32_t seed,int face) {
        rolled.gainDb==p.lane.gainDb && rolled.tone==p.lane.tone) return false;
     {ScopedLock l(meta);laneUndo=p.lane;}
     applyLaneRoll(p.lane,rolled,rolled.count());
-    queueLanePlayback(seed,true);
+    queueLanePlayback(seed,LaneRender::replace);
     return true;
 }
 bool Processor::undoRoll() {
@@ -510,7 +521,7 @@ bool Processor::undoRoll() {
     {ScopedLock l(meta);restore=laneUndo;laneUndo.reset();}
     if(!restore) return false;
     applyLaneRoll(p.lane,*restore,restore->count());
-    queueLanePlayback(0,true);
+    queueLanePlayback(0,LaneRender::replace);
     return true;
 }
 bool Processor::canShootClub() const {
@@ -599,21 +610,23 @@ constexpr auto emptyLaneError="Lane is empty. Enable a drum hit or add a ball.";
 constexpr auto silentLaneError="Nothing audible to save. Check the mixer.";
 constexpr auto captureError="A temporary WAV could not be written.";
 }
-bool Processor::queueLanePlayback(uint32_t seed,bool replace) {
+bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
     if(stepLaneEnabled->load()<=.5f) return false;
+    const bool replace=request!=LaneRender::start;
+    const bool refresh=request==LaneRender::refresh;
+    auto& pending=refresh?laneRefreshPending:busy;
     const auto previous=replace?runningLane():nullptr;
-    if((replace && !previous) || busy.exchange(true)) return false;
+    if((replace && !previous) || (refresh && busy.load()) || pending.exchange(true)) return false;
     const auto generation=previous?previous->playGeneration:playGeneration.load();
     const auto revision=laneEditRevision.load(std::memory_order_relaxed);
     auto p=params();
-    if(previous) {
-        p.sync=previous->sync;
+    if(previous && previous->sync && p.sync) {
         p.bpm=p.glitch.bpm=previous->take.laneBpm;
     }
     p.seed=laneSeed(p.lane,seed);
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,p,sr,generation,revision,replace] {
-        if(generation==playGeneration.load()) {
+    pool.addJob([this,p,sr,generation,revision,replace,refresh] {
+        if(generation==playGeneration.load() && (!refresh || !busy.load())) {
             auto clip=std::make_shared<Clip>();
             clip->take=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
             clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
@@ -621,12 +634,13 @@ bool Processor::queueLanePlayback(uint32_t seed,bool replace) {
             prepareLaneLoop(*clip);
             const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace || hasProgrammedLane(p.lane));
             const ScopedLock lock(meta);
-            if(didRender && publishPlayback(clip,0,replace)) {
+            // An explicit transport or preset action queued behind a refresh takes precedence.
+            if(didRender && (!refresh || !busy.load()) && publishPlayback(clip,0,replace)) {
                 lastClip=clip;
                 error.clear();
             } else if(!didRender && generation==playGeneration.load()) error=emptyLaneError;
         }
-        busy.store(false);
+        (refresh?laneRefreshPending:busy).store(false);
     });
     return true;
 }
@@ -677,7 +691,7 @@ bool Processor::saveLane() {
     return true;
 }
 bool Processor::fire(bool random, uint32_t seed, bool reroll) {
-    if(stepLaneEnabled->load()>.5f) return !random && !reroll && queueLanePlayback(seed,false);
+    if(stepLaneEnabled->load()>.5f) return !random && !reroll && queueLanePlayback(seed,LaneRender::start);
     auto p=params();
     const auto locked=reroll?latest():std::shared_ptr<const Clip>{};
     if(reroll && (!locked || locked->take.lane.enabled)) return false;

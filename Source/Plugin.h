@@ -51,6 +51,10 @@ struct Clip {
     size_t loopSamples=0;
     std::array<std::vector<float>,2> loopAudio;
 };
+struct PlaybackSnapshot {
+    std::shared_ptr<const Clip> clip;
+    int cursor=-1;
+};
 struct ClubReplay {
     std::shared_ptr<const Clip> clip;
     ClubRound before,after;
@@ -103,6 +107,7 @@ public:
     juce::String materialLabel(int m) const;
     juce::String errorText() const { juce::ScopedLock l(meta); return error; }
     std::shared_ptr<const Clip> latest() const;
+    std::optional<PlaybackSnapshot> playbackSnapshot();
     std::vector<Capture> history() const;
     size_t takeCount() const;
     std::atomic<bool> busy{false};
@@ -160,6 +165,7 @@ private:
     int fadeLength=0, fadeRemaining=0;
     std::atomic<uint64_t> playGeneration{0};
     std::atomic<uint64_t> laneEditRevision{0};
+    std::atomic<bool> laneRefreshPending{false};
     std::atomic<int> previewTake{0};
     std::atomic<uint64_t> materialPreviewGeneration{0};
     std::atomic<int> previewMaterial{-1};
@@ -168,7 +174,8 @@ private:
     void mixMaterialPreview(juce::AudioBuffer<float>&,double);
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();
-    bool queueLanePlayback(uint32_t seed,bool replace);
+    enum class LaneRender { start, replace, refresh };
+    bool queueLanePlayback(uint32_t seed,LaneRender);
     void parameterChanged(const juce::String&,float) override;
     void timerCallback() override;
     Capture writeCapture(const Take&,int sourceClip);

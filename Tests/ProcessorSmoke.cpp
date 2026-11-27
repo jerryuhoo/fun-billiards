@@ -522,7 +522,6 @@ int main(int argc,char** argv) {
             }
             check(heardMaterial,"Material preview was inaudible over the Step Lane loop");
             p.toggleMaterialPreview(0);
-            p.set("bpm",180); // A roll should inherit the running loop's clock.
             const auto phase=p.playedSamples.load();
             check(p.rollPattern(44173,3),"Could not roll the playing loop");ready(p);
             const auto rolled=p.latest();
@@ -721,11 +720,20 @@ int main(int argc,char** argv) {
                 check(keep.getSample(ch,j)==trim.getSample(ch,j),"Trim altered the samples it retained");
             std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
             saveImage(*ed,out.getChildFile("Ricochet - Selective Roll and Relay.png"));
+            const auto ball=rb::table::project(rb::laneSlot(1,16));
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto eventTime=Time::getCurrentTime();
+            ed->mouseDown(MouseEvent(mouse,ball,ModifierKeys(ModifierKeys::leftButtonModifier),0.f,0.f,0.f,0.f,0.f,
+                                     ed.get(),ed.get(),eventTime,ball,eventTime,1,false));
             AudioBuffer<float> hostBlock(2,256);MidiBuffer midi;
             for(int i=0;i<210;++i) p.processBlock(hostBlock,midi);
             Component* handoffPicker=nullptr;
             for(auto* child:ed->getChildren()) if(child->getComponentID()=="lane-handoff") handoffPicker=child;
             check(handoffPicker!=nullptr,"Relay selector not created");
+            Thread::sleep(30);Timer::callPendingTimersSynchronously();
+            check(handoffPicker->isVisible(),"Relay should keep the grid visible until a ball drag finishes");
+            ed->mouseUp(MouseEvent(mouse,ball,ModifierKeys{},0.f,0.f,0.f,0.f,0.f,
+                                   ed.get(),ed.get(),eventTime,ball,eventTime,1,false));
             for(int pass=0;pass<20 && handoffPicker->isVisible();++pass) {
                 Thread::sleep(30);Timer::callPendingTimersSynchronously();
             }
@@ -737,6 +745,59 @@ int main(int argc,char** argv) {
             rb::Processor recall;recall.setStateInformation(mem.getData(),int(mem.getSize()));
             check(recall.laneLocks()==(uint16_t(1)<<1 | uint16_t(1)<<3) && recall.params().lane.handoff==9 &&
                   recall.get("exportstart")==1 && recall.get("laneroll")==1,"New session settings not recalled");
+        }
+        {
+            Host host;
+            rb::Processor p;p.setPlayHead(&host);p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);p.set("laneroll",1);
+            check(p.fire(false),"Could not start the loop for the drag redraw check");ready(p);
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;
+            for(int i=0;i<60;++i) p.processBlock(buffer,midi);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            ed->setVisible(true);
+            const auto started=p.latest();
+            const auto phase=p.playedSamples.load();
+            const auto playhead=rb::table::project(rb::at(started->take.scene,double(phase)/started->take.rate));
+            const Rectangle<int> region{roundToInt(playhead.x)-2,282,5,7};
+            const auto before=ed->createComponentSnapshot(region);
+            check(before.getPixelAt(2,3)!=before.getPixelAt(0,3),"The redraw fixture must start with a visible playhead");
+            const auto ball=rb::table::project(rb::laneSlot(0,16));
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto eventTime=Time::getCurrentTime();
+            const auto event=[&](Point<float> point,int modifiers,bool drag) {
+                return MouseEvent(mouse,point,ModifierKeys(modifiers),0.f,0.f,0.f,0.f,0.f,
+                                  ed.get(),ed.get(),eventTime,ball,eventTime,1,drag);
+            };
+            ed->mouseDown(event(ball,ModifierKeys::leftButtonModifier,false));
+            ed->mouseDrag(event(ball.translated(0.f,12.f),ModifierKeys::leftButtonModifier,true));
+            // Publish new loop audio between UI frames while the drag is still active.
+            check(p.rollPattern(46821,3),"Could not replace the active loop");ready(p);
+            const auto replacement=p.latest();
+            check(replacement!=started && p.audibleClip.load()==replacement->id && p.playedSamples.load()==phase,
+                  "The redraw check needs a new audio clip at the same phase");
+            const auto after=ed->createComponentSnapshot(region);
+            check(after.getPixelAt(2,3)==before.getPixelAt(2,3),"Publishing new loop audio made the playhead disappear");
+            const auto lower=ball.translated(0.f,28.f);
+            ed->mouseDrag(event(lower,ModifierKeys::leftButtonModifier,true));
+            const auto refreshed=waitForLoopEdit(p,replacement);
+            auto* save=ed->findChildWithID("save-take");
+            check(refreshed!=replacement && std::abs(refreshed->take.lane.gainDb[0]+7.)<1.e-4 &&
+                  p.playedSamples.load()==phase && !p.busy.load() && save && save->isEnabled(),
+                  "Live gain refresh should preserve the drag and keep the transport controls available");
+            ed->mouseUp(event(lower,0,true));
+            p.set("sync",1);
+            const auto synced=waitForLoopEdit(p,refreshed);
+            check(synced && synced!=refreshed && synced->sync && synced->take.laneBpm==120 &&
+                  p.playedSamples.load()==phase,"Turning on sync should adopt the host tempo without re-queuing playback");
+            p.set("sync",0);p.set("bpm",180);
+            const auto manual=waitForLoopEdit(p,synced);
+            const auto retimedPhase=int(double(phase)*(120./180.));
+            check(manual && manual!=synced && !manual->sync && manual->take.laneBpm==180 &&
+                  manual->loopSamples<synced->loopSamples && p.playedSamples.load()==retimedPhase &&
+                  p.takeCount()==0,"Manual BPM must update the audible loop and keep its beat position");
+            p.processBlock(buffer,midi);
+            const auto& samples=manual->loopAudio[0].empty()?manual->take.left:manual->loopAudio[0];
+            for(int i=240;i<buffer.getNumSamples();++i)
+                check(buffer.getSample(0,i)==samples[size_t(retimedPhase+i)],"The new tempo was not used in audio output");
         }
         {
             rb::Processor p;Host host;p.setPlayHead(&host);p.prepareToPlay(48000.,256);

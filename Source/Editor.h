@@ -138,6 +138,7 @@ private:
     std::array<DragButton,3> drags;
     std::unique_ptr<juce::FileChooser> chooser;
     std::shared_ptr<const Clip> active;
+    std::shared_ptr<const Clip> playingClip;
     std::vector<Capture> captures;
     int page=0;
     bool hasPaintedHistory=false;
