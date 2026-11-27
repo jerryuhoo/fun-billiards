@@ -18,6 +18,14 @@ const Colour pink{0xfff194c4};
 constexpr std::array<const char*,8> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay","Manual BPM"};
 String fmt(double v,int d=0){return String(v,d);}
 float shotAngle(Point<float> direction) {return float(std::atan2(direction.y,direction.x)*180./pi);}
+float pullPower(Point<float> pull) {
+    const auto distance=pull.getDistanceFromOrigin();
+    return distance<6.f?0.f:std::clamp(distance/162.f,.04f,1.f);
+}
+Point<float> cueDirection(double angle) {
+    const auto radians=angle*pi/180.;
+    return {float(std::cos(radians)),float(std::sin(radians))};
+}
 Font bodyFont(float size,bool heavy=false) {
     return Font(FontOptions(Font::getDefaultSansSerifFontName(),size,heavy?Font::bold:Font::plain));
 }
@@ -59,6 +67,44 @@ const Colour brass(0xffd4a769), chalk(0xfffff7da), feltEdge(0xff07261e);
 
 void oval(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour c) {
     g.setColour(c);g.fillEllipse(q.x-r,q.y-r,r*2,r*2);
+}
+Path straightAimGuide(Point<float> cue,Point<float> direction,double power) {
+    Path ray;
+    ray.startNewSubPath(cue+direction*12.f);
+    ray.lineTo(cue+direction*float(135.+65.*power));
+    return ray;
+}
+void drawCue(Graphics& g,Point<float> cue,Point<float> direction,const Path& ray,double power,bool pulling) {
+    const float dashed[]{4.f,5.f};
+    Path broken;
+    PathStrokeType(1.2f).createDashedStroke(broken,ray,dashed,2);
+    g.setColour(chalk.withAlpha(pulling?.83f:.34f));g.fillPath(broken);
+    const auto tip=cue-direction*float(14.+(pulling?power*36.:0.));
+    const auto butt=tip-direction*110.f;
+    g.setGradientFill(ColourGradient(Colour(0xff633a26),butt,Colour(0xfff3ce97),tip,false));
+    g.drawLine(Line<float>(butt,tip),4.f);
+}
+void drawShotStatus(Graphics& g,Rectangle<float> bounds,Colour lamp,const String& status,
+                    std::optional<float> power=std::nullopt) {
+    g.setColour(Colour(0xff111d16));g.fillRoundedRectangle(bounds,9.f);
+    g.setColour(lamp.withAlpha(.34f));g.drawRoundedRectangle(bounds,9.f,1.f);
+    auto content=bounds.reduced(14.f,0);
+    oval(g,{content.getX(),content.getCentreY()},3.4f,lamp);
+    content.removeFromLeft(11.f);
+    if(!power) {
+        word(g,status,content,10,light,Justification::centredLeft,true);
+        return;
+    }
+    auto meter=content.removeFromRight(113.f);
+    content.removeFromRight(10.f);
+    word(g,"FORCE "+String(roundToInt(*power*100.f))+"%  /  RELEASE",content,10,light,Justification::centredLeft,true);
+    for(int i=0;i<10;++i) {
+        const Rectangle<float> segment(meter.getX()+11.5f*i,meter.getCentreY()-3.f,9.f,6.f);
+        g.setColour(Colour(0xff253e30));g.fillRoundedRectangle(segment,1.5f);
+        const auto fill=std::clamp(*power*10.f-float(i),0.f,1.f);
+        g.setColour(mint.interpolatedWith(gold,float(i)/9.f));
+        g.fillRoundedRectangle(segment.withWidth(segment.getWidth()*fill),1.5f);
+    }
 }
 void pocketArt(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour accent,bool armed) {
     using namespace juce;
@@ -678,8 +724,8 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     solidTarget.setComponentID("target-solid");throughTarget.setComponentID("target-through");
     fixedTargets.setTooltip("Strike stationary targets. Drag a target to reposition it.");
     movingBalls.setTooltip("Use a rack of balls that roll and collide with each other.");
-    fixedTargets.onClick=[this]{proc.set("breaktable",0);timerCallback();};
-    movingBalls.onClick=[this]{proc.set("breaktable",1);timerCallback();};
+    fixedTargets.onClick=[this]{tableHoverAngle.reset();proc.set("breaktable",0);timerCallback();};
+    movingBalls.onClick=[this]{tableHoverAngle.reset();proc.set("breaktable",1);timerCallback();};
     targetPicker.setComponentID("target-picker");targetPicker.setTitle("Fixed target");
     for(size_t i=0;i<pads.size();++i)
         targetPicker.addItem(String(int(i+1)).paddedLeft('0',2)+"  /  "+names[size_t(pads[i].material)],int(i+1));
@@ -942,11 +988,18 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
 }
 Editor::~Editor() {stopTimer();setLookAndFeel(nullptr);}
 bool Editor::launch() {
-    return clubOn?proc.shootClub(clubAngle,clubPower):proc.fire(false);
+    if(clubOn) return proc.shootClub(clubAngle,clubPower);
+    if(tableHoverAngle && proc.get("steplane")<.5 && !proc.busy.load()) {
+        const auto angle=proc.get("angle");
+        const auto launchAngle=tableAngle(angle);
+        if(launchAngle!=angle) proc.set("angle",float(launchAngle));
+        tableHoverAngle.reset();
+    }
+    return proc.fire(false);
 }
 void Editor::setClubMode(bool on) {
     if(clubOn==on) return;
-    proc.stop();clubOn=on;aiming=false;draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;dropMaterial=-1;
+    proc.stop();clubOn=on;aiming=false;tableHoverAngle.reset();draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;dropMaterial=-1;
     setMouseCursor(MouseCursor::NormalCursor);
     clubMode.setToggleState(on,dontSendNotification);
     for(auto* c:std::array<Component*,5>{&palette,&exportStart,&older,&newer,&dice}) c->setVisible(!on);
@@ -970,7 +1023,7 @@ void Editor::modeChanged(bool on) {
     tableMode.setToggleState(!on,dontSendNotification);laneMode.setToggleState(on,dontSendNotification);
     lockTool.setToggleState(false,dontSendNotification);
     relayShowing=false;hoverSlot=-1;
-    aiming=false;draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;
+    aiming=false;tableHoverAngle.reset();draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;
     setMouseCursor(MouseCursor::NormalCursor);
     showLaneControls(on);
     if(on) refreshLaneInspector(proc.params().lane);
@@ -1210,6 +1263,7 @@ const Capture* Editor::row(int i) const {
 }
 void Editor::timerCallback() {
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
+    if(tableHoverAngle && proc.get("angle")!=tableHoverBaseAngle) tableHoverAngle.reset();
     auto fresh=proc.latest();
     const int cursor=proc.playedSamples.load();
     const auto tempo=proc.tempo();
@@ -1348,6 +1402,20 @@ bool Editor::tableShotPlaying() const {
     return active && !active->take.lane.enabled &&
         proc.audibleClip.load()==active->id && proc.playedSamples.load()!=-1;
 }
+double Editor::tableAngle(double parameterAngle) const {
+    return tableHoverAngle && parameterAngle==tableHoverBaseAngle?*tableHoverAngle:parameterAngle;
+}
+Editor::CueAim Editor::currentAim(double angle,double power) const {
+    if(!aiming) return {angle,power};
+    const auto pull=aimOrigin-aimPosition;
+    const auto force=pullPower(pull);
+    return {force>0.f?shotAngle(pull):angle,force};
+}
+void Editor::beginAim(Point<float> point) {
+    aimOrigin=aimPosition=point;
+    aiming=true;
+    repaint();
+}
 int Editor::laneSlotAt(Point<float> pos,int size) const {
     const float maxDx=std::min(22.f,(view(laneSlot(1,size)).x-view(laneSlot(0,size)).x)*.5f-.3f);
     for(int i=0;i<size;++i) {
@@ -1366,8 +1434,19 @@ void Editor::mouseMove(const MouseEvent& e) {
         return;
     }
     if(!laneOn) {
-        const bool canDrag=board.contains(e.position) && proc.get("breaktable")<.5 && !proc.busy.load() && !tableShotPlaying();
-        const bool onTarget=canDrag && targetAt(e.position,proc.params().targets)>=0;
+        const bool canAim=board.contains(e.position) && !e.mods.isAnyMouseButtonDown() && !aiming &&
+            !proc.busy.load() && !tableShotPlaying();
+        bool onTarget=false;
+        if(canAim) {
+            const auto p=proc.params();
+            onTarget=!p.rack.enabled && targetAt(e.position,p.targets)>=0;
+            const auto direction=e.position-view(p.rack.enabled?breakStart:start);
+            if(direction.getDistanceFromOrigin()>=6.f) {
+                tableHoverAngle=float(roundToInt(shotAngle(direction)));
+                tableHoverBaseAngle=p.angle;
+                repaint(frame.toNearestInt());
+            }
+        }
         setMouseCursor(onTarget?MouseCursor::PointingHandCursor:MouseCursor::NormalCursor);
     }
     const int hover=laneOn&&!relayShowing&&panel!=Panel::drums?laneSlotAt(e.position,proc.get("lanecount")>.5?16:8):-1;
@@ -1382,7 +1461,7 @@ void Editor::mouseDown(const MouseEvent& e) {
     grabKeyboardFocus();
     if(clubOn) {
         if(board.contains(e.position) && e.mods.isLeftButtonDown() && !e.mods.isPopupMenu() && proc.canShootClub()) {
-            aimOrigin=e.position;aiming=true;repaint();
+            beginAim(e.position);
         }
         return;
     }
@@ -1447,15 +1526,7 @@ void Editor::mouseDown(const MouseEvent& e) {
             proc.set(ids[0],float(q.x));proc.set(ids[1],float(q.y));repaint();return;
         }
     }
-    if(!board.contains(e.position)) return;
-    aiming=true; aimOrigin=e.position;
-}
-void Editor::placeAim(Point<float> pos) {
-    const auto d=aimOrigin-pos;
-    if(d.getDistanceFromOrigin()<6.f) return;
-    const float angle=shotAngle(d), power=std::clamp(d.getDistanceFromOrigin()/(clubOn?162.f:175.f),.04f,1.f);
-    if(clubOn){clubAngle=angle;clubPower=power;}
-    else {proc.set("angle",angle);proc.set("power",power);}
+    if(board.contains(e.position) && !tableShotPlaying()) beginAim(e.position);
 }
 void Editor::mouseDrag(const MouseEvent& e) {
     if(draggingTarget>=0) {
@@ -1476,7 +1547,10 @@ void Editor::mouseDrag(const MouseEvent& e) {
         const auto dock=table::socketNear(e.position,26.f);
         const auto q=dock>=0?pocketSlots[size_t(dock)]:table::unproject(e.position);
         proc.set(ids[0],float(q.x));proc.set(ids[1],float(q.y));repaint();
-    } else if(aiming) placeAim(e.position);
+    } else if(aiming) {
+        aimPosition=e.position;
+        repaint();
+    }
 }
 void Editor::mouseUp(const MouseEvent& e) {
     if(draggingTarget>=0) {
@@ -1485,9 +1559,17 @@ void Editor::mouseUp(const MouseEvent& e) {
     if(laneDragSlot>=0) {laneDragSlot=-1;return;}
     if(draggingBag>=0) {draggingBag=-1;return;}
     if(!aiming) return;
+    const auto pull=aimOrigin-e.position;
+    const auto power=pullPower(pull);
     aiming=false;
-    if(e.position.getDistanceFrom(aimOrigin)<6.f) return;
-    placeAim(e.position);
+    repaint();
+    if(power==0.f) return;
+    const auto angle=shotAngle(pull);
+    if(clubOn) {clubAngle=angle;clubPower=power;}
+    else {
+        tableHoverAngle.reset();
+        proc.set("angle",angle);proc.set("power",power);
+    }
     launch();
 }
 bool Editor::keyPressed(const KeyPress& key) {
@@ -1593,36 +1675,22 @@ void Editor::drawTable(Graphics& g,bool relay) {
             word(g,String(int(i)+1).paddedLeft('0',2),b,12,c,Justification::centred,true);
         }
     }
-    if(t<0 || aiming) {
-        auto origin=view(cue);
-        Path ray;ray.startNewSubPath(origin);
-        if(moving) {
-            const double angle=p.angle*pi/180.;
-            ray.lineTo(view(cue+V{std::cos(angle),std::sin(angle)}*1.65));
-        } else {
-            p.shuffle=false;auto guess=trace(p);
+    if(t<0 && draggingBag<0 && draggingTarget<0) {
+        const auto origin=view(cue);
+        const auto aim=currentAim(tableAngle(p.angle),p.power);
+        const auto direction=cueDirection(aim.angle);
+        auto ray=straightAimGuide(origin,direction,aim.power);
+        if(!moving) {
+            p.angle=aim.angle;
+            if(aim.power>0.) p.power=aim.power;
+            p.shuffle=false;
+            const auto guess=trace(p);
+            ray.clear();ray.startNewSubPath(origin);
             for(size_t k=1;k<std::min<size_t>(4,guess.points.size());++k) ray.lineTo(view(guess.points[k].p));
         }
-        g.saveState();g.reduceClipRegion(board.toNearestInt());
-        const float dashed[]{3.f,6.f};Path out;PathStrokeType(1.3f).createDashedStroke(out,ray,dashed,2);
-        g.setColour(chalk.withAlpha(aiming?.84f:.52f));g.fillPath(out);
-        const auto a=p.angle*pi/180.;const auto d=Point<float>(float(cos(a)),float(sin(a)));
-        if(moving && t<0 && draggingBag<0) {
-            const float gap=float(ballRadiusDraw+5.+(aiming?p.power*34.:0.));
-            const auto tip=origin-d*gap, butt=tip-d*120.f;
-            const Point<float> side{-d.y,d.x};
-            g.setColour(Colours::black.withAlpha(.3f));g.drawLine(Line<float>(butt.translated(1,3),tip.translated(1,3)),4.5f);
-            Path cue;cue.startNewSubPath(butt+side*3.f);cue.lineTo(tip+side*1.18f);
-            cue.lineTo(tip-side*1.18f);cue.lineTo(butt-side*3.f);cue.closeSubPath();
-            auto stain=ColourGradient(Colour(0xff553123),butt.x,butt.y,Colour(0xfff5d9a1),tip.x,tip.y,false);
-            stain.addColour(.29,Colour(0xff3b1e13));stain.addColour(.42,Colour(0xffa36c47));
-            g.setGradientFill(stain);g.fillPath(cue);
-            g.setColour(Colour(0xff9cd6c1));g.drawLine(Line<float>(tip-d*5.f,tip),2.f);
-        } else {
-            auto end=origin+d*float(25+p.power*57);
-            g.setColour(chalk.withAlpha(.67f));g.drawArrow(Line<float>(origin,end),1.3f,7,7);
-        }
-        g.restoreState();
+        Graphics::ScopedSaveState keep(g);
+        g.reduceClipRegion(board.expanded(4.f).toNearestInt());
+        drawCue(g,origin,direction,ray,aim.power,aiming);
     }
     if(soundTime>=0 && showImpact) {
         const auto& list=relay?active->take.breakVisuals:active->take.visuals;
@@ -1638,18 +1706,6 @@ void Editor::drawTable(Graphics& g,bool relay) {
     const auto cueDrop=sink(0,ball);
     if(cueDrop.second>.04f)
         ballArt(g,view(cueDrop.first),ballRadiusDraw*cueDrop.second,Colour(0xfff8edcf),-1);
-    if(aiming && !relay) {
-        const Rectangle<float> meter{463.f,467.f,182.f,39.f};
-        g.setColour(Colour(0xff0a231a).withAlpha(.9f));g.fillRoundedRectangle(meter,8.f);
-        g.setColour(brass.withAlpha(.55f));g.drawRoundedRectangle(meter,8.f,1.f);
-        word(g,"CUE FORCE",meter.reduced(11,5).withHeight(13),9.5f,chalk,Justification::centredLeft,true);
-        word(g,String(roundToInt(p.power*100.))+"%",meter.reduced(11,5).withHeight(13),10.f,gold,Justification::centredRight,true);
-        for(int i=0;i<12;++i) {
-            const bool on=double(i)<p.power*12.;
-            g.setColour(on?mint.interpolatedWith(gold,float(i)/11.f):Colour(0xff253e30));
-            g.fillRoundedRectangle(meter.getX()+11.f+13.3f*i,meter.getY()+24.f,10.6f,5.f,1.5f);
-        }
-    }
     g.restoreState();
 }
 void Editor::drawLane(Graphics& g,const Params& p) {
@@ -1823,6 +1879,7 @@ void Editor::drawClub(Graphics& g) {
         time=double(lastUiCursor)/clubReplay->clip->take.rate;
     const Scene* sc=clubReplay?&clubReplay->clip->take.scene:nullptr;
     const bool moving=sc&&time>=0&&time<sc->stop;
+    const auto aim=currentAim(clubAngle,clubPower);
     const auto& bodies=moving?sc->bodies:clubView.balls;
     auto tally=clubView;
     const bool inShot=clubReplay&&time>=0;
@@ -1854,16 +1911,8 @@ void Editor::drawClub(Graphics& g) {
         }
         if(!moving && !clubView.balls.empty() && !tally.won) {
             const auto cue=view(clubView.balls[0].p);
-            const auto a=double(clubAngle)*pi/180.;
-            const auto d=Point<float>(float(std::cos(a)),float(std::sin(a)));
-            const float dashed[]{4.f,5.f};
-            Path ray;ray.startNewSubPath(cue+d*12.f);ray.lineTo(cue+d*(135.f+65.f*clubPower));
-            Path broken;PathStrokeType(1.2f).createDashedStroke(broken,ray,dashed,2);
-            g.setColour(chalk.withAlpha(aiming?.83f:.34f));g.fillPath(broken);
-            const auto tip=cue-d*(14.f+(aiming?clubPower*36.f:0.f));
-            const auto butt=tip-d*110.f;
-            g.setGradientFill(ColourGradient(Colour(0xff633a26),butt,Colour(0xfff3ce97),tip,false));
-            g.drawLine(Line<float>(butt,tip),4.f);
+            const auto direction=cueDirection(aim.angle);
+            drawCue(g,cue,direction,straightAimGuide(cue,direction,aim.power),aim.power,aiming);
         }
     }
     if(inShot && proc.get("impactui")>.5) {
@@ -1891,10 +1940,8 @@ void Editor::drawClub(Graphics& g) {
             {195,328,348,24},12,mint,Justification::centred,true);
         word(g,"NEW RACK TO PLAY AGAIN",{193,361,352,18},10,dim,Justification::centred,true);
     }
-    card(g,{405,563,291,41},Colour(0xff111d16),9.f);
-    oval(g,{419,583},3.4f,tally.won?gold:mint);
-    word(g,aiming?"FORCE "+String(roundToInt(clubPower*100.f))+"%  /  RELEASE":status,
-        {430,565,253,37},10,light,Justification::centredLeft,true);
+    drawShotStatus(g,{405,563,291,41},tally.won?gold:mint,status,
+        aiming?std::optional<float>(float(aim.power)):std::nullopt);
     card(g,{725,98,306,367},slab);
     word(g,"02   /   SCOREBOARD",{742,106,272,25},13,gold,Justification::centredLeft,true);
     word(g,"S C O R E",{742,155,272,19},11,dim,Justification::centred,true);
@@ -1951,15 +1998,13 @@ void Editor::paint(Graphics& g) {
     auto p=proc.params();
     const bool relay=p.lane.enabled && relayShowing;
     word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   MOVING BALLS":"01   /   FIXED TARGETS",{42,103,310,25},13,light,Justification::centredLeft,true);
-    const auto tableHint=p.rack.enabled?(p.play.call?"CLICK OR DRAG A POCKET":"PULL BACK + RELEASE"):"DRAG TARGETS / PULL BACK TO SHOOT";
+    const auto tableHint=p.rack.enabled&&p.play.call?"CLICK OR DRAG A POCKET":"MOVE TO AIM / PULL BACK + RELEASE";
     word(g,relay?"PHYSICAL CONTINUATION":p.lane.enabled&&panel==Panel::drums?"PROGRAM DRUMS / PLAY TO CAPTURE":p.lane.enabled?"PLACE BALLS / PLAY TO CAPTURE":tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
     const auto lamp=status=="READY"?mint:status.startsWith("PLAYING")?mint:gold;
-    g.setColour(Colour(0xff111d16));g.fillRoundedRectangle(312,563,384,41,9);
-    g.setColour(lamp.withAlpha(.34f));g.drawRoundedRectangle(312,563,384,41,9,1);
-    oval(g,{326.f,583.f},3.4f,lamp);
-    word(g,status,{337,565,346,37},10,light,Justification::centredLeft,true);
+    drawShotStatus(g,{312,563,384,41},lamp,status,
+        aiming?std::optional<float>(pullPower(aimOrigin-aimPosition)):std::nullopt);
     card(g,{725,98,306,367},slab);
     if(!p.lane.enabled) {
         g.setColour(line.withAlpha(.65f));g.drawHorizontalLine(174,741,1016);
