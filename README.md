@@ -73,6 +73,8 @@ Fun Billiards 是同一款插件的新名字。旧版的 VST3 标识、AU 标识
 
 ## 先玩一球
 
+新实例默认打开左侧的 **Step Lane**。切到 **Free Table** 时，初始台面为左侧的 **Moving Balls**，右侧的 **Fixed Targets** 可切换为固定靶。工程会恢复上次保存的设定。
+
 **Free Table** 右侧分为 **Gameplay** 和 **Effects**。在 **Gameplay → Shot** 调角度、力度和速度，在 **Table** 切换固定靶与活动球，在 **Pockets** 设置叫袋和台面机关。**Effects** 收纳撞击音色、Glitch 与 Fill。
 
 每个固定圆盘可直接拖动。点选圆盘或用 **Table → Target** 指定一个靶，选择 **Solid** 或 **Pass Through**。实体靶反弹母球。可穿透靶在母球进入时发声，保留原来的方向和速度，并用虚线轮廓区分。各靶位置和碰撞方式随工程保存。

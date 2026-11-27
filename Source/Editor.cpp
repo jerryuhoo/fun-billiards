@@ -727,7 +727,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     };
     glassShot.setTooltip("Load a one-beat Glass Suck-In, then play a full-power shot");
 
-    for(auto* control:std::array<Component*,6>{&fixedTargets,&movingBalls,&targetPicker,&solidTarget,&throughTarget,&powerShot})
+    for(auto* control:std::array<Component*,6>{&movingBalls,&fixedTargets,&targetPicker,&solidTarget,&throughTarget,&powerShot})
         addChildComponent(control);
     fixedTargets.setComponentID("fixed-targets");movingBalls.setComponentID("moving-balls");
     solidTarget.setComponentID("target-solid");throughTarget.setComponentID("target-through");
@@ -845,7 +845,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     older.setTitle("Older takes"); newer.setTitle("Newer takes");
     older.setTooltip(older.getTitle());newer.setTooltip(newer.getTitle());
     older.onClick=[this]{++page;timerCallback();repaint();}; newer.onClick=[this]{--page;timerCallback();repaint();};
-    addAndMakeVisible(tableMode);addAndMakeVisible(laneMode);addAndMakeVisible(clubMode);addChildComponent(newRack);
+    addAndMakeVisible(laneMode);addAndMakeVisible(tableMode);addAndMakeVisible(clubMode);addChildComponent(newRack);
     tableMode.setComponentID("mode-table");laneMode.setComponentID("mode-lane");clubMode.setComponentID("mode-club");
     tableMode.setTooltip("Free Table: aim and shoot a physical or fixed-pad table");
     laneMode.setTooltip("Step Lane: arrange ball hits on a BPM grid. Click again to return from Drum Rack.");
@@ -1239,7 +1239,7 @@ void Editor::updateManualTempo() {
     knobs.back().slide.setVisible(show);
 }
 void Editor::resized() {
-    tableMode.setBounds(489,36,98,31);laneMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
+    laneMode.setBounds(489,36,98,31);tableMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
     newRack.setBounds(220,562,173,43);
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
@@ -1279,7 +1279,7 @@ void Editor::resized() {
     fillBeats.setBounds(843,213,174,25);fillBeatsLabel.setBounds(740,213,97,25);
     fillDensity.label.setBounds(740,240,97,25);fillDensity.slide.setBounds(839,240,178,25);
     glassShot.setBounds(742,407,145,37);reroll.setBounds(894,407,122,37);
-    fixedTargets.setBounds(742,180,132,30);movingBalls.setBounds(883,180,133,30);
+    movingBalls.setBounds(742,180,132,30);fixedTargets.setBounds(883,180,133,30);
     targetPicker.setBounds(843,232,173,26);
     solidTarget.setBounds(742,292,132,29);throughTarget.setBounds(883,292,133,29);
     rackKnobs[0].label.setBounds(740,232,97,24);rackKnobs[0].slide.setBounds(839,232,178,24);

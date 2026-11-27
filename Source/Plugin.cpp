@@ -63,7 +63,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
       NormalisableRange<float>(30,3200,1,.47f),360));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fxstep",1},"Repeat Step",
       StringArray{kStepLabels[0],kStepLabels[1],kStepLabels[2],kStepLabels[3],kStepLabels[4]},2));
-    l.add(std::make_unique<B>(ParameterID{"breaktable",1},"Break table",false));
+    l.add(std::make_unique<B>(ParameterID{"breaktable",1},"Break table",true));
     f("balls","Rack balls",3,21,1,15);
     f("coupleamt","Collision effect depth",0,1,.01f,.72f);
     f("friction","Rolling friction",.25f,2.5f,.01f,.69f);
@@ -99,7 +99,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"revstyle",1},"Reverse timing",
         StringArray{"After Hit","Suck-In"},0));
     l.add(std::make_unique<B>(ParameterID{"impactui",1},"Impact visuals",true));
-    l.add(std::make_unique<B>(ParameterID{"steplane",1},"Step Lane mode",false));
+    l.add(std::make_unique<B>(ParameterID{"steplane",1},"Step Lane mode",true));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanecount",1},"Lane step count",StringArray{"8 Steps","16 Steps"},1));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanediv",1},"Lane note division",
         StringArray{kLaneDivisionLabels[0],kLaneDivisionLabels[1],kLaneDivisionLabels[2]},1));
@@ -906,7 +906,11 @@ void Processor::setStateInformation(const void* b,int n) {
             if(auto* param=state.getParameter(id)) {
                 ValueTree restored("PARAM");
                 restored.setProperty("id",id,nullptr);
-                restored.setProperty("value",param->convertFrom0to1(param->getDefaultValue()),nullptr);
+                // Projects that predate the mode selectors used the fixed Free Table.
+                const StringRef paramId(id);
+                const bool legacyTableMode=paramId==StringRef("steplane") || paramId==StringRef("breaktable");
+                const auto initial=legacyTableMode?0.f:param->convertFrom0to1(param->getDefaultValue());
+                restored.setProperty("value",initial,nullptr);
                 saved.appendChild(restored,nullptr);
             }
         }};

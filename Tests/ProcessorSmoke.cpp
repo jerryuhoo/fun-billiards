@@ -45,6 +45,7 @@ int main(int argc,char** argv) {
         File clipFile;
         {
             rb::Processor p; Host h; p.setPlayHead(&h);p.prepareToPlay(48000.,256);
+            p.set("steplane",0);p.set("breaktable",0);
             AudioBuffer<float> buffer(2,256);MidiBuffer midi;
             p.processBlock(buffer,midi);
             check(p.tempo()==120,"Host didn't read BPM");
@@ -195,6 +196,7 @@ int main(int argc,char** argv) {
         {
             rb::Processor rack;
             rack.prepareToPlay(48000.,256);
+            rack.set("steplane",0);rack.set("breaktable",0);
             rack.set("sync",0);rack.set("balls",21);rack.set("coupleamt",.86f);
             check(rack.powerBreak(),"Power Break control did not launch");ready(rack);
             check(rack.get("breaktable")==1 && rack.get("angle")==0 && rack.get("power")==1,"Power Break settings wrong");
@@ -237,6 +239,7 @@ int main(int argc,char** argv) {
         {
             rb::Processor p;Host h;p.setPlayHead(&h);p.prepareToPlay(48000.,256);
             AudioBuffer<float> block(2,256);MidiBuffer midi;p.processBlock(block,midi);
+            p.set("steplane",0);
             p.set("breaktable",1);p.set("balls",21);p.set("angle",0);p.set("power",1);p.set("speed",1.55f);
             check(p.fire(false,661529),"Raw demo did not launch");ready(p);
             auto raw=p.latest();
@@ -268,6 +271,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("steplane",0);
             p.set("breaktable",1);p.set("balls",21);p.set("angle",0);p.set("power",1);p.set("speed",1.55f);
             p.set("sync",0);p.set("callpocket",1);p.set("fill",1);p.set("fillbeats",2);
             p.set("groove",3);p.set("groovemix",.87f);p.set("keymode",1);p.set("keyroot",2);
@@ -309,6 +313,7 @@ int main(int argc,char** argv) {
                   "An unused rail hole should dock the called payoff without firing");
             {
                 rb::Processor pool;
+                pool.set("steplane",0);
                 pool.set("breaktable",1);pool.set("balls",15);pool.set("angle",0);pool.set("power",1);
                 pool.set("callpocket",1);pool.set("groove",3);pool.set("fill",1);pool.set("keymode",1);
                 pool.set("keyroot",2);pool.set("target",1);
@@ -318,6 +323,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("steplane",0);
             p.set("breaktable",1);p.set("balls",21);p.set("angle",-3);p.set("power",1);p.set("speed",1.55f);
             p.set("sync",0);p.set("bpm",128);p.set("fill",1);p.set("fillbeats",2);p.set("density",9);
             p.set("pitch",-2);p.set("volume",.30f);p.set("dark",.23f);p.set("palblend",.73f);
@@ -342,6 +348,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("steplane",0);
             p.set("breaktable",1);p.set("balls",15);p.set("angle",0);p.set("power",1);p.set("speed",1.43f);
             p.set("sync",0);p.set("bpm",128);p.set("fill",1);p.set("fillbeats",2);p.set("density",6);
             p.set("palette",3);p.set("palblend",.57f);
@@ -809,8 +816,11 @@ int main(int argc,char** argv) {
             };
             auto* table=button("mode-table","FREE TABLE");auto* lane=button("mode-lane","STEP LANE");
             auto* lock=button("lock-tool","LOCK TOOL");
-            check(table && lane && lock && table->getToggleState()&&!lane->getToggleState(),
-                  "Mode rail did not communicate active mode");
+            check(table && lane && lock && lane->getX()<table->getX() &&
+                  lane->getToggleState() && !table->getToggleState() && p.get("steplane")==1,
+                  "A fresh editor must open Step Lane as the first mode");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Default Step Lane.png"));
+            table->onClick();
             saveImage(*ed,out.getChildFile("Fun Billiards - Free Table.png"));
             const auto mouse=Desktop::getInstance().getMainMouseSource();
             const auto now=Time::getCurrentTime();
@@ -832,6 +842,8 @@ int main(int argc,char** argv) {
             auto* angleControl=control("Angle");auto* pitchControl=control("Pitch fall");
             check(gameplay && effects && tableTab && moving && fixed && through && targetPicker && angleControl && pitchControl &&
                   gameplay->getToggleState() && angleControl->isVisible() && !pitchControl->isVisible(),"Gameplay should show the shot controls");
+            check(moving->getX()<fixed->getX() && moving->getToggleState() && !fixed->getToggleState() &&
+                  p.get("breaktable")==1,"Free Table must start on the first, Moving Balls, option");
             effects->onClick();
             check(effects->getToggleState() && pitchControl->isVisible() && !angleControl->isVisible() && !tableTab->isVisible(),
                   "Effect controls should be separate from gameplay");
@@ -854,11 +866,11 @@ int main(int argc,char** argv) {
             check(through->getToggleState() && p.get(woodIds[2])==1 && !p.params().targets[0].passThrough,
                   "Pass-through should apply only to the selected target");
             MemoryBlock targetState;p.getStateInformation(targetState);
-            p.set(woodIds[2],0);p.moveTarget(1,rb::pads[1].p);
+            p.set(woodIds[2],0);p.moveTarget(1,rb::pads[1].p);p.set("breaktable",1);p.set("steplane",1);
             p.setStateInformation(targetState.getData(),int(targetState.getSize()));
-            check(p.params().targets[1].passThrough &&
+            check(p.get("steplane")==0 && p.get("breaktable")==0 && p.params().targets[1].passThrough &&
                   (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
-                  "Fixed-target position and collision settings did not survive state restore");
+                  "Saved Free Table mode and target settings did not survive state restore");
             saveImage(*ed,out.getChildFile("Fun Billiards - Fixed Target Setup.png"));
             button("shot-tab","SHOT")->onClick();
             const auto down=rb::table::project({.30,.4}), to=down.translated(45,20);
@@ -962,6 +974,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
+            p.set("steplane",0);p.set("breaktable",0);
             check(p.fire(false,923),"Stop race fixture could not launch");
             p.stop();ready(p);
             AudioBuffer<float> b(2,256);MidiBuffer midi;p.processBlock(b,midi);
