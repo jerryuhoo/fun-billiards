@@ -908,6 +908,31 @@ int main(int argc,char** argv) {
                   edited->take.lane.breakPan==65 && std::abs(edited->take.lane.breakGainDb+9.)<1.e-4 &&
                   p.params().lane.effectiveGain(1)==ballGain && p.playedSamples.load()==mixPhase,
                   "Break mixing should affect its audio at the current beat while keeping ball values");
+            auto* audition=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-preview"));
+            check(audition && audition->isVisible() && audition->isEnabled(),"The Take source should have a preview icon");
+            const auto takeAudio=p.breakTakeAudio();
+            const auto expected=rb::renderBreakPreview(p.params().lane,128.,48000.,takeAudio.get(),nullptr);
+            const auto blockSize=size_t(hostBlock.getNumSamples());
+            size_t heardAt=0;
+            while(heardAt+blockSize<expected.left.size() &&
+                  std::all_of(expected.left.begin()+heardAt,expected.left.begin()+heardAt+blockSize,
+                              [](float s){return s==0.f;})) heardAt+=blockSize;
+            check(heardAt+blockSize<=expected.left.size(),"Break audition fixture should have audible stereo data");
+            audition->onClick();
+            check(audition->getToggleState() && p.previewingBreak(),"The Break audition should show its stop icon");
+            bool matched=false;
+            for(int i=0;i<250 && !matched;++i) {
+                p.processBlock(hostBlock,midi);
+                matched=std::equal(expected.left.begin()+heardAt,expected.left.begin()+heardAt+blockSize,
+                                   hostBlock.getReadPointer(0)) &&
+                        std::equal(expected.right.begin()+heardAt,expected.right.begin()+heardAt+blockSize,
+                                   hostBlock.getReadPointer(1));
+                if(!matched) Thread::sleep(4);
+            }
+            check(matched && p.latest()==edited && p.playedSamples.load()!=mixPhase,
+                  "Break preview must use the processed stereo slice while the lane continues in the background");
+            audition->onClick();
+            check(!p.previewingBreak() && !audition->getToggleState(),"Clicking the Break audition again should stop it");
             const auto phase=p.playedSamples.load();
             breakButton->onClick();
             const auto muted=waitForLoopEdit(p,edited);
@@ -1060,6 +1085,19 @@ int main(int argc,char** argv) {
             check(restored.loadLanePreset(p.serialiseLanePreset()) &&
                   restored.breakRackWave(true).peaks==refreshed->take.breakWave.peaks,
                   "Saving after regeneration should embed the new rack");
+            p.stop();p.processBlock(buffer,midi);p.clearGeneratedBreak();
+            auto* audition=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-preview"));
+            check(audition && audition->isEnabled() && p.breakRackWave(true).seconds==0.,
+                  "An empty Random rack should be available to audition");
+            audition->onClick();
+            for(int i=0;i<250;++i) {
+                p.processBlock(buffer,midi);
+                if(buffer.getMagnitude(0,256)>0.f) break;
+                Thread::sleep(4);
+            }
+            check(buffer.getMagnitude(0,256)>0.f && p.playedSamples.load()==-1 &&
+                  p.breakRackWave(true).seconds>0.,"Audition should generate a missing rack without starting the Step Lane");
+            audition->onClick();
         }
         {
             Host host;

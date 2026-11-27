@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <random>
 #include <vector>
 #include "DrumBank.h"
@@ -1095,6 +1096,73 @@ inline RackBreak renderRackBreak(Params p,const Bank& bank,const Custom& custom,
     rack.measureWaveforms();
     return rack;
 }
+struct BreakWindow {
+    size_t start,end,loop;
+};
+inline BreakWindow breakWindow(const LaneSettings& lane,double bpm,double rate) {
+    const auto step=lane.beatStep()*60./std::clamp(bpm,30.,320.);
+    const auto start=size_t(std::llround(lane.gridIndex(lane.handoff-1)*step*rate));
+    const auto loop=size_t(std::llround((lane.count()*step)*rate));
+    const auto end=size_t(std::llround(lane.gridIndex(lane.breakLastStep())*step*rate))+(lane.breakWraps()?loop:0);
+    return {start,end,loop};
+}
+struct BreakSlice {
+    size_t start,end,frames,fadeIn,fadeOut;
+    double increment;
+};
+inline BreakSlice breakSlice(const BreakPlayback& playback,const Sample& source,double rate,size_t trim,
+                            std::optional<size_t> window) {
+    const auto sourceFrames=source.left.size()-trim;
+    const int in=std::clamp(playback.in,0,99), out=std::clamp(playback.out,in+1,100);
+    const auto start=trim+sourceFrames*size_t(in)/100;
+    const auto end=trim+(sourceFrames*size_t(out)+99)/100;
+    const auto increment=(source.rate/rate)*(window?std::clamp(playback.speed,.25,4.):1.);
+    const auto available=size_t(std::ceil(double(end-start)/increment));
+    const auto frames=window?std::min(*window,available):available;
+    const auto ramp=std::min(frames,size_t(std::llround(.003*rate)));
+    const auto fadeIn=window&&(playback.reverse || in>0)?ramp:0;
+    const auto fadeOut=window&&(frames==*window || out<100 || playback.reverse)?ramp:0;
+    return {start,end,frames,fadeIn,fadeOut,increment};
+}
+template<class Output>
+void renderBreakSlice(const LaneSettings& lane,const Sample& source,const BreakSlice& slice,Output&& output) {
+    const auto level=float(std::pow(10.,std::clamp(lane.breakGainDb,-36.,6.)/20.));
+    const auto pan=std::clamp(lane.breakPan,-100,100);
+    const auto cross=float(std::sin(std::abs(pan)*pi/200.));
+    const auto farGain=std::sqrt(1.f-cross*cross);
+    const auto nearScale=1.f/(1.f+cross);
+    for(size_t i=0;i<slice.frames;++i) {
+        const double travel=double(i)*slice.increment;
+        const double position=lane.breakPlayback.reverse?std::max(double(slice.start),double(slice.end-1)-travel):
+                                                        std::min(double(slice.end-1),double(slice.start)+travel);
+        const auto first=size_t(position);
+        const auto next=std::min(first+1,slice.end-1);
+        const auto fraction=position-double(first);
+        const float rise=i<slice.fadeIn?float(i)/float(slice.fadeIn):1.f;
+        const float fall=slice.frames-i<=slice.fadeOut?float(slice.frames-i-1)/float(slice.fadeOut):1.f;
+        const auto gain=level*std::min(rise,fall);
+        const auto read=[&](const auto& channel){return float(channel[first]+(channel[next]-channel[first])*fraction);};
+        auto left=read(source.left),right=read(source.right.empty()?source.left:source.right);
+        // Fold the opposite channel toward the pan target, retaining one-sided source material.
+        if(pan<0) {left=(left+right*cross)*nearScale;right*=farGain;}
+        if(pan>0) {right=(right+left*cross)*nearScale;left*=farGain;}
+        output(i,std::clamp(left*gain,-1.f,1.f),std::clamp(right*gain,-1.f,1.f));
+    }
+}
+inline Sample renderBreakPreview(const LaneSettings& lane,double bpm,double rate,const Sample* take,const RackBreak* rack) {
+    if(!lane.hasBreak() || (!take && !rack)) return {};
+    const auto bounded=lane.breakEnd>0 || take || !lane.breakPlayback.isDefault();
+    const auto window=breakWindow(lane,bpm,rate);
+    const auto& source=take?*take:*rack->audio;
+    const auto trim=bounded&&!take?rack->impactStart():size_t(0);
+    const auto slice=breakSlice(lane.breakPlayback,source,rate,trim,
+                                bounded?std::optional<size_t>(window.end-window.start):std::nullopt);
+    Sample preview{rate,std::vector<float>(slice.frames),std::vector<float>(slice.frames)};
+    renderBreakSlice(lane,source,slice,[&](size_t i,float left,float right){
+        preview.left[i]=left;preview.right[i]=right;
+    });
+    return preview;
+}
 inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,
                                const Bank* synth=nullptr,const Bank* texture=nullptr,unsigned audibleMaterials=allLaneMaterials,
                                const Sample* breakTake=nullptr,const RackBreak* cachedRack=nullptr) {
@@ -1104,38 +1172,26 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     pattern.seed=0x51a7e244u;
     if(p.lane.breakMuted)
         return renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);
-    const auto last=p.lane.breakLastStep();
     for(int i=0;i<p.lane.count();++i)
         if(p.lane.breakCovers(i)) pattern.lane.steps[size_t(i)]=0;
     auto out=renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);
-    const double stepSeconds=p.lane.beatStep()*60./out.laneBpm;
-    const auto offset=size_t(std::llround(p.lane.gridIndex(p.lane.handoff-1)*stepSeconds*rate));
+    const auto window=breakWindow(p.lane,out.laneBpm,rate);
+    const auto offset=window.start;
     out.breakAt=double(offset)/rate;
     const auto& playback=p.lane.breakPlayback;
     const bool bounded=p.lane.breakEnd>0 || breakTake || !playback.isDefault();
     const bool wraps=p.lane.breakWraps();
-    const auto gridFrames=size_t(std::llround(out.scene.stop*rate));
-    size_t window=0;
-    if(bounded) {
-        const auto end=size_t(std::llround(p.lane.gridIndex(last)*stepSeconds*rate))+(wraps?gridFrames:0);
-        window=end-offset;
-        out.breakUntil=double(end)/rate;
-    }
+    const auto gridFrames=window.loop;
+    if(bounded) out.breakUntil=double(window.end)/rate;
     const auto generated=breakTake||cachedRack?RackBreak{}:renderRackBreak(p,bank,custom,rate,synth,texture,audibleMaterials);
     const auto& rack=cachedRack?*cachedRack:generated;
     const auto& source=breakTake?*breakTake:*rack.audio;
-    const auto& left=source.left;
-    const auto& right=source.right;
     // Bounded random shots start at their first impact. The full shot retains its cue travel.
     const auto trim=bounded&&!breakTake?rack.impactStart():size_t(0);
-    const auto sourceFrames=left.size()-trim;
     if(!breakTake) out.breakWave=bounded?rack.impactWave:rack.fullWave;
-    const int in=std::clamp(playback.in,0,99), stop=std::clamp(playback.out,in+1,100);
-    const auto sliceStart=trim+sourceFrames*size_t(in)/100;
-    const auto sliceEnd=trim+(sourceFrames*size_t(stop)+99)/100;
-    const auto increment=(source.rate/rate)*(bounded?std::clamp(playback.speed,.25,4.):1.);
-    const auto available=size_t(std::ceil(double(sliceEnd-sliceStart)/increment));
-    const auto frames=bounded?std::min(window,available):available;
+    const auto slice=breakSlice(playback,source,rate,trim,
+                                bounded?std::optional<size_t>(window.end-window.start):std::nullopt);
+    const auto frames=slice.frames;
     if(!bounded) {
         out.breakScene=rack.scene;
         out.breakVisuals=rack.visuals;
@@ -1143,8 +1199,8 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     } else if(breakTake) {
         out.audibleHits+=frames>0;
     } else {
-        const auto played=std::min(sliceEnd-sliceStart,size_t(std::ceil(double(frames)*increment)));
-        const auto first=playback.reverse?sliceEnd-played:sliceStart;
+        const auto played=std::min(slice.end-slice.start,size_t(std::ceil(double(frames)*slice.increment)));
+        const auto first=playback.reverse?slice.end-played:slice.start;
         out.audibleHits+=size_t(std::count_if(rack.impactFrames.begin(),rack.impactFrames.end(),
             [first,played](int frame){return size_t(frame)>=first && size_t(frame)<first+played;}));
     }
@@ -1152,33 +1208,11 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     if(frames==0) return out;
     const auto end=std::max(out.left.size(),wraps?gridFrames:offset+frames);
     out.left.resize(end);out.right.resize(end);
-    const auto ramp=std::min(frames,size_t(std::llround(.003*rate)));
-    const auto fadeIn=bounded&&(playback.reverse || in>0)?ramp:0;
-    const auto fadeOut=bounded&&(frames==window || stop<100 || playback.reverse)?ramp:0;
-    const auto level=float(std::pow(10.,std::clamp(p.lane.breakGainDb,-36.,6.)/20.));
-    const auto pan=std::clamp(p.lane.breakPan,-100,100);
-    const auto cross=float(std::sin(std::abs(pan)*pi/200.));
-    const auto farGain=std::sqrt(1.f-cross*cross);
-    const auto nearScale=1.f/(1.f+cross);
-    for(size_t i=0;i<frames;++i) {
-        const double travel=double(i)*increment;
-        const double position=playback.reverse?std::max(double(sliceStart),double(sliceEnd-1)-travel):
-                                              std::min(double(sliceEnd-1),double(sliceStart)+travel);
-        const auto first=size_t(position);
-        const auto next=std::min(first+1,sliceEnd-1);
-        const auto fraction=position-double(first);
-        const float rise=i<fadeIn?float(i)/float(fadeIn):1.f;
-        const float fall=frames-i<=fadeOut?float(frames-i-1)/float(fadeOut):1.f;
-        const auto gain=level*std::min(rise,fall);
-        const auto read=[&](const auto& channel){return float(channel[first]+(channel[next]-channel[first])*fraction);};
-        auto l=read(left),r=read(right.empty()?left:right);
-        // Fold the opposite channel toward the pan target, retaining one-sided source material.
-        if(pan<0) {l=(l+r*cross)*nearScale;r*=farGain;}
-        if(pan>0) {r=(r+l*cross)*nearScale;l*=farGain;}
+    renderBreakSlice(p.lane,source,slice,[&](size_t i,float left,float right){
         const auto target=wraps?(offset+i)%gridFrames:offset+i;
-        out.left[target]=mixSaturated(out.left[target],std::clamp(l*gain,-1.f,1.f));
-        out.right[target]=mixSaturated(out.right[target],std::clamp(r*gain,-1.f,1.f));
-    }
+        out.left[target]=mixSaturated(out.left[target],left);
+        out.right[target]=mixSaturated(out.right[target],right);
+    });
     out.wave.fill(0.f);
     for(size_t i=0;i<end;++i) {
         auto& bin=out.wave[std::min(out.wave.size()-1,i*out.wave.size()/end)];

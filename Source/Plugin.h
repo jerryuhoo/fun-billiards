@@ -129,8 +129,10 @@ public:
     int previewingTake() const {return previewTake.load();}
     void toggleMaterialPreview(int material);
     void toggleDrumPreview(int row);
+    void toggleBreakPreview();
     int previewingMaterial() const;
     int previewingDrum() const;
+    bool previewingBreak() const;
     void loadSample(int material, juce::File);
     void loadDrumSample(int row, juce::File);
     juce::String materialLabel(int m) const;
@@ -206,10 +208,13 @@ private:
     std::atomic<int> previewSample{-1};
     Ref samplePreview; // retained off the audio thread under audioGate
     double samplePreviewCursor=0.;
-    void mixSamplePreview(juce::AudioBuffer<float>&,double);
+    bool mixSamplePreview(juce::AudioBuffer<float>&,double);
+    std::optional<uint64_t> beginSamplePreview(int slot);
+    void publishSamplePreview(uint64_t generation,Ref);
     void toggleSamplePreview(int slot);
     void setSample(int slot,const juce::File&);
     StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;
+    std::shared_ptr<const RackBreak> generateRackBreak(Params,const Custom&,double rate,unsigned materials,uint64_t sourceEpoch);
     Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();

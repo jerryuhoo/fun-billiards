@@ -191,7 +191,7 @@ private:
     bool launch();
     juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
     juce::ComboBox breakSource, breakEnd;
-    juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"}, breakRegenerate;
+    juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"}, breakRegenerate, breakPreview;
     juce::Slider breakIn, breakOut, breakSpeed;
     juce::ToggleButton breakReverse{"REVERSE"};
     DiceButton breakDice;

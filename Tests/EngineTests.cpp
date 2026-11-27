@@ -443,6 +443,12 @@ int main() {
               std::abs(wrapped.left[0]-heardAtHead)<1.e-6 && wrapped.left[headEnd]==0.f &&
               wrapped.left[tailStart-1]==0.f && wrapped.left.back()>0.f,
               "A Break across Step 01 must continue its source and replace balls on both sides of the seam");
+        p.lane.breakMuted=true;
+        const auto audition=rb::renderBreakPreview(p.lane,128.,48000.,&recorded,nullptr);
+        check(audition.left.size()==loopFrames-tailStart+headEnd &&
+              std::equal(wrapped.left.begin()+tailStart,wrapped.left.end(),audition.left.begin()) &&
+              std::equal(wrapped.right.begin(),wrapped.right.begin()+headEnd,audition.right.begin()+loopFrames-tailStart),
+              "Audition must play a wrapped Break continuously from its onset, even when muted in the loop");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);

@@ -20,6 +20,7 @@ constexpr auto sampleAssetsTag="SAMPLE_ASSETS";
 constexpr auto breakTakeTag="BREAK_TAKE";
 constexpr auto breakRackTag="BREAK_RACK";
 constexpr auto breakEndId="lanebreakend";
+constexpr int breakPreviewSlot=types+drumRows;
 
 String encodeSample(const Sample& sample) {
     MemoryOutputStream raw;
@@ -504,9 +505,10 @@ int Processor::previewingMaterial() const {
 }
 int Processor::previewingDrum() const {
     const auto slot=previewSample.load();
-    return slot>=types?slot-types:-1;
+    return slot>=types && slot<breakPreviewSlot?slot-types:-1;
 }
-void Processor::toggleSamplePreview(int slot) {
+bool Processor::previewingBreak() const {return previewSample.load()==breakPreviewSlot;}
+std::optional<uint64_t> Processor::beginSamplePreview(int slot) {
     uint64_t generation;
     Ref previous;
     {
@@ -516,14 +518,28 @@ void Processor::toggleSamplePreview(int slot) {
         previewSample.store(stopping?-1:slot);
         previous.swap(samplePreview);
         samplePreviewCursor=0.;
-        if(stopping) return;
+        if(stopping) return std::nullopt;
     }
+    return generation;
+}
+void Processor::publishSamplePreview(uint64_t generation,Ref sample) {
+    const SpinLock::ScopedLockType lock(audioGate);
+    if(generation!=samplePreviewGeneration.load()) return;
+    if(!sample || sample->left.empty()) {
+        previewSample.store(-1);
+        return;
+    }
+    samplePreview=std::move(sample);
+}
+void Processor::toggleSamplePreview(int slot) {
+    const auto generation=beginSamplePreview(slot);
+    if(!generation) return;
     const int palette=int(get("palette"));
     const int tone=get("steplane")>.5?int(get("lanetone")):0;
     const auto blend=get("palblend");
     const int kit=int(get("drumkit"));
     const auto rate=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,slot,generation,palette,tone,blend,kit,rate] {
+    pool.addJob([this,slot,generation=*generation,palette,tone,blend,kit,rate] {
         if(generation!=samplePreviewGeneration.load()) return;
         Ref sample;
         {
@@ -542,13 +558,43 @@ void Processor::toggleSamplePreview(int slot) {
                 if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
             }
         }
-        const SpinLock::ScopedLockType lock(audioGate);
+        publishSamplePreview(generation,std::move(sample));
+    });
+}
+void Processor::toggleBreakPreview() {
+    Params p;
+    uint64_t epoch;
+    {
+        const ScopedLock lock(meta);
+        p=params();epoch=breakSourceEpoch;
+    }
+    if(!previewingBreak() && (busy.load() || !p.lane.enabled || !p.lane.hasBreak())) return;
+    const auto generation=beginSamplePreview(breakPreviewSlot);
+    if(!generation) return;
+    if(p.sync) {
+        if(const auto playing=runningLane();playing && playing->sync) p.bpm=p.glitch.bpm=playing->take.laneBpm;
+    }
+    const auto rate=std::clamp(hostRate.load(),8000.,192000.);
+    pool.addJob([this,p,rate,epoch,generation=*generation]() mutable {
         if(generation!=samplePreviewGeneration.load()) return;
-        if(!sample || sample->left.empty()) {
-            previewSample.store(-1);
-            return;
+        Ref audio;
+        std::shared_ptr<const RackBreak> rack;
+        Custom materials;
+        {
+            const ScopedLock lock(meta);
+            if(epoch!=breakSourceEpoch) {publishSamplePreview(generation,{});return;}
+            audio=breakTake.audio;rack=breakRack.rack;
+            for(size_t i=0;i<materials.size();++i) materials[i]=imported[i].audio;
         }
-        samplePreview=std::move(sample);
+        if(!audio && !rack) {
+            p.seed=uint32_t(Random::getSystemRandom().nextInt());
+            const auto audible=laneAudibility(p.lane).materials;
+            rack=generateRackBreak(p,materials,rate,audible?audible:allLaneMaterials,epoch);
+        }
+        auto sample=std::make_shared<Sample>(renderBreakPreview(p.lane,p.sync?p.bpm:p.glitch.bpm,rate,audio.get(),rack.get()));
+        const ScopedLock lock(meta);
+        if(epoch!=breakSourceEpoch) sample.reset();
+        publishSamplePreview(generation,std::move(sample));
     });
 }
 String Processor::materialLabel(int m) const {
@@ -621,6 +667,19 @@ StoredRackBreak Processor::renderStoredRackBreak(Params p,const Custom& custom,d
     auto encoded=rack->audio->left.size()>1?encodeSample(*rack->audio):String{};
     return {std::move(rack),std::move(encoded)};
 }
+std::shared_ptr<const RackBreak> Processor::generateRackBreak(Params p,const Custom& custom,double rate,
+                                                             unsigned materials,uint64_t sourceEpoch) {
+    auto generated=renderStoredRackBreak(p,custom,rate,materials);
+    auto rack=generated.rack;
+    if(generated.encoded.isNotEmpty()) {
+        const ScopedLock lock(meta);
+        if(sourceEpoch==breakSourceEpoch) {
+            breakRack=std::move(generated);
+            breakRackDirty.store(true);
+        }
+    }
+    return rack;
+}
 bool Processor::regenerateBreakRack() {
     Params p;
     Custom custom;
@@ -668,17 +727,8 @@ Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sou
         rack=breakRack.rack;
     }
     const auto audible=laneAudibility(p.lane);
-    if(p.lane.enabled && p.lane.playsBreak() && audible.materials && !breakAudio && !rack) {
-        auto generated=renderStoredRackBreak(p,materials,rate,audible.materials);
-        rack=generated.rack;
-        if(generated.encoded.isNotEmpty()) {
-            const ScopedLock lock(meta);
-            if(sourceEpoch==breakSourceEpoch) {
-                breakRack=std::move(generated);
-                breakRackDirty.store(true);
-            }
-        }
-    }
+    if(p.lane.enabled && p.lane.playsBreak() && audible.materials && !breakAudio && !rack)
+        rack=generateRackBreak(p,materials,rate,audible.materials,sourceEpoch);
     return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums,breakAudio.get(),rack.get());
 }
 void Processor::set(const char* id,float v) {
@@ -1254,8 +1304,9 @@ struct PlaybackAudio {
     const double increment;
 };
 }
-void Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
-    if(previewSample.load()<0 || !samplePreview) return;
+bool Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
+    const auto slot=previewSample.load();
+    if(slot<0 || !samplePreview) return false;
     const auto& sample=*samplePreview;
     const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
     const auto frames=sample.left.size();
@@ -1272,6 +1323,7 @@ void Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
         if(right) right[i]=y;
     }
     if(samplePreviewCursor>=double(frames)) previewSample.store(-1);
+    return slot==breakPreviewSlot;
 }
 void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     ScopedNoDenormals denormals;
@@ -1293,7 +1345,7 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     const SpinLock::ScopedTryLockType l(audioGate);
     if(!l.isLocked()) return;
     const auto rate=hostRate.load();
-    mixSamplePreview(b,rate);
+    const bool soloBreak=mixSamplePreview(b,rate);
     const auto generation=playGeneration.load();
     const auto canPlay=[&](const Clip& clip) {
         return clip.playGeneration==generation && (!clip.loopSamples || stepLaneEnabled->load()>.5f);
@@ -1341,8 +1393,10 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
             frame.left=old.left+(frame.left-old.left)*wet;
             frame.right=old.right+(frame.right-old.right)*wet;
         }
-        left[i]=mixSaturated(left[i],right?frame.left:(frame.left+frame.right)*.5f);
-        if(right) right[i]=mixSaturated(right[i],frame.right);
+        if(!soloBreak) {
+            left[i]=mixSaturated(left[i],right?frame.left:(frame.left+frame.right)*.5f);
+            if(right) right[i]=mixSaturated(right[i],frame.right);
+        }
     }
     if(!audio.loop && cursor>=double(audio.frames)) {
         if(active->id==0) previewTake.store(0);

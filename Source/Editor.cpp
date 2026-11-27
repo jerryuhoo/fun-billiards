@@ -622,7 +622,7 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         word(g,b.getButtonText(),r,10.f,labelColour,Justification::centred,true);
         return;
     }
-    if(id.startsWith("sample-preview-") || id.startsWith("take-preview-")) {
+    if(id.startsWith("sample-preview-") || id.startsWith("take-preview-") || id=="lane-break-preview") {
         const bool playing=b.getToggleState();
         transportIcon(g,r.getCentre(),10.5f,playing,(playing?gold:mint).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
         return;
@@ -1151,6 +1151,11 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         if(proc.regenerateBreakRack()) breakRegenerate.setEnabled(false);
     };
     addChildComponent(breakRegenerate);
+    breakPreview.setComponentID("lane-break-preview");
+    breakPreview.setTitle("Preview Break");
+    breakPreview.setTooltip("Audition the Break with its current slice, speed and mix. Click again to stop.");
+    breakPreview.onClick=[this]{proc.toggleBreakPreview();timerCallback();};
+    addChildComponent(breakPreview);
     breakTab.setComponentID("lane-break-tab");breakButton.setComponentID("lane-break-button");
     auto showBreak=[this]{setSampleRackExpanded(false);tab(Panel::laneBreak);};
     breakTab.onClick=showBreak;
@@ -1435,6 +1440,10 @@ void Editor::updateBreakControls(const LaneSettings& lane) {
             }
         }
         breakRegenerate.setEnabled(lane.hasBreak() && !audio && !proc.busy.load());
+        const bool previewing=proc.previewingBreak();
+        breakPreview.setEnabled(previewing || (lane.hasBreak() && !proc.busy.load()));
+        breakPreview.setToggleState(previewing,dontSendNotification);
+        breakPreview.setTitle(previewing?"Stop Break preview":"Preview Break");
         const auto& playback=lane.breakPlayback;
         const auto in=std::clamp(playback.in,0,99);
         breakIn.setValue(in,dontSendNotification);
@@ -1629,6 +1638,7 @@ void Editor::tab(Panel next) {
     breakTab.setVisible(lane);breakTab.setToggleState(editingBreak,dontSendNotification);
     handoff.setVisible(editingBreak);breakEnd.setVisible(editingBreak);breakSource.setVisible(editingBreak);
     breakRegenerate.setVisible(editingBreak);
+    breakPreview.setVisible(editingBreak);
     for(auto* c:std::array<Component*,5>{&breakIn,&breakOut,&breakSpeed,&breakReverse,&breakDice})
         c->setVisible(editingBreak);
     if(!editingBreak) breakSliceDrag.reset();
@@ -1814,7 +1824,8 @@ void Editor::resized() {
     diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,39,24);
     undoDice.setBounds(299,255,93,24);
     shiftLaneLeft.setBounds(451,255,29,24);shiftLaneRight.setBounds(485,255,29,24);
-    breakSource.setBounds(742,195,234,28);breakRegenerate.setBounds(982,195,34,28);
+    breakSource.setBounds(742,195,194,28);
+    breakPreview.setBounds(942,195,34,28);breakRegenerate.setBounds(982,195,34,28);
     handoff.setBounds(742,255,132,26);breakEnd.setBounds(884,255,132,26);
     breakIn.setBounds(742,376,132,23);breakOut.setBounds(884,376,132,23);
     breakSpeed.setBounds(742,428,132,26);breakReverse.setBounds(884,429,86,24);
@@ -1975,7 +1986,8 @@ void Editor::timerCallback() {
         bagButtons[size_t(i)].setToggleState(p.play.call&&i==p.play.target,dontSendNotification);
     }
     auto preceding=status;
-    status=busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
+    status=busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):proc.previewingBreak()?"PREVIEWING BREAK":
+        audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
         (playingClip && playingClip->take.lane.enabled?"QUEUED / NEXT BEAT":playingClip && playingClip->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
         cursor>=0&&playingClip&&playingClip->id>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):pullingTable()?"RELEASE TO FIRE":"READY";
     if(clubOn) {
@@ -2880,7 +2892,7 @@ void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
         }
         word(g,fmt(wave.seconds,2)+" s",{924,292,92,19},10,dim,Justification::centredRight);
     } else if(lane.hasBreak()) {
-        word(g,lane.breakMuted?"REGENERATE TO VIEW THE RANDOM RACK":"PLAY OR REGENERATE TO VIEW THE RACK",
+        word(g,"PREVIEW OR REGENERATE TO VIEW THE RACK",
              {750,320,258,28},9,dim,Justification::centred);
     }
     if(lane.hasBreak()) {
