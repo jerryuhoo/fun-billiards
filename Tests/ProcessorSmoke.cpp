@@ -1273,6 +1273,8 @@ int main(int argc,char** argv) {
             auto* cell=dynamic_cast<ComboBox*>(fxPanel->findChildWithID("step-fx-picker"));
             auto* fxDice=dynamic_cast<TextButton*>(fxPanel->findChildWithID("fx-dice"));
             check(cell && cell->getText()=="Global" && fxDice,"FX should start with the Global target");
+            check(cell->getItemText(0)=="Global" && cell->getItemText(1)=="All occupied steps" &&
+                  cell->getItemText(2)=="Step 01","Batch FX must appear directly under Global, before the numbered steps");
             edit->onClick();
             check(viewport->isVisible() && !rackPreview->isVisible() &&
                   !viewport->getVerticalScrollBar().isVisible(),"Opening FX should expand controls and collapse Sample Rack");
@@ -1286,7 +1288,17 @@ int main(int argc,char** argv) {
             controls->onClick();
             check(!rackPreview->isVisible() && viewport->getHeight()==fullHeight && viewport->getViewPositionY()==0,
                   "Expanding controls must reveal the full FX form");
-            cell->setSelectedId(6,sendNotificationSync);
+            cell->setSelectedItemIndex(1,sendNotificationSync);
+            const auto ball=rb::table::project(rb::laneSlot(4,8));
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto now=Time::getCurrentTime();
+            const auto ballEvent=[&](int mods) {
+                return MouseEvent(mouse,ball,ModifierKeys(mods),0.f,0.f,0.f,0.f,0.f,
+                                  ed.get(),ed.get(),now,ball,now,1,false);
+            };
+            ed->mouseDown(ballEvent(ModifierKeys::leftButtonModifier));
+            ed->mouseUp(ballEvent(0));
+            check(cell->getText()=="Step 05","Clicking an occupied ball in batch FX must select its individual step");
             ToggleButton* ring=nullptr;
             for(auto* c:fxPanel->getChildren()) if(auto* b=dynamic_cast<ToggleButton*>(c);b&&b->isVisible()&&b->getButtonText()=="RING MOD") ring=b;
             check(ring && bool(ring->onClick),"Missing per-cell Ring toggle");

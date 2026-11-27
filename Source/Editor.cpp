@@ -1044,10 +1044,9 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     fxTarget.setComponentID("step-fx-picker");
     fxTarget.setTitle("FX target");
     fxTarget.addItem("Global",globalFxTarget);
+    fxTarget.addItem("All occupied steps",allFxSteps);
     fxTarget.addSeparator();
     for(int i=0;i<16;++i) fxTarget.addItem("Step "+String(i+1).paddedLeft('0',2),firstFxStep+i);
-    fxTarget.addSeparator();
-    fxTarget.addItem("All occupied steps",allFxSteps);
     fxTarget.setSelectedId(globalFxTarget,dontSendNotification);
     fxTarget.onChange=[this]{updateFxControls();repaint();};
     fxDice.setComponentID("fx-dice");
@@ -1853,10 +1852,8 @@ void Editor::mouseDown(const MouseEvent& e) {
             }
             if(!old || e.mods.isShiftDown()) proc.set(kLaneStepIds[i],float(brush+(old>types?types:0)));
             selectedLane=i;
-            if(panel==Panel::laneFx && selectedFxStep()>=0) {
-                fxTarget.setSelectedId(firstFxStep+i,dontSendNotification);
-                refreshCellFx(proc.params().lane);
-            }
+            if(panel==Panel::laneFx && (selectedFxStep()>=0 || (old>0 && fxTarget.getSelectedId()==allFxSteps)))
+                fxTarget.setSelectedId(firstFxStep+i,sendNotificationSync);
             if(old && !e.mods.isShiftDown()) {
                 laneDragSlot=i;laneDragY=e.position.y;laneDragDb=float(p.lane.effectiveGain(i));
             }
