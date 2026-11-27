@@ -1202,10 +1202,12 @@ int main(int argc,char** argv) {
                 return nullptr;
             };
             auto* table=button("mode-table","FREE TABLE");auto* lane=button("mode-lane","STEP LANE");
-            auto* lock=button("lock-tool","LOCK TOOL");
+            auto* lock=dynamic_cast<TextButton*>(ed->findChildWithID("lock-tool"));
             check(table && lane && lock && lane->getX()<table->getX() &&
                   lane->getToggleState() && !table->getToggleState() && p.get("steplane")==1,
                   "A fresh editor must open Step Lane as the first mode");
+            check(lock->getButtonText().isEmpty() && lock->getTitle()=="Lock Tool",
+                  "The Lock Tool should use an icon and retain its accessible title");
             saveImage(*ed,out.getChildFile("Fun Billiards - Default Step Lane.png"));
             table->onClick();
             saveImage(*ed,out.getChildFile("Fun Billiards - Free Table.png"));

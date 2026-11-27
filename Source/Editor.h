@@ -257,7 +257,7 @@ private:
     double presetStatusUntil=0.;
     void refreshCellFx(const LaneSettings&);
     void chooseLanePresetFile(bool save);
-    juce::TextButton lockTool{"LOCK TOOL"}, undoDice{"UNDO ROLL"};
+    juce::TextButton lockTool, undoDice{"UNDO ROLL"};
     juce::TextButton shiftLaneLeft, shiftLaneRight;
     void shiftLanePattern(int direction);
     std::unique_ptr<CAttach> diceScopeAttach, exportStartAttach;

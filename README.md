@@ -21,7 +21,7 @@ Choose an 8- or 16-step grid with 1/8, 1/16, or 1/32 note divisions. A 16-step g
 - **Semitones** ranges from −48 to +48. **Volume** ranges from −36 to +6 dB. Drag a ball up or down to adjust its level. Ball size reflects volume.
 - **Pan** ranges from L100 to R100. Left-panned balls sit above the grid line and right-panned balls sit below it. Double-click the Pan slider to center it.
 - Use the selected ball’s **Bank** menu to pick **Rack**, **Material**, **Synth**, **Texture**, or **Hybrid**. **Rack** uses the Sample Rack’s current bank and any custom sample assigned to that material. An explicit bank uses its built-in voice for that ball. Two Glass steps can therefore use different sound banks in the same loop.
-- Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. **Lock Tool** and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
+- Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. The lock icon and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
 - The left and right arrows beside **Break** rotate the Step Lane by one step. Balls, their settings, step FX, locks, and the Break move together. The drum grid plays its original steps. A Break that crosses Step 01 continues across the seam.
 
 With **Sync** on and the host playing, the loop starts on the next quarter-note beat. With the host stopped, playback starts immediately. Turn Sync off to set **Manual BPM**. Changes to the pattern, mix, and manual tempo update the running loop at its current beat. Click a numeric field to type a value.

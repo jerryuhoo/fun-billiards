@@ -592,6 +592,13 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         return;
     }
     const auto id=b.getComponentID();
+    if(id=="lock-tool") {
+        const auto centre=r.getCentre();
+        Graphics::ScopedSaveState keep(g);
+        g.addTransform(AffineTransform::scale(1.45f).translated(centre.x,centre.y-4.7f));
+        smallLock(g,0.f,0.f,b.getToggleState()?gold:colour);
+        return;
+    }
     if(id=="lane-controls-heading" || id=="sample-rack-heading") {
         const auto indicator=r.removeFromRight(18);
         word(g,b.getButtonText(),r,13.f,light,Justification::centredLeft,true);
@@ -1076,6 +1083,8 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     diceScope.setTitle("Dice scope");
     diceScopeAttach=std::make_unique<CAttach>(proc.state,"laneroll",diceScope);
     lockTool.setClickingTogglesState(true);
+    lockTool.setComponentID("lock-tool");
+    lockTool.setTitle("Lock Tool");
     lockTool.setTooltip("Toggle locks by clicking balls or empty steps. Alt-click also works.");
     lockTool.onClick=[this]{repaint();};
     undoDice.setTooltip("Restore the pattern before the latest roll");
@@ -1785,8 +1794,8 @@ void Editor::resized() {
     laneBrush.setBounds(274,196,118,26);
     laneClear.setBounds(571,196,84,26);
     laneSwing.setBounds(412,197,145,25);
-    diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,91,24);
-    undoDice.setBounds(352,255,93,24);
+    diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,39,24);
+    undoDice.setBounds(299,255,93,24);
     shiftLaneLeft.setBounds(451,255,29,24);shiftLaneRight.setBounds(485,255,29,24);
     breakSource.setBounds(742,195,274,28);
     handoff.setBounds(742,255,132,26);breakEnd.setBounds(884,255,132,26);
