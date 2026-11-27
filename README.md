@@ -47,6 +47,7 @@ Open the right-hand **Break** tab and choose **Random rack** or a recording from
 - Drag inside the **Source Slice** selection to move it along the waveform at the same length. Drag its handles or adjust **In / Out** to trim it. **Speed** ranges from 0.25× to 4× and changes pitch with playback rate. **Reverse** plays the selected slice backward.
 - The Break dice randomize the source slice, speed, and direction. Click the left-hand **Break** button to open the controls and toggle the clip. While it is muted, the underlying balls play again. Enable it to restore the configured clip.
 - The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
+- A random rack is generated the first time its Break needs audio. Play reuses the generated stereo source, which is embedded in the project and user presets. Clearing the range allows a new rack to generate.
 - Rotating a legacy **Full shot** converts its visible Break range into a bounded clip so it fits the loop.
 
 ### Presets

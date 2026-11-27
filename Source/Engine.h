@@ -1036,8 +1036,7 @@ inline float mixSaturated(float a,float b) {
     return float(std::clamp((double(a)+b)/std::max(1.e-9,1.+double(a)*b),-1.,1.));
 }
 
-inline Take renderRandomBreak(Params tail,const Bank& bank,const Custom& custom,double rate,const Bank* synth,
-                              const Bank* texture,unsigned audibleMaterials) {
+inline Scene traceRandomBreak(Params& tail,unsigned audibleMaterials) {
     tail.lane.enabled=false;tail.lane.handoff=0;
     tail.rack.enabled=true;tail.play.call=false;
     tail.fill.enabled=false;tail.fill.accent=false;tail.fill.glass=false;
@@ -1061,11 +1060,44 @@ inline Take renderRandomBreak(Params tail,const Bank& bank,const Custom& custom,
         }
         scene.hits.erase(output,scene.hits.end());
     }
-    return renderSingle(tail,bank,custom,rate,&scene,synth,texture);
+    return scene;
+}
+struct RackBreak {
+    Ref audio;
+    std::shared_ptr<const Scene> scene;
+    std::vector<VisualHit> visuals;
+    std::vector<int> impactFrames;
+    size_t audibleHits=0;
+    Params recipe;
+    unsigned materials=allLaneMaterials;
+    BreakWave fullWave, impactWave;
+    size_t impactStart() const {
+        return impactFrames.empty()?0:std::min(audio->left.size(),size_t(impactFrames.front()));
+    }
+    void measureWaveforms() {
+        fullWave=measureBreakWave(audio->left,audio->right,0,audio->rate);
+        const auto first=impactStart();
+        impactWave=first?measureBreakWave(audio->left,audio->right,first,audio->rate):fullWave;
+    }
+};
+inline RackBreak renderRackBreak(Params p,const Bank& bank,const Custom& custom,double rate,const Bank* synth,
+                                const Bank* texture,unsigned audibleMaterials) {
+    auto tail=p;
+    const auto scene=traceRandomBreak(tail,audibleMaterials);
+    auto shot=renderSingle(tail,bank,custom,rate,&scene,synth,texture);
+    RackBreak rack;
+    rack.recipe=p;rack.materials=audibleMaterials;
+    rack.audio=std::make_shared<Sample>(Sample{shot.rate,std::move(shot.left),std::move(shot.right)});
+    rack.audibleHits=shot.audibleHits;
+    for(const auto& hit:shot.scene.hits) rack.impactFrames.push_back(int(std::llround(hit.t*rate)));
+    rack.scene=std::make_shared<Scene>(std::move(shot.scene));
+    rack.visuals=std::move(shot.visuals);
+    rack.measureWaveforms();
+    return rack;
 }
 inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,
                                const Bank* synth=nullptr,const Bank* texture=nullptr,unsigned audibleMaterials=allLaneMaterials,
-                               const Sample* breakTake=nullptr) {
+                               const Sample* breakTake=nullptr,const RackBreak* cachedRack=nullptr) {
     if(!p.lane.enabled || !p.lane.hasBreak())
         return renderSingle(p,bank,custom,rate,locked,synth,texture);
     auto pattern=p;
@@ -1089,32 +1121,32 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
         window=end-offset;
         out.breakUntil=double(end)/rate;
     }
-    auto shot=breakTake?Take{}:renderRandomBreak(p,bank,custom,rate,synth,texture,audibleMaterials);
-    const auto& left=breakTake?breakTake->left:shot.left;
-    const auto& right=breakTake?breakTake->right:shot.right;
+    const auto generated=breakTake||cachedRack?RackBreak{}:renderRackBreak(p,bank,custom,rate,synth,texture,audibleMaterials);
+    const auto& rack=cachedRack?*cachedRack:generated;
+    const auto& source=breakTake?*breakTake:*rack.audio;
+    const auto& left=source.left;
+    const auto& right=source.right;
     // Bounded random shots start at their first impact. The full shot retains its cue travel.
-    const auto trim=bounded&&!shot.scene.hits.empty()?
-        std::min(left.size(),size_t(std::llround(shot.scene.hits.front().t*rate))):size_t(0);
+    const auto trim=bounded&&!breakTake?rack.impactStart():size_t(0);
     const auto sourceFrames=left.size()-trim;
-    if(!breakTake) out.breakWave=measureBreakWave(left,right,trim,rate);
+    if(!breakTake) out.breakWave=bounded?rack.impactWave:rack.fullWave;
     const int in=std::clamp(playback.in,0,99), stop=std::clamp(playback.out,in+1,100);
     const auto sliceStart=trim+sourceFrames*size_t(in)/100;
     const auto sliceEnd=trim+(sourceFrames*size_t(stop)+99)/100;
-    const auto increment=(breakTake?breakTake->rate/rate:1.)*(bounded?std::clamp(playback.speed,.25,4.):1.);
+    const auto increment=(source.rate/rate)*(bounded?std::clamp(playback.speed,.25,4.):1.);
     const auto available=size_t(std::ceil(double(sliceEnd-sliceStart)/increment));
     const auto frames=bounded?std::min(window,available):available;
     if(!bounded) {
-        out.breakScene=std::make_shared<Scene>(std::move(shot.scene));
-        out.breakVisuals=std::move(shot.visuals);
-        out.audibleHits+=shot.audibleHits;
+        out.breakScene=rack.scene;
+        out.breakVisuals=rack.visuals;
+        out.audibleHits+=rack.audibleHits;
     } else if(breakTake) {
         out.audibleHits+=frames>0;
     } else {
         const auto played=std::min(sliceEnd-sliceStart,size_t(std::ceil(double(frames)*increment)));
         const auto first=playback.reverse?sliceEnd-played:sliceStart;
-        out.audibleHits+=size_t(std::count_if(shot.scene.hits.begin(),shot.scene.hits.end(),
-            [first,played,rate](const Hit& hit){const auto frame=std::llround(hit.t*rate);
-                return frame>=int64_t(first) && frame<int64_t(first+played);}));
+        out.audibleHits+=size_t(std::count_if(rack.impactFrames.begin(),rack.impactFrames.end(),
+            [first,played](int frame){return size_t(frame)>=first && size_t(frame)<first+played;}));
     }
     out.lane=p.lane;
     if(frames==0) return out;
@@ -1155,14 +1187,14 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     return out;
 }
 
-inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,const DrumSamples& drumSamples={},const Sample* breakTake=nullptr) {
+inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,const DrumSamples& drumSamples={},const Sample* breakTake=nullptr,const RackBreak* cachedRack=nullptr) {
     if(!p.lane.enabled) return renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
     const auto audible=laneAudibility(p.lane);
     auto musical=p;
     if(audible.materials==0) musical.lane.handoff=0;
     for(auto& step:musical.lane.steps)
         if(step>0 && !(audible.materials&(1u<<((step-1)%types)))) step=0;
-    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture,audible.materials,breakTake);
+    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture,audible.materials,breakTake,cachedRack);
     out.lane=p.lane;
     if(audible.drums==0 || p.lane.drumLevel<=0.) return out;
     const double step=p.lane.beatStep()*60./std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);

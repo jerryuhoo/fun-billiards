@@ -1113,6 +1113,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
             proc.set("lanebreakend",float(lane.count()));
         if(start==0) proc.set(kBreakMute,0.f);
         proc.set("lanehandoff",float(start));
+        if(start==0) proc.clearGeneratedBreak();
         const auto updated=proc.params().lane;
         updateBreakControls(updated);
         refreshLaneInspector(updated);
@@ -2844,7 +2845,8 @@ void Editor::drawClub(Graphics& g) {
     word(g,String::fromUTF8("BEST COMBO ×")+String(tally.bestStreak),{365,674,310,42},13,gold,Justification::centredRight,true);
 }
 void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
-    const BreakWave* wave=shownBreakAudio?&breakTakeWave:active?&active->take.breakWave:nullptr;
+    const auto generated=shownBreakAudio?BreakWave{}:proc.breakRackWave(lane.breakEnd>0 || !lane.breakPlayback.isDefault());
+    const auto& wave=shownBreakAudio?breakTakeWave:generated;
     const auto area=breakWaveBounds;
     const auto in=std::clamp(lane.breakPlayback.in,0,99);
     const auto out=std::clamp(lane.breakPlayback.out,in+1,100);
@@ -2853,15 +2855,15 @@ void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
     if(lane.hasBreak()) {
         g.setColour(pink.withAlpha(.14f));g.fillRoundedRectangle(selection,3.f);
     }
-    if(wave && wave->seconds>0.) {
-        for(size_t i=0;i<wave->peaks.size();++i) {
-            const auto x=area.getX()+(float(i)+.5f)*area.getWidth()/float(wave->peaks.size());
-            const auto peak=std::sqrt(std::clamp(wave->peaks[i],0.f,1.f));
+    if(wave.seconds>0.) {
+        for(size_t i=0;i<wave.peaks.size();++i) {
+            const auto x=area.getX()+(float(i)+.5f)*area.getWidth()/float(wave.peaks.size());
+            const auto peak=std::sqrt(std::clamp(wave.peaks[i],0.f,1.f));
             const auto h=std::max(.4f,peak*(area.getHeight()*.5f-3.f));
             g.setColour(x>=selection.getX() && x<=selection.getRight()?mint.withAlpha(.79f):dim.withAlpha(.43f));
             g.drawLine(x,area.getCentreY()-h,x,area.getCentreY()+h,1.f);
         }
-        word(g,fmt(wave->seconds,2)+" s",{924,292,92,19},10,dim,Justification::centredRight);
+        word(g,fmt(wave.seconds,2)+" s",{924,292,92,19},10,dim,Justification::centredRight);
     } else if(lane.hasBreak()) {
         word(g,lane.breakMuted?"ENABLE BREAK TO VIEW THE RANDOM RACK":"PLAY TO VIEW THE RANDOM RACK",
              {750,320,258,28},9,dim,Justification::centred);

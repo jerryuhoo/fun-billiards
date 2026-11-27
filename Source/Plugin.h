@@ -55,7 +55,6 @@ struct Clip {
     bool sync=true;
     uint64_t playGeneration=0;
     uint64_t laneRevision=0;
-    uint32_t laneRenderSeed=0;
     size_t loopSamples=0;
     std::array<std::vector<float>,2> loopAudio;
 };
@@ -84,6 +83,10 @@ struct SampleAssignment {
     juce::String name, encoded;
 };
 using SampleAssignments=std::array<SampleAssignment,types+drumRows>;
+struct StoredRackBreak {
+    std::shared_ptr<const RackBreak> rack;
+    juce::String encoded;
+};
 struct FactoryLane;
 class Processor final : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
@@ -106,8 +109,10 @@ public:
     bool loadFactoryLane(int index);
     bool loadInitLane();
     bool setBreakTake(int captureId);
+    void clearGeneratedBreak();
     std::pair<int,juce::String> breakTakeSelection() const;
     Ref breakTakeAudio() const;
+    BreakWave breakRackWave(bool fromImpact) const;
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
     static constexpr int maxPresetBytes=160*1024*1024;
@@ -165,7 +170,9 @@ private:
     Bank bank{}, synthBank{}, textureBank{};
     SampleAssignments imported{};
     SampleAssignment breakTake;
+    StoredRackBreak breakRack;
     int breakTakeId=0;
+    uint64_t breakSourceEpoch=0;
     mutable juce::CriticalSection meta;
     juce::String error;
     std::shared_ptr<const Clip> lastClip;
@@ -192,6 +199,7 @@ private:
     std::atomic<uint64_t> playGeneration{0};
     std::atomic<uint64_t> laneEditRevision{0};
     std::atomic<bool> laneRefreshPending{false};
+    std::atomic<bool> breakRackDirty{false};
     std::atomic<int> previewTake{0};
     std::atomic<uint64_t> samplePreviewGeneration{0};
     std::atomic<int> previewSample{-1};
@@ -200,7 +208,7 @@ private:
     void mixSamplePreview(juce::AudioBuffer<float>&,double);
     void toggleSamplePreview(int slot);
     void setSample(int slot,const juce::File&);
-    Take renderTake(Params,double rate,const Scene* locked=nullptr) const;
+    Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();
     enum class LaneRender { start, replace, refresh };

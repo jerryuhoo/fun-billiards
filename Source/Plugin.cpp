@@ -14,9 +14,11 @@ constexpr double maxSampleRate=384000.;
 constexpr double maxTakeRate=192000.;
 constexpr int sampleSeconds=3;
 constexpr int breakTakeSeconds=16; // 16 eighth-note steps at the engine's minimum tempo.
+constexpr int rackBreakSeconds=20; // Includes cue travel and the longest rendered FX tail.
 constexpr int sampleHeaderBytes=16;
 constexpr auto sampleAssetsTag="SAMPLE_ASSETS";
 constexpr auto breakTakeTag="BREAK_TAKE";
+constexpr auto breakRackTag="BREAK_RACK";
 constexpr auto breakEndId="lanebreakend";
 
 String encodeSample(const Sample& sample) {
@@ -123,6 +125,76 @@ std::optional<SampleAssignment> readBreakTake(const XmlElement& root) {
     auto audio=decodeSample(encoded,breakTakeSeconds,maxTakeRate);
     if(!audio) return std::nullopt;
     return SampleAssignment{std::move(audio),asset->getStringAttribute("name","Take").substring(0,255),std::move(encoded)};
+}
+void appendRackBreak(XmlElement& root,const StoredRackBreak& stored) {
+    if(!stored.rack) return;
+    const auto& rack=*stored.rack;
+    const auto& p=rack.recipe;
+    auto* asset=root.createNewChildElement(breakRackTag);
+    asset->setAttribute("data",stored.encoded);
+    asset->setAttribute("seed",String(uint64(p.seed)));
+    asset->setAttribute("bpm",std::clamp(p.bpm,30.,320.));asset->setAttribute("sync",int(p.sync));
+    asset->setAttribute("speed",p.speed);asset->setAttribute("elasticity",p.elasticity);
+    asset->setAttribute("balls",p.rack.balls);asset->setAttribute("friction",p.rack.friction);
+    asset->setAttribute("prism",int(p.fill.prism));asset->setAttribute("pocket",int(p.fill.pocket));
+    asset->setAttribute("materials",int(rack.materials));asset->setAttribute("hits",int(rack.audibleHits));
+    StringArray frameList;
+    for(const auto frame:rack.impactFrames) frameList.add(String(frame));
+    asset->setAttribute("frames",frameList.joinIntoString(","));
+    for(const auto& visual:rack.visuals) {
+        auto* mark=asset->createNewChildElement("V");
+        mark->setAttribute("t",visual.t);mark->setAttribute("life",visual.life);
+        mark->setAttribute("x",visual.p.x);mark->setAttribute("y",visual.p.y);
+        mark->setAttribute("shape",int(visual.shape));mark->setAttribute("material",visual.material);
+        mark->setAttribute("strength",double(visual.strength));
+    }
+}
+std::optional<StoredRackBreak> readRackBreak(const XmlElement& root) {
+    const auto* asset=root.getChildByName(breakRackTag);
+    if(!asset) return StoredRackBreak{};
+    auto encoded=asset->getStringAttribute("data");
+    auto audio=decodeSample(encoded,rackBreakSeconds,maxTakeRate);
+    if(!audio) return std::nullopt;
+    auto rack=std::make_shared<RackBreak>();
+    rack->audio=std::move(audio);
+    auto& p=rack->recipe;
+    const auto seed=asset->getStringAttribute("seed").getLargeIntValue();
+    const auto mask=asset->getIntAttribute("materials",-1);
+    const auto hits=asset->getIntAttribute("hits",-1);
+    if(seed<0 || uint64(seed)>std::numeric_limits<uint32_t>::max() || mask<1 || unsigned(mask)>allLaneMaterials ||
+       hits<1 || hits>1024) return std::nullopt;
+    p.seed=uint32_t(seed);rack->materials=unsigned(mask);rack->audibleHits=size_t(hits);
+    const auto inRange=[](double v,double low,double high){return std::isfinite(v)&&v>=low&&v<=high;};
+    p.bpm=asset->getDoubleAttribute("bpm");p.sync=asset->getBoolAttribute("sync");
+    p.speed=asset->getDoubleAttribute("speed");p.elasticity=asset->getDoubleAttribute("elasticity");
+    p.rack.balls=asset->getIntAttribute("balls");p.rack.friction=asset->getDoubleAttribute("friction");
+    p.fill.prism=asset->getBoolAttribute("prism");p.fill.pocket=asset->getBoolAttribute("pocket");
+    if(!inRange(p.bpm,30.,320.) || !inRange(p.speed,.44,2.51) ||
+       !inRange(p.elasticity,.41,.95) || !inRange(p.rack.friction,.24,2.51) ||
+       p.rack.balls<3 || p.rack.balls>21) return std::nullopt;
+    const auto frames=asset->getStringAttribute("frames");
+    if(frames.length()>10240 || asset->getNumChildElements()>2048) return std::nullopt;
+    if(frames.isNotEmpty()) for(const auto& token:StringArray::fromTokens(frames,",","")) {
+        const auto frame=token.getIntValue();
+        if(String(frame)!=token || frame<0 || frame>rackBreakSeconds*rack->audio->rate ||
+           (!rack->impactFrames.empty() && frame<rack->impactFrames.back())) return std::nullopt;
+        rack->impactFrames.push_back(frame);
+    }
+    for(const auto* mark:asset->getChildIterator()) {
+        if(!mark->hasTagName("V")) return std::nullopt;
+        const auto t=mark->getDoubleAttribute("t"), life=mark->getDoubleAttribute("life");
+        const auto x=mark->getDoubleAttribute("x"), y=mark->getDoubleAttribute("y");
+        const auto shape=mark->getIntAttribute("shape"), material=mark->getIntAttribute("material",-1);
+        const auto strength=mark->getDoubleAttribute("strength");
+        if(!inRange(t,0.,rackBreakSeconds) || !inRange(life,0.,rackBreakSeconds) ||
+           !inRange(x,-4.,4.) || !inRange(y,-4.,4.) || !inRange(strength,0.,8.) ||
+           shape<0 || shape>2047 || material<0 || material>=types) return std::nullopt;
+        rack->visuals.push_back({t,{x,y},unsigned(shape),float(strength),material,life});
+    }
+    auto recipe=p;
+    rack->scene=std::make_shared<Scene>(traceRandomBreak(recipe,rack->materials));
+    rack->measureWaveforms();
+    return StoredRackBreak{std::move(rack),std::move(encoded)};
 }
 template<class F> void forEachLanePresetDrumId(F&& f) {
     for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
@@ -365,10 +437,11 @@ void Processor::parameterChanged(const String&,float) {
     laneEditRevision.fetch_add(1,std::memory_order_relaxed);
 }
 void Processor::timerCallback() {
+    if(breakRackDirty.exchange(false)) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     if(stepLaneEnabled->load()<=.5f || busy.load() || laneRefreshPending.load()) return;
     const auto playing=runningLane();
     if(playing && playing->laneRevision!=laneEditRevision.load(std::memory_order_relaxed))
-        queueLanePlayback(playing->laneRenderSeed,LaneRender::refresh);
+        queueLanePlayback(0,LaneRender::refresh);
 }
 bool Processor::toggleTakePreview(int id) {
     File file;
@@ -502,6 +575,11 @@ Ref Processor::breakTakeAudio() const {
     const ScopedLock lock(meta);
     return breakTake.audio;
 }
+BreakWave Processor::breakRackWave(bool fromImpact) const {
+    const ScopedLock lock(meta);
+    if(!breakRack.rack) return {};
+    return fromImpact?breakRack.rack->impactWave:breakRack.rack->fullWave;
+}
 bool Processor::setBreakTake(int captureId) {
     SampleAssignment selected;
     if(captureId>0) {
@@ -522,23 +600,47 @@ bool Processor::setBreakTake(int captureId) {
     }
     {
         const ScopedLock lock(meta);
-        breakTake=std::move(selected);breakTakeId=captureId;error.clear();
+        breakTake=std::move(selected);breakTakeId=captureId;breakRack={};++breakSourceEpoch;error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     return true;
 }
-Take Processor::renderTake(Params p,double rate,const Scene* locked) const {
+void Processor::clearGeneratedBreak() {
+    bool hadRack;
+    {
+        const ScopedLock lock(meta);
+        hadRack=bool(breakRack.rack);
+        breakRack={};++breakSourceEpoch;
+        if(hadRack) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+    }
+    if(hadRack) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sourceEpoch) {
     Custom materials;
     DrumSamples drums;
     Ref breakAudio;
+    std::shared_ptr<const RackBreak> rack;
     {
         const ScopedLock lock(meta);
         for(size_t i=0;i<materials.size();++i) materials[i]=imported[i].audio;
         for(size_t i=0;i<drums.size();++i) drums[i]=imported[materials.size()+i].audio;
         breakAudio=breakTake.audio;
+        rack=breakRack.rack;
     }
-    return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums,breakAudio.get());
+    const auto audible=laneAudibility(p.lane);
+    if(p.lane.enabled && p.lane.playsBreak() && audible.materials && !breakAudio && !rack) {
+        rack=std::make_shared<RackBreak>(renderRackBreak(p,bank,materials,rate,&synthBank,&textureBank,audible.materials));
+        if(rack->audio->left.size()>1) {
+            auto encoded=encodeSample(*rack->audio);
+            const ScopedLock lock(meta);
+            if(encoded.isNotEmpty() && sourceEpoch==breakSourceEpoch) {
+                breakRack={rack,std::move(encoded)};
+                breakRackDirty.store(true);
+            }
+        }
+    }
+    return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums,breakAudio.get(),rack.get());
 }
 void Processor::set(const char* id,float v) {
     if(auto* param=state.getParameter(id)) {
@@ -576,7 +678,8 @@ Params Processor::params() const {
     p.lane.division=int(get("lanediv"));
     p.lane.tone=int(get("lanetone"));
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
-    p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),get(kBreakSpeed),get(kBreakReverse)>.5};
+    p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),
+                          std::round(get(kBreakSpeed)*100.)*.01,get(kBreakReverse)>.5};
     p.lane.breakMuted=get(kBreakMute)>.5;
     p.lane.breakGainDb=std::round(get(kBreakGain)*10.)*.1;p.lane.breakPan=int(get(kBreakPan));
     p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
@@ -647,8 +750,8 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     {
         const ScopedLock lock(meta);
         laneUndo.reset();
-        hadTake=bool(breakTake.audio);
-        breakTake={};breakTakeId=0;
+        hadTake=breakTake.audio||breakRack.rack;
+        breakTake={};breakTakeId=0;breakRack={};++breakSourceEpoch;
         if(hadTake) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
     if(hadTake) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -666,9 +769,11 @@ String Processor::serialiseLanePreset() const {
     for(auto* id:kLanePaletteIds) write(id);
     SampleAssignments samples;
     SampleAssignment take;
-    {ScopedLock lock(meta);samples=imported;take=breakTake;}
+    StoredRackBreak rack;
+    {ScopedLock lock(meta);samples=imported;take=breakTake;rack=breakRack;}
     appendSamples(e,samples);
     appendBreakTake(e,take);
+    appendRackBreak(e,rack);
     return e.toString();
 }
 bool Processor::loadLanePreset(const String& xml) {
@@ -683,7 +788,8 @@ bool Processor::loadLanePreset(const String& xml) {
         if(!assets || !(samples=readSamples(*assets))) return false;
     }
     auto take=readBreakTake(*tree);
-    if(!take) return false;
+    auto rack=readRackBreak(*tree);
+    if(!take || !rack || (take->audio && rack->rack)) return false;
     std::vector<std::pair<const char*,float>> edits;
     bool valid=true;
     auto parse=[&](const char* id){
@@ -727,9 +833,10 @@ bool Processor::loadLanePreset(const String& xml) {
     {
         const ScopedLock lock(meta);
         laneUndo.reset();
-        sourceChanged=bool(samples)||breakTake.audio||take->audio;
+        sourceChanged=bool(samples)||breakTake.audio||take->audio||breakRack.rack||rack->rack;
         if(samples) imported=std::move(*samples);
         breakTake=std::move(*take);breakTakeId=0;
+        breakRack=std::move(*rack);++breakSourceEpoch;
         if(sourceChanged) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
     if(sourceChanged) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -921,18 +1028,20 @@ bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
     if((replace && !previous) || (refresh && busy.load()) || pending.exchange(true)) return false;
     const auto generation=previous?previous->playGeneration:playGeneration.load();
     const auto revision=laneEditRevision.load(std::memory_order_relaxed);
-    auto p=params();
+    Params p;
+    uint64_t sourceEpoch;
+    {ScopedLock lock(meta);p=params();sourceEpoch=breakSourceEpoch;}
     if(previous && previous->sync && p.sync) {
         p.bpm=p.glitch.bpm=previous->take.laneBpm;
     }
     p.seed=laneSeed(p.lane,seed);
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,p,sr,generation,revision,replace,refresh] {
+    pool.addJob([this,p,sr,generation,revision,replace,refresh,sourceEpoch] {
         if(generation==playGeneration.load() && (!refresh || !busy.load())) {
             auto clip=std::make_shared<Clip>();
-            clip->take=renderTake(p,sr);
+            clip->take=renderTake(p,sr,nullptr,sourceEpoch);
             clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
-            clip->laneRevision=revision;clip->laneRenderSeed=p.seed;
+            clip->laneRevision=revision;
             prepareLaneLoop(*clip);
             const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace || hasProgrammedLane(p.lane));
             const ScopedLock lock(meta);
@@ -972,14 +1081,16 @@ Capture Processor::writeCapture(const Take& take,int sourceClip) {
             double(offset)/take.rate,sourceClip};
 }
 bool Processor::saveLane() {
-    auto p=params();
+    Params p;
+    uint64_t sourceEpoch;
+    {ScopedLock lock(meta);p=params();sourceEpoch=breakSourceEpoch;}
     if(!p.lane.enabled || busy.exchange(true)) return false;
     const auto source=runningLane();
     if(!source) p.seed=laneSeed(p.lane,0);
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,p,sr,source] {
+    pool.addJob([this,p,sr,source,sourceEpoch] {
         Take rendered;
-        if(!source) rendered=renderTake(p,sr);
+        if(!source) rendered=renderTake(p,sr,nullptr,sourceEpoch);
         const auto& take=source?source->take:rendered;
         const auto capture=take.left.empty()?Capture{}:writeCapture(take,source?source->id:0);
         {
@@ -1202,10 +1313,12 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
 void Processor::getStateInformation(MemoryBlock& m) {
     SampleAssignments samples;
     SampleAssignment take;
-    {ScopedLock lock(meta);samples=imported;take=breakTake;}
+    StoredRackBreak rack;
+    {ScopedLock lock(meta);samples=imported;take=breakTake;rack=breakRack;}
     if(auto xml=state.copyState().createXml()) {
         appendSamples(*xml,samples);
         appendBreakTake(*xml,take);
+        appendRackBreak(*xml,rack);
         copyXmlToBinary(*xml,m);
     }
 }
@@ -1213,11 +1326,13 @@ void Processor::setStateInformation(const void* b,int n) {
     if(n<=0 || n>maxPresetBytes) return;
     if(auto xml=getXmlFromBinary(b,n)) if(xml->hasTagName(state.state.getType())) {
         auto take=readBreakTake(*xml);
-        if(!take) {
-            const ScopedLock lock(meta);error="Could not restore the embedded Break Take.";
+        auto rack=readRackBreak(*xml);
+        if(!take || !rack || (take->audio && rack->rack)) {
+            const ScopedLock lock(meta);error="Could not restore the embedded Break audio.";
             return;
         }
         xml->deleteAllChildElementsWithTagName(breakTakeTag);
+        xml->deleteAllChildElementsWithTagName(breakRackTag);
         SampleAssignments samples;
         String sampleError;
         if(auto* assets=xml->getChildByName(sampleAssetsTag)) {
@@ -1275,6 +1390,7 @@ void Processor::setStateInformation(const void* b,int n) {
             const ScopedLock lock(meta);
             imported=std::move(samples);
             breakTake=std::move(*take);breakTakeId=0;
+            breakRack=std::move(*rack);++breakSourceEpoch;
             laneUndo.reset();
             error=std::move(sampleError);
             laneEditRevision.fetch_add(1,std::memory_order_relaxed);

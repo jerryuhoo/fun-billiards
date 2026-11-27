@@ -795,6 +795,13 @@ int main(int argc,char** argv) {
             rb::Processor recall;recall.setStateInformation(mem.getData(),int(mem.getSize()));
             check(recall.laneLocks()==(uint16_t(1)<<1 | uint16_t(1)<<3) && recall.params().lane.handoff==9 &&
                   recall.get("exportstart")==1 && recall.get("laneroll")==1,"New session settings not recalled");
+            recall.prepareToPlay(48000.,256);
+            check(recall.fire(false,911),"The restored full shot could not play");ready(recall);
+            const auto legacyRack=recall.latest();
+            check(legacyRack && legacyRack->take.breakScene && legacyRack->loopSamples==c->loopSamples &&
+                  legacyRack->take.left==c->take.left && legacyRack->take.right==c->take.right,
+                  "A restored legacy Break must keep its physics display, duration and exact audio");
+            recall.stop();
             p.stop();
             p.set("exportstart",0);
             auto* breakTab=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-tab"));
@@ -974,6 +981,39 @@ int main(int argc,char** argv) {
             check(unshifted.steps==beforeRotate.steps && unshifted.fxMask==beforeRotate.fxMask &&
                   unshifted.handoff==15 && unshifted.breakEnd==16 && p.laneLocks()==32768 &&
                   unshifted.drumMasks==beforeRotate.drumMasks,"Shifting left must reverse the rotation");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("steplane",1);p.set("sync",0);p.set("bpm",128);
+            for(int i=0;i<16;++i) p.clearLaneSlot(i);
+            p.set("lanehandoff",4);p.set("lanebreakend",12);
+            check(p.fire(false,317),"Could not generate a random rack");ready(p);
+            const auto generated=p.latest();
+            check(generated && !generated->take.left.empty() && generated->take.breakWave.seconds>0.,
+                  "The first play should generate audible Break audio");
+            p.stop();
+            p.set("speed",2.5f);p.set("palette",2);
+            check(p.fire(false,1281),"Could not replay the random rack");ready(p);
+            const auto replay=p.latest();
+            check(replay && replay!=generated && replay->take.left==generated->take.left &&
+                  replay->take.right==generated->take.right,"Play must reuse the rendered Break across stop and restart");
+            const auto preset=p.serialiseLanePreset();
+            const auto xml=parseXML(preset);
+            check(xml && xml->getChildByName("BREAK_RACK") && !xml->getChildByName("BREAK_TAKE"),
+                  "Saving a preset should embed the random rack as its own source");
+            rb::Processor restored;restored.prepareToPlay(48000.,256);
+            restored.set("steplane",1);restored.set("sync",0);restored.set("bpm",128);
+            check(restored.loadLanePreset(preset) &&
+                  restored.breakRackWave(true).peaks==generated->take.breakWave.peaks,
+                  "The saved rack waveform should appear before playing the preset");
+            check(restored.fire(false,892),"Saved rack preset could not play");
+            ready(restored);
+            const auto fromPreset=restored.latest();
+            check(fromPreset && fromPreset->take.left==generated->take.left &&
+                  fromPreset->take.right==generated->take.right,"The saved preset must reproduce the exact Break audio");
+            p.stop();p.clearGeneratedBreak();
+            check(p.fire(false,1281),"A cleared rack should regenerate");ready(p);
+            check(p.latest()->take.left!=generated->take.left,"A missing rack should generate a new Break");
         }
         {
             Host host;
