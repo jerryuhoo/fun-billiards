@@ -60,7 +60,7 @@ inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int f
         }
         for(int i=0;i<sourceCount;++i) {
             const auto at=size_t(from[size_t(i)]);
-            result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;
+            result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;
         }
         // Keep the audible payload (including legacy accents) and its order intact.
         for(int i=0;i<sourceCount;++i) {
@@ -68,15 +68,16 @@ inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int f
             result.steps[at]=current.steps[old];
             result.semitones[at]=current.semitones[old];
             result.gainDb[at]=current.gainDb[old];
+            result.pan[at]=current.pan[old];
         }
         return result;
     }
 
     const auto clear=[&](size_t at) {
-        result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;
+        result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;
     };
     const auto place=[&](size_t at,int material) {
-        if(current.steps[at]==0) {result.semitones[at]=0;result.gainDb[at]=0.;}
+        if(current.steps[at]==0) {result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;}
         result.steps[at]=material;
     };
     bool rhythmChanged=false;

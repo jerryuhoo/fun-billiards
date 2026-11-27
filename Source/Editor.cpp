@@ -913,12 +913,29 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     lanePitch.setTooltip("Relative to this sample's original pitch. Double-click to reset.");
     makeLaneSlider(laneGain,"Selected ball volume","lane-gain",-36,6,.1," dB",0);
     laneGain.setTooltip("Relative gain of selected ball. Double-click to reset.");
+    makeLaneSlider(lanePan,"Selected ball pan","lane-pan",-100,100,1,"",0);
+    lanePan.setTooltip("Stereo position of the selected ball. Double-click to center.");
+    lanePan.textFromValueFunction=[](double value) {
+        const auto pan=roundToInt(value);
+        return pan==0?String("C"):String(pan<0?"L":"R")+String(std::abs(pan));
+    };
+    lanePan.valueFromTextFunction=[](const String& text) {
+        const auto value=text.trim().toUpperCase();
+        if(value.startsWithChar('L')) return -std::abs(value.substring(1).getDoubleValue());
+        if(value.startsWithChar('R')) return std::abs(value.substring(1).getDoubleValue());
+        return value.getDoubleValue();
+    };
+    lanePan.updateText();
     lanePitch.onValueChange=[this]{
         if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
             proc.set(kLanePitchIds[selectedLane],float(lanePitch.getValue()));
     };
     laneGain.onValueChange=[this]{
         if(selectedLane>=0) proc.setLaneGain(selectedLane,float(laneGain.getValue()));
+    };
+    lanePan.onValueChange=[this]{
+        if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
+            proc.set(kLanePanIds[selectedLane],float(lanePan.getValue()));
     };
     for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneBrush,&laneClear}) addChildComponent(*c);
     laneCountAttach=std::make_unique<CAttach>(proc.state,"lanecount",laneCount);
@@ -1094,7 +1111,7 @@ void Editor::showLaneControls(bool on) {
     laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
     for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
     for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
-    for(auto* c:std::array<Component*,8>{&laneBrush,&laneClear,&lanePitch,&laneGain,&diceScope,&handoff,&lockTool,&undoDice})
+    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&diceScope,&handoff,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
 }
 void Editor::selectFactoryPreset(int index) {
@@ -1141,8 +1158,10 @@ void Editor::refreshLaneInspector(const LaneSettings& p) {
     }
     lanePitch.setEnabled(selectedLane>=0);
     laneGain.setEnabled(selectedLane>=0);
+    lanePan.setEnabled(selectedLane>=0);
     lanePitch.setValue(selectedLane>=0?p.semitones[size_t(selectedLane)]:0,dontSendNotification);
     laneGain.setValue(selectedLane>=0?p.effectiveGain(selectedLane):0,dontSendNotification);
+    lanePan.setValue(selectedLane>=0?p.pan[size_t(selectedLane)]:0,dontSendNotification);
 }
 void Editor::refreshCellFx(const LaneSettings& lane) {
     stepFxIndex=std::clamp(stepFxIndex,0,lane.count()-1);
@@ -1290,8 +1309,9 @@ void Editor::resized() {
     diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,91,24);
     undoDice.setBounds(352,255,93,24);handoff.setBounds(520,255,135,24);
     exportStart.setBounds(221,631,163,24);
-    lanePitch.setBounds(224,483,190,25);
-    laneGain.setBounds(447,483,204,25);
+    lanePitch.setBounds(190,483,145,25);
+    laneGain.setBounds(349,483,145,25);
+    lanePan.setBounds(508,483,143,25);
     visualsToggle.setBounds(581,105,116,20);
     reverseTiming.setBounds(843,395,173,20);
     palette.setBounds(891,485,125,25);paletteLayer.slide.setBounds(896,725,120,19);
@@ -1971,9 +1991,10 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     g.setColour(line);g.drawHorizontalLine(460,77,651);
     const auto selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
     word(g,selected?"BALL / STEP "+String(selectedLane+1).paddedLeft('0',2):"SELECT A BALL",
-         {79,476,133,25},11,selected?mint:dim,Justification::centredLeft,true);
-    word(g,"SEMITONES",{225,466,96,15},9,dim,Justification::centredLeft,true);
-    word(g,"VOLUME",{448,466,96,15},9,dim,Justification::centredLeft,true);
+         {79,476,105,25},11,selected?mint:dim,Justification::centredLeft,true);
+    word(g,"SEMITONES",{190,466,96,15},9,dim,Justification::centredLeft,true);
+    word(g,"VOLUME",{349,466,96,15},9,dim,Justification::centredLeft,true);
+    word(g,"PAN",{508,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,showingTake?"EDITS UPDATE THE PLAYING LOOP":
          "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
          {79,514,570,15},9,dim);

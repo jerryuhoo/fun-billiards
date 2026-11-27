@@ -636,7 +636,8 @@ int main(int argc,char** argv) {
                 return nullptr;
             };
             auto* pitch=slider("lane-pitch");auto* gain=slider("lane-gain");auto* swing=slider("lane-swing");
-            check(pitch && gain && swing && !pitch->isEnabled(),"Step inspector missing");
+            auto* pan=slider("lane-pan");
+            check(pitch && gain && swing && pan && !pitch->isEnabled() && !pan->isEnabled(),"Step inspector missing");
             const auto select=[&](int i,float dragY=0.f) {
                 const auto xy=rb::table::project(rb::laneSlot(i,16));const auto now=Time::getCurrentTime();
                 const auto mouse=Desktop::getInstance().getMainMouseSource();
@@ -651,13 +652,16 @@ int main(int argc,char** argv) {
                 } else ui->mouseUp(e);
             };
             select(1);pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
+            pan->setValue(-24,sendNotificationSync);
             select(3);pitch->setValue(12,sendNotificationSync);gain->setValue(3,sendNotificationSync);
+            pan->setValue(18,sendNotificationSync);
             select(9);pitch->setValue(7,sendNotificationSync);select(9,28.f);
             check(std::abs(p.get(rb::kLaneGainIds[9])+7.)<.01 && std::abs(gain->getValue()+7.)<.01,
                   "Dragging a ball did not resize its gain");
             select(3);
             check(pitch->getValue()==12. && std::abs(gain->getValue()-3.)<.01 &&
-                p.get(rb::kLanePitchIds[1])==-1. && p.get(rb::kLanePitchIds[0])==0.,
+                p.get(rb::kLanePitchIds[1])==-1. && p.get(rb::kLanePitchIds[0])==0. &&
+                pan->getValue()==18. && pan->getTextFromValue(18.)=="R18" && p.get(rb::kLanePanIds[1])==-24.,
                 "Editing or selecting a ball changed the wrong step");
             for(int sw:{50,62}) {
                 swing->setValue(sw,sendNotificationSync);
@@ -665,6 +669,7 @@ int main(int argc,char** argv) {
                 auto t=p.latest();
                 check(t && t->take.lane.swing==sw &&
                     t->take.scene.hits[1].transpose==-1 && std::abs(t->take.scene.hits[1].gainDb+13)<.01 &&
+                    t->take.scene.hits[1].pan==-24 &&
                     std::abs(t->take.scene.hits[1].t-(.125+(sw-50)*.0025))<1.e-8 &&
                     std::abs(t->take.scene.stop-2.)<1.e-8,"Pitch, gain or Swing capture mismatch");
                 check(saveLaneTake(p).file.copyFileTo(out.getChildFile(sw==50?"Step Lane - Straight 50.wav":"Step Lane - Swing 62.wav")),
@@ -679,8 +684,16 @@ int main(int argc,char** argv) {
             MemoryBlock state;p.getStateInformation(state);
             rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
             check(recalled.params().lane.swing==62 &&
-                recalled.params().lane.semitones[1]==-1 && std::abs(recalled.params().lane.gainDb[3]-3)<.01,
+                recalled.params().lane.semitones[1]==-1 && std::abs(recalled.params().lane.gainDb[3]-3)<.01 &&
+                recalled.params().lane.pan[1]==-24 && recalled.params().lane.pan[3]==18,
                 "Per-ball settings not restored");
+            const auto preset=p.serialiseLanePreset();
+            check(recalled.loadLanePreset(preset) && recalled.params().lane.pan==p.params().lane.pan,
+                  "Custom presets should preserve per-ball Pan");
+            auto legacy=parseXML(preset);
+            for(auto* id:rb::kLanePanIds) legacy->removeAttribute(id);
+            check(recalled.loadLanePreset(legacy->toString()) && recalled.params().lane.pan==rb::LaneSettings{}.pan,
+                  "A preset without Pan should load centered");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);
@@ -1303,6 +1316,11 @@ int main(int argc,char** argv) {
                   gainEdit->take.left!=restored->take.left && gainEdit->take.laneBpm==restored->take.laneBpm &&
                   p.playedSamples.load()==filePhase && p.takeCount()==takes+1,
                   "Step volume edits must update the playing loop at the current beat without saving");
+            p.set(rb::kLanePanIds[4],38);
+            const auto panEdit=waitForLoopEdit(p,gainEdit);
+            check(panEdit && panEdit->id!=gainEdit->id && panEdit->take.lane.pan[4]==38 &&
+                  panEdit->take.right!=gainEdit->take.right && p.playedSamples.load()==filePhase &&
+                  p.takeCount()==takes+1,"Changing Pan should update the running loop at the current beat");
             check(p.loadFactoryLane(30),"Layered drum preset could not load while playing");ready(p);
             const auto layers=p.latest();
             check(layers && layers->take.lane.drumsEnabled && !layers->take.lane.laneMute &&

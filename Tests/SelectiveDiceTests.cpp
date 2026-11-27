@@ -7,9 +7,9 @@ using namespace rb;
 static void check(bool ok, const char* message) {
     if(!ok) { std::cerr << message << '\n'; std::exit(1); }
 }
-using Payload=std::tuple<int,int,double>;
+using Payload=std::tuple<int,int,double,int>;
 static Payload slot(const LaneSettings& lane,int i) {
-    return {lane.steps[size_t(i)],lane.semitones[size_t(i)],lane.gainDb[size_t(i)]};
+    return {lane.steps[size_t(i)],lane.semitones[size_t(i)],lane.gainDb[size_t(i)],lane.pan[size_t(i)]};
 }
 static std::vector<Payload> unlockedHits(const LaneSettings& lane,uint16_t locks) {
     std::vector<Payload> hits;
@@ -24,12 +24,14 @@ int main() {
         for(int i=0;i<16;++i) {
             a.steps[size_t(i)]=i%3==0?0:1+(i%(2*types));
             a.semitones[size_t(i)]=i-8;a.gainDb[size_t(i)]=-.5*i;
+            a.pan[size_t(i)]=3*i-20;
         }
         for(uint16_t locks:{0,1,2,3,0x55aa,0x7fff,0xffff}) for(uint32_t seed=1;seed<100;++seed) {
             const auto b=selectiveRollLane(a,seed,face,locks,mode);
             const auto deterministic=selectiveRollLane(a,seed,face,locks,mode);
             check(b.tone==a.tone && b.length==a.length && b.swing==a.swing && b.division==a.division,"global settings changed");
-            check(b.steps==deterministic.steps && b.gainDb==deterministic.gainDb && b.semitones==deterministic.semitones,"not deterministic");
+            check(b.steps==deterministic.steps && b.gainDb==deterministic.gainDb &&
+                  b.semitones==deterministic.semitones && b.pan==deterministic.pan,"not deterministic");
             bool occupancyChanged=false;
             int open=0;
             for(int i=0;i<16;++i) {
@@ -43,6 +45,7 @@ int main() {
                 if(mode==1) {
                     check((old==0)==(value==0) && (old>types)==(value>types),"material roll changed occupancy or accent");
                     check(a.gainDb[size_t(i)]==b.gainDb[size_t(i)] && a.semitones[size_t(i)]==b.semitones[size_t(i)],"material roll changed gain or pitch");
+                    check(a.pan[size_t(i)]==b.pan[size_t(i)],"material roll changed pan");
                     if(old>0) check(old!=value,"material was not rerolled");
                 }
             }

@@ -344,6 +344,19 @@ int main() {
         const auto straight=rb::render(b,bank,voices,48000);
         check(straight.scene.hits[1].t==.125 && straight.scene.hits[3].t==.375,
             "50% should restore straight timing");
+        b.lane.pan[0]=-100;b.lane.pan[1]=100;b.lane.pan[2]=24;
+        const auto stereo=rb::render(b,bank,voices,48000);
+        check(stereo.scene.hits[0].pan==-100 && stereo.scene.hits[1].pan==100 &&
+              std::abs(stereo.left[325])>.01f && std::abs(stereo.right[325])<1.e-6f &&
+              std::abs(stereo.right[6325])>.01f && std::abs(stereo.left[6325])<1.e-6f &&
+              std::abs(stereo.right[12325])>std::abs(stereo.left[12325]),
+              "Pan should control each ball's stereo position");
+        b.lane.steps.fill(0);b.lane.steps[0]=1;b.lane.fxMask[0]=rb::LaneStutter;b.lane.fxMix[0]=100;
+        const auto wetLeft=rb::render(b,bank,voices,48000);
+        check(!wetLeft.left.empty() &&
+              std::any_of(wetLeft.left.begin(),wetLeft.left.end(),[](float x){return std::abs(x)>.01f;}) &&
+              std::all_of(wetLeft.right.begin(),wetLeft.right.end(),[](float x){return std::abs(x)<1.e-6f;}),
+              "Stutter should respect a hard-panned ball");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);
@@ -385,9 +398,13 @@ int main() {
         p.lane.fxMix[1]=0;
         check(!rb::render(p,bank,{},48000).scene.hits[0].glitched,"Zero cell wet mix should be bypassed");
         check(std::size(rb::factoryLaneNames)>=50,"Factory library too small");
-        size_t beats=0;
+        size_t beats=0,panned=0,centered=0;
         for(size_t i=0;i<std::size(rb::factoryLaneNames);++i) {
             const auto f=rb::factoryLane(i);p.lane=f.lane;p.glitch=f.fx;
+            const auto distributed=std::any_of(f.lane.pan.begin(),f.lane.pan.end(),[](int value){return value!=0;});
+            if(distributed) ++panned;else ++centered;
+            check(std::all_of(f.lane.pan.begin(),f.lane.pan.end(),[](int value){return std::abs(value)<=30;}),
+                  "Factory Pan should stay subtle");
             p.lane.drumsEnabled=f.drums;p.lane.drumKit=f.kit;p.lane.drumMasks=f.drumMasks;p.lane.laneMute=f.laneMute;
             auto take=rb::render(p,bank,{},48000);
             check(take.audibleHits>=1 && !take.left.empty() && take.lane.handoff==f.lane.handoff,"Factory preset must be playable");
@@ -397,6 +414,7 @@ int main() {
             }
         }
         check(beats>=24,"Insufficient independent drum patterns");
+        check(panned>=5 && centered>=5,"The preset library should include both spatial and centered patterns");
         p.lane=rb::LaneSettings{};
         p.lane.enabled=true;p.sync=true;p.bpm=128.;p.lane.length=8;p.lane.swing=62;
         p.lane.steps.fill(0);p.lane.drumsEnabled=true;

@@ -75,6 +75,7 @@ struct LaneSettings {
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
     double swing=50.;
     std::array<int,16> semitones{};
+    std::array<int,16> pan{};
     static constexpr std::array<int,16> inherit() {
         std::array<int,16> a{};
         for(auto& v:a) v=-1;
@@ -165,8 +166,10 @@ inline LaneSettings rollLane(LaneSettings current,uint32_t seed,int face) {
     }
     const int material=1+int(dice()%types);
     int other=1+int(dice()%(types-1));if(other>=material)++other;
-    for(int i=0,n=0;i<count;++i)
+    for(int i=0,n=0;i<count;++i) {
         out.steps[size_t(i)]=active[i]?(i==accents?other+types:((n++%3)==2?1+int(dice()%types):material)):0;
+        if(!active[i] || current.steps[size_t(i)]==0) out.pan[size_t(i)]=0;
+    }
     return out;
 }
 inline constexpr V laneStart{.055,.50}, laneEnd{1.555,.50};
@@ -184,7 +187,7 @@ inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* te
     if(alternate && (*alternate)[material][variant]) return (*alternate)[material][variant];
     return bank[material][variant];
 }
-struct Hit { double t; V p; int material; double impact; bool glitched=false; int other=-1; bool pair=false; int a=-1,b=-1; bool capture=false, prism=false, anchor=false; int payoff=-1; int stepIndex=-1; int transpose=0; double gainDb=0.; };
+struct Hit { double t; V p; int material; double impact; bool glitched=false; int other=-1; bool pair=false; int a=-1,b=-1; bool capture=false, prism=false, anchor=false; int payoff=-1; int stepIndex=-1; int transpose=0; double gainDb=0.; int pan=0; };
 struct PathPoint { double t; V p; };
 constexpr int maxBodies=22;
 constexpr V breakStart{.22,.50};
@@ -221,6 +224,7 @@ inline Scene traceLane(const LaneSettings& lane,double bpm) {
             h.stepIndex=i;
             h.transpose=std::clamp(lane.semitones[size_t(i)],-48,48);
             h.gainDb=std::clamp(lane.gainDb[size_t(i)],-36.,6.);
+            h.pan=std::clamp(lane.pan[size_t(i)],-100,100);
         }
     }
     s.stop=count*step;
@@ -830,7 +834,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const bool accents=p.fill.accent || out.anchor>0;
         const double gain=(hit.anchor?1.42:1.)*(.15+.51*p.power)*std::pow(1-.41*p.volume,stage)*std::pow(hit.impact,moving?.65:.34)*(moving?.72:1.)*(p.lane.enabled?std::pow(10.,hit.gainDb/20.):1.);
 
-        double pan=p.lane.enabled?.5:std::clamp(hit.p.x/width,.06,.94);
+        double pan=p.lane.enabled?(hit.pan+100)/200.:std::clamp(hit.p.x/width,.06,.94);
         if(p.fill.glass && out.anchor>0.) pan=hit.anchor?.5:.5+(pan-.5)*(.32+.68*(1.-hit.t/out.anchor));
         unsigned shape=HitPulse;
         if(hit.capture) shape|=HitPocket;
@@ -937,7 +941,9 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
                 len=std::min(len,mark-to);
             }
             double fl=0,fr=0,heldL=0,heldR=0;
-            const double tapPan=std::clamp(pan+(tap==0?0.:(tap%2?-.20:.20)),.035,.965);
+            const double spread=p.lane.enabled?1.-std::abs(hit.pan)/100.:1.;
+            const double tapPan=std::clamp(pan+(tap==0?0.:(tap%2?-.20:.20))*spread,
+                                          p.lane.enabled?0.:.035,p.lane.enabled?1.:.965);
             const double tapGain=gain*fx.mix*(fx.stutter?1.09:1.)*std::pow(.84,tap);
             const double wl=tapGain*std::cos(tapPan*pi*.5), wr=tapGain*std::sin(tapPan*pi*.5);
             const auto fadeIn=std::max(4.,rate*.001), fadeOut=std::max(6.,rate*.003);

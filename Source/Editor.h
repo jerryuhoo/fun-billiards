@@ -228,7 +228,7 @@ private:
     int hoverSlot=-1, dropSample=-1;
     int sampleSlotAt(int,int) const;
     int laneSlotAt(juce::Point<float>,int) const;
-    juce::Slider laneSwing,lanePitch,laneGain;
+    juce::Slider laneSwing,lanePitch,laneGain,lanePan;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;
     int selectedLane=-1, laneDragSlot=-1;
     std::pair<int,int> inspectedLaneMaterial{-1,0};
