@@ -191,14 +191,14 @@ private:
     bool launch();
     juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
     juce::ComboBox breakSource, breakEnd;
-    juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"};
+    juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"}, breakRegenerate;
     juce::Slider breakIn, breakOut, breakSpeed;
     juce::ToggleButton breakReverse{"REVERSE"};
     DiceButton breakDice;
     std::pair<int,juce::String> shownBreakSource{-1,{}};
     size_t shownBreakCaptures=0;
     Ref shownBreakAudio;
-    BreakWave breakTakeWave;
+    BreakWave shownBreakWave;
     enum class BreakHandle { move, start, end };
     struct BreakDrag {BreakHandle handle;float x;int start,end,count;};
     std::optional<BreakDrag> breakDrag;

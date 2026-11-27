@@ -815,6 +815,9 @@ int main(int argc,char** argv) {
             from->setSelectedId(5,sendNotificationSync);
             through->setSelectedId(9,sendNotificationSync);
             source->setSelectedItemIndex(1,sendNotificationSync);
+            auto* regenerate=ed->findChildWithID("lane-break-regenerate");
+            check(regenerate && regenerate->isVisible() && !regenerate->isEnabled() && !p.regenerateBreakRack(),
+                  "A Take source must disable the random rack regeneration action");
             check(p.breakTakeSelection().first==capture.id && p.fire(false),"Take Tray Break could not play");
             ready(p);
             const auto bounded=p.latest();
@@ -1014,6 +1017,49 @@ int main(int argc,char** argv) {
             p.stop();p.clearGeneratedBreak();
             check(p.fire(false,1281),"A cleared rack should regenerate");ready(p);
             check(p.latest()->take.left!=generated->take.left,"A missing rack should generate a new Break");
+            p.stop();
+            p.set(rb::kBreakIn,6);p.set(rb::kBreakOut,89);p.set(rb::kBreakSpeed,1.25f);
+            p.set(rb::kBreakGain,-7.f);p.set(rb::kBreakPan,35);
+            const auto settings=[&] {
+                auto state=parseXML(p.serialiseLanePreset());
+                state->deleteAllChildElementsWithTagName("BREAK_RACK");
+                return state->toString();
+            };
+            const auto beforeSettings=settings();
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* breakTab=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-tab"));
+            auto* regenerate=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-regenerate"));
+            check(breakTab && regenerate,"Missing random rack regeneration control");
+            breakTab->onClick();
+            const auto oldRack=p.breakRackWave(true);
+            const auto idleClip=p.latest();
+            check(regenerate->isVisible() && regenerate->isEnabled() && regenerate->getButtonText().isEmpty(),
+                  "The Random rack source should show the regeneration icon");
+            regenerate->onClick();ready(p);
+            const auto newRack=p.breakRackWave(true);
+            check(newRack.seconds>0. && newRack.peaks!=oldRack.peaks && settings()==beforeSettings &&
+                  p.latest()==idleClip && p.playedSamples.load()==-1,
+                  "Regenerating while stopped should replace only the rack source without starting playback");
+            check(p.fire(false),"Could not play the regenerated rack");ready(p);
+            const auto playing=p.latest();
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;
+            for(int i=0;i<40;++i) p.processBlock(buffer,midi);
+            const auto phase=p.playedSamples.load();
+            check(phase>0,"The regenerated loop should be playing");
+            check(playing->take.breakWave.peaks==newRack.peaks,"Play should reuse the regenerated rack");
+            for(int i=0;i<20 && !regenerate->isEnabled();++i) {
+                Thread::sleep(30);Timer::callPendingTimersSynchronously();
+            }
+            check(regenerate->isEnabled(),"The regeneration icon should become available after rendering");
+            regenerate->onClick();ready(p);
+            const auto refreshed=waitForLoopEdit(p,playing);
+            check(refreshed && refreshed!=playing && refreshed->take.breakWave.peaks!=newRack.peaks &&
+                  settings()==beforeSettings && p.playedSamples.load()==phase,
+                  "Live regeneration should replace the rack audio at the current loop phase and preserve its settings");
+            restored.stop();
+            check(restored.loadLanePreset(p.serialiseLanePreset()) &&
+                  restored.breakRackWave(true).peaks==refreshed->take.breakWave.peaks,
+                  "Saving after regeneration should embed the new rack");
         }
         {
             Host host;

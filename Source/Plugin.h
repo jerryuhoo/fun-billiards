@@ -110,6 +110,7 @@ public:
     bool loadInitLane();
     bool setBreakTake(int captureId);
     void clearGeneratedBreak();
+    bool regenerateBreakRack();
     std::pair<int,juce::String> breakTakeSelection() const;
     Ref breakTakeAudio() const;
     BreakWave breakRackWave(bool fromImpact) const;
@@ -208,6 +209,7 @@ private:
     void mixSamplePreview(juce::AudioBuffer<float>&,double);
     void toggleSamplePreview(int slot);
     void setSample(int slot,const juce::File&);
+    StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;
     Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();

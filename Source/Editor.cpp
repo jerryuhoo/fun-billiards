@@ -636,7 +636,8 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         return;
     }
     const bool load=b.getComponentID().startsWith("sample-load-");
-    if(load||b.getComponentID().startsWith("sample-restore-")) {
+    const bool regenerate=id=="lane-break-regenerate";
+    if(load||regenerate||id.startsWith("sample-restore-")) {
         Path icon;
         if(load) {
             // Open folder: the flap is angled forward, distinct from a closed file icon.
@@ -649,6 +650,7 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
             // Counterclockwise arrow: return to the factory material, not reverse audio.
             icon.addCentredArc(10.f,10.f,5.8f,5.8f,0.f,-.94f,4.40f,true);
             icon.startNewSubPath(5.32f,2.85f);icon.lineTo(5.32f,6.58f);icon.lineTo(9.05f,6.58f);
+            if(regenerate) icon.applyTransform(AffineTransform::scale(-1.f,1.f).translated(20.f,0.f));
         }
         const auto pos=r.getCentre()-Point<float>(10.f,10.f);
         g.setColour((load?(hi?mint:light):gold).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
@@ -1142,6 +1144,13 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         updateBreakControls(proc.params().lane);
         repaint();
     };
+    breakRegenerate.setComponentID("lane-break-regenerate");
+    breakRegenerate.setTitle("Regenerate Random rack");
+    breakRegenerate.setTooltip("Generate a different rack sound with the current Break settings.");
+    breakRegenerate.onClick=[this]{
+        if(proc.regenerateBreakRack()) breakRegenerate.setEnabled(false);
+    };
+    addChildComponent(breakRegenerate);
     breakTab.setComponentID("lane-break-tab");breakButton.setComponentID("lane-break-button");
     auto showBreak=[this]{setSampleRackExpanded(false);tab(Panel::laneBreak);};
     breakTab.onClick=showBreak;
@@ -1416,10 +1425,16 @@ void Editor::updateBreakControls(const LaneSettings& lane) {
     breakButton.setTooltip(breakButton.getTitle()+" and open Break controls.");
     if(panel==Panel::laneBreak) {
         const auto audio=proc.breakTakeAudio();
-        if(audio!=shownBreakAudio) {
+        if(audio!=shownBreakAudio || !audio) {
             shownBreakAudio=audio;
-            breakTakeWave=audio?measureBreakWave(audio->left,audio->right,0,audio->rate):BreakWave{};
+            const auto wave=audio?measureBreakWave(audio->left,audio->right,0,audio->rate):
+                proc.breakRackWave(lane.breakEnd>0 || !lane.breakPlayback.isDefault());
+            if(wave.seconds!=shownBreakWave.seconds || wave.peaks!=shownBreakWave.peaks) {
+                shownBreakWave=wave;
+                repaint(742,292,274,62);
+            }
         }
+        breakRegenerate.setEnabled(lane.hasBreak() && !audio && !proc.busy.load());
         const auto& playback=lane.breakPlayback;
         const auto in=std::clamp(playback.in,0,99);
         breakIn.setValue(in,dontSendNotification);
@@ -1613,6 +1628,7 @@ void Editor::tab(Panel next) {
     laneFxTab.setVisible(lane);laneFxTab.setToggleState(laneFx,dontSendNotification);
     breakTab.setVisible(lane);breakTab.setToggleState(editingBreak,dontSendNotification);
     handoff.setVisible(editingBreak);breakEnd.setVisible(editingBreak);breakSource.setVisible(editingBreak);
+    breakRegenerate.setVisible(editingBreak);
     for(auto* c:std::array<Component*,5>{&breakIn,&breakOut,&breakSpeed,&breakReverse,&breakDice})
         c->setVisible(editingBreak);
     if(!editingBreak) breakSliceDrag.reset();
@@ -1798,7 +1814,7 @@ void Editor::resized() {
     diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,39,24);
     undoDice.setBounds(299,255,93,24);
     shiftLaneLeft.setBounds(451,255,29,24);shiftLaneRight.setBounds(485,255,29,24);
-    breakSource.setBounds(742,195,274,28);
+    breakSource.setBounds(742,195,234,28);breakRegenerate.setBounds(982,195,34,28);
     handoff.setBounds(742,255,132,26);breakEnd.setBounds(884,255,132,26);
     breakIn.setBounds(742,376,132,23);breakOut.setBounds(884,376,132,23);
     breakSpeed.setBounds(742,428,132,26);breakReverse.setBounds(884,429,86,24);
@@ -2845,8 +2861,7 @@ void Editor::drawClub(Graphics& g) {
     word(g,String::fromUTF8("BEST COMBO ×")+String(tally.bestStreak),{365,674,310,42},13,gold,Justification::centredRight,true);
 }
 void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
-    const auto generated=shownBreakAudio?BreakWave{}:proc.breakRackWave(lane.breakEnd>0 || !lane.breakPlayback.isDefault());
-    const auto& wave=shownBreakAudio?breakTakeWave:generated;
+    const auto& wave=shownBreakWave;
     const auto area=breakWaveBounds;
     const auto in=std::clamp(lane.breakPlayback.in,0,99);
     const auto out=std::clamp(lane.breakPlayback.out,in+1,100);
@@ -2865,7 +2880,7 @@ void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
         }
         word(g,fmt(wave.seconds,2)+" s",{924,292,92,19},10,dim,Justification::centredRight);
     } else if(lane.hasBreak()) {
-        word(g,lane.breakMuted?"ENABLE BREAK TO VIEW THE RANDOM RACK":"PLAY TO VIEW THE RANDOM RACK",
+        word(g,lane.breakMuted?"REGENERATE TO VIEW THE RANDOM RACK":"PLAY OR REGENERATE TO VIEW THE RACK",
              {750,320,258,28},9,dim,Justification::centred);
     }
     if(lane.hasBreak()) {

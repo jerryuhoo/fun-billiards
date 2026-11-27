@@ -616,6 +616,45 @@ void Processor::clearGeneratedBreak() {
     }
     if(hadRack) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
+StoredRackBreak Processor::renderStoredRackBreak(Params p,const Custom& custom,double rate,unsigned materials) const {
+    auto rack=std::make_shared<RackBreak>(renderRackBreak(p,bank,custom,rate,&synthBank,&textureBank,materials));
+    auto encoded=rack->audio->left.size()>1?encodeSample(*rack->audio):String{};
+    return {std::move(rack),std::move(encoded)};
+}
+bool Processor::regenerateBreakRack() {
+    Params p;
+    Custom custom;
+    uint64_t epoch;
+    {
+        const ScopedLock lock(meta);
+        p=params();
+        if(!p.lane.enabled || !p.lane.hasBreak() || breakTake.audio || busy.exchange(true)) return false;
+        epoch=++breakSourceEpoch;
+        p.seed=uint32_t(Random::getSystemRandom().nextInt());
+        if(breakRack.rack && p.seed==breakRack.rack->recipe.seed) ++p.seed;
+        for(size_t i=0;i<custom.size();++i) custom[i]=imported[i].audio;
+    }
+    const auto rate=std::clamp(hostRate.load(),8000.,192000.);
+    const auto audible=laneAudibility(p.lane).materials;
+    pool.addJob([this,p,custom,rate,epoch,audible] {
+        auto generated=renderStoredRackBreak(p,custom,rate,audible?audible:allLaneMaterials);
+        {
+            const ScopedLock lock(meta);
+            if(epoch==breakSourceEpoch) {
+                if(generated.encoded.isNotEmpty()) {
+                    breakRack=std::move(generated);
+                    laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+                    breakRackDirty.store(true);
+                    error.clear();
+                } else {
+                    error="Could not regenerate the random rack.";
+                }
+            }
+        }
+        busy.store(false);
+    });
+    return true;
+}
 Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sourceEpoch) {
     Custom materials;
     DrumSamples drums;
@@ -630,12 +669,12 @@ Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sou
     }
     const auto audible=laneAudibility(p.lane);
     if(p.lane.enabled && p.lane.playsBreak() && audible.materials && !breakAudio && !rack) {
-        rack=std::make_shared<RackBreak>(renderRackBreak(p,bank,materials,rate,&synthBank,&textureBank,audible.materials));
-        if(rack->audio->left.size()>1) {
-            auto encoded=encodeSample(*rack->audio);
+        auto generated=renderStoredRackBreak(p,materials,rate,audible.materials);
+        rack=generated.rack;
+        if(generated.encoded.isNotEmpty()) {
             const ScopedLock lock(meta);
-            if(encoded.isNotEmpty() && sourceEpoch==breakSourceEpoch) {
-                breakRack={rack,std::move(encoded)};
+            if(sourceEpoch==breakSourceEpoch) {
+                breakRack=std::move(generated);
                 breakRackDirty.store(true);
             }
         }
