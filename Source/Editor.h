@@ -147,12 +147,15 @@ private:
     juce::String status;
     bool aiming=false;
     juce::Point<float> aimOrigin{}, aimPosition{};
-    std::optional<float> tableHoverAngle;
-    double tableHoverBaseAngle=0.;
+    struct TablePull { float initialAngle,initialForce; };
+    std::optional<TablePull> tablePull;
     struct CueAim { double angle,power; };
     CueAim currentAim(double angle,double power) const;
-    double tableAngle(double parameterAngle) const;
     void beginAim(juce::Point<float>);
+    void updateTablePull(juce::Point<float>);
+    void finishTablePull(bool commit);
+    bool pullingTable() const;
+    void cancelAim();
     void timerCallback() override;
     void import(int);
     void drag(int);

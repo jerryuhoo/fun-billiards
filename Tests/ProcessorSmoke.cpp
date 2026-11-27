@@ -875,6 +875,7 @@ int main(int argc,char** argv) {
             button("shot-tab","SHOT")->onClick();
             const auto down=rb::table::project({.30,.4}), to=down.translated(45,20);
             const auto angle=p.get("angle");
+            const auto force=p.get("power");
             ed->mouseDown(event(down,down,ModifierKeys::rightButtonModifier,false));
             ed->mouseDrag(event(down,to,ModifierKeys::rightButtonModifier,true));
             ed->mouseUp(event(down,to,0,true));
@@ -884,7 +885,9 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Fun Billiards - Cue Force.png"));
             lane->onClick();
             ed->mouseUp(event(down,to,0,true));
-            check(!p.busy.load(),"Changing mode during an aim did not cancel the unfinished shot");
+            check(!p.busy.load() && p.history().empty() && std::abs(p.get("angle")-angle)<1.e-5 &&
+                  std::abs(p.get("power")-force)<1.e-5,
+                  "Changing mode during a pull must cancel it and restore the previous shot settings");
             check(lane->getToggleState()&&!table->getToggleState() && p.params().lane.enabled,"Mode rail selection broken");
             lock->setToggleState(true,dontSendNotification);
             const auto q=rb::table::project(rb::laneSlot(1,8)).translated(17,0);
@@ -944,30 +947,52 @@ int main(int argc,char** argv) {
             check(stream!=nullptr && fmt.writeImageToStream(preview,*stream),"Popup preview failed");
             table->onClick();
             auto* fire=button("shot","FIRE");
-            check(fire!=nullptr,"Free Table shoot control is missing");
+            auto* forceControl=dynamic_cast<Slider*>(control("Force"));
+            auto* angleSlider=dynamic_cast<Slider*>(control("Angle"));
+            check(fire && forceControl && angleSlider,"Free Table shot controls are missing");
             for(const bool moves:{false,true}) {
                 (moves?moving:fixed)->onClick();
-                p.set("angle",0);p.set("power",.70f);
+                angleSlider->setValue(0,sendNotificationSync);
+                forceControl->setValue(.20,sendNotificationSync);
+                const Rectangle<int> meter{569,577,113,13};
+                const auto low=ed->createComponentSnapshot(meter);
+                forceControl->setValue(.70,sendNotificationSync);
+                const auto high=ed->createComponentSnapshot(meter);
+                check(low.getPixelAt(63,6)!=high.getPixelAt(63,6),"The table meter did not follow the right-hand Force slider");
                 const auto previous=p.history().size();
                 const auto cue=rb::table::project(moves?rb::breakStart:rb::start);
                 const auto target=cue.translated(0.f,-75.f);
                 ed->mouseMove(event(target,target,0,false));
                 check(!p.busy.load() && p.history().size()==previous && p.get("angle")==0 && std::abs(p.get("power")-.70)<1.e-5,
-                      "Hover aim changed the saved shot settings or fired");
+                      "Passing the mouse across the table changed the manual settings or fired");
                 ed->mouseExit(event(target,target,0,false));
                 saveImage(*ed,out.getChildFile(moves?"Fun Billiards - Moving Cue.png":"Fun Billiards - Fixed Cue.png"));
                 fire->onClick();ready(p);
-                check(p.history().size()==previous+1 && p.get("angle")==-90 && std::abs(p.get("power")-.70)<1.e-5,
-                      "Free Table play did not use the most recent hover direction at the selected force");
+                check(p.history().size()==previous+1 && p.get("angle")==0 && std::abs(p.get("power")-.70)<1.e-5,
+                      "Free Table Play did not keep the right-hand manual settings after hover");
                 p.stop();
+                ed->mouseDown(event(target,target,ModifierKeys::leftButtonModifier,false));
+                ed->mouseUp(event(target,target,0,false));
+                check(p.history().size()==previous+1 && !p.busy.load() &&
+                      p.get("angle")==-90 && std::abs(p.get("power")-.70)<1.e-5,
+                      "Click-to-aim should update Angle without changing Force or firing");
             }
             fixed->onClick();
             const auto pullStart=rb::table::project({.30,.35}), pullEnd=pullStart.translated(0.f,81.f);
+            angleSlider->setValue(30,sendNotificationSync);
             const auto previous=p.history().size();
             ed->mouseDown(event(pullStart,pullStart,ModifierKeys::leftButtonModifier,false));
             ed->mouseDrag(event(pullStart,pullEnd,ModifierKeys::leftButtonModifier,true));
-            check(p.history().size()==previous && !p.busy.load() && std::abs(p.get("power")-.70)<1.e-5,
-                  "Pulling the cue fired early or changed its stored power before release");
+            check(p.history().size()==previous && !p.busy.load() && angleSlider->getValue()==-90 &&
+                  std::abs(forceControl->getValue()-.50)<1.e-5 &&
+                  p.get("angle")==-90 && std::abs(p.get("power")-.50)<1.e-5,
+                  "Pulling the cue should update the displayed controls before firing");
+            check(ed->keyPressed(KeyPress(KeyPress::escapeKey)),"Escape did not cancel a table pull");
+            ed->mouseUp(event(pullStart,pullEnd,0,true));
+            check(p.history().size()==previous && !p.busy.load() && p.get("angle")==30 && std::abs(p.get("power")-.70)<1.e-5,
+                  "Cancelling a pull should restore the manual settings and prevent release from firing");
+            ed->mouseDown(event(pullStart,pullStart,ModifierKeys::leftButtonModifier,false));
+            ed->mouseDrag(event(pullStart,pullEnd,ModifierKeys::leftButtonModifier,true));
             ed->mouseUp(event(pullStart,pullEnd,0,true));ready(p);
             check(p.history().size()==previous+1 && p.get("angle")==-90 && std::abs(p.get("power")-.50)<1.e-5,
                   "Releasing a half pull did not fire with the correct direction and force");
