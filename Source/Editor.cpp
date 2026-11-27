@@ -514,10 +514,11 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         transportIcon(g,r.getCentre(),10.5f,playing,(playing?gold:mint).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
         return;
     }
-    if(id=="older-takes" || id=="newer-takes") {
+    const bool backward=id=="older-takes" || id=="previous-preset";
+    if(backward || id=="newer-takes" || id=="next-preset") {
         Graphics::ScopedSaveState keep(g);
         const auto centre=r.getCentre();
-        g.addTransform(AffineTransform::rotation(float(id=="older-takes"?pi*.5:-pi*.5),centre.x,centre.y));
+        g.addTransform(AffineTransform::rotation(float(backward?pi*.5:-pi*.5),centre.x,centre.y));
         chevron(g,centre.x,centre.y,8.f,colour);
         return;
     }
@@ -910,6 +911,12 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     exportStartAttach=std::make_unique<CAttach>(proc.state,"exportstart",exportStart);
     lanePresets.setComponentID("lane-presets");
     lanePresets.setTitle("Step Lane presets");lanePresets.setTextWhenNothingSelected("LOAD PRESET");
+    previousPreset.setComponentID("previous-preset");nextPreset.setComponentID("next-preset");
+    previousPreset.setTitle("Previous factory preset");nextPreset.setTitle("Next factory preset");
+    previousPreset.setTooltip(previousPreset.getTitle());nextPreset.setTooltip(nextPreset.getTitle());
+    previousPreset.onClick=[this]{stepFactoryPreset(-1);};
+    nextPreset.onClick=[this]{stepFactoryPreset(1);};
+    addChildComponent(previousPreset);addChildComponent(nextPreset);
     PopupMenu classics,fills,drumPatterns;
     std::array<PopupMenu,std::size(drumKitNames)> byKit;
     for(int i=0;i<int(std::size(factoryLaneNames));++i) {
@@ -927,13 +934,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     lanePresets.onChange=[this] {
         const int id=lanePresets.getSelectedId();lanePresets.setSelectedId(0,dontSendNotification);
         if(id==99) {chooseLanePresetFile(false);return;}
-        if(proc.loadFactoryLane(id-1)) {
-            lanePresets.setTextWhenNothingSelected(factoryLaneNames[id-1]);
-            presetStatus=String("LOADED  /  ")+factoryLaneNames[id-1];
-            selectedLane=-1;stepFxIndex=0;refreshCellFx(proc.params().lane);
-            if(proc.get("drumsenabled")>.5) tab(Panel::drums);else if(panel==Panel::drums) tab(Panel::motion);
-            repaint();
-        }
+        selectFactoryPreset(id-1);
     };
     fxCellPicker.setComponentID("step-fx-picker");
     fxCellPicker.setTitle("Affected Step Lane slot");
@@ -1045,9 +1046,31 @@ void Editor::modeChanged(bool on) {
     tab(!on?freePage:panel==Panel::glitch||panel==Panel::cell||panel==Panel::drums?panel:Panel::motion);
 }
 void Editor::showLaneControls(bool on) {
-    for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneSwing,&lanePresets}) c->setVisible(on);
+    for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneSwing}) c->setVisible(on);
+    for(auto* c:std::array<Component*,3>{&lanePresets,&previousPreset,&nextPreset}) c->setVisible(laneOn&&!clubOn);
     for(auto* c:std::array<Component*,8>{&laneBrush,&laneClear,&lanePitch,&laneGain,&diceScope,&handoff,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
+}
+void Editor::selectFactoryPreset(int index) {
+    if(proc.loadFactoryLane(index)) showLoadedPreset(factoryLaneNames[index],index);
+}
+void Editor::stepFactoryPreset(int direction) {
+    const auto count=int(std::size(factoryLaneNames));
+    const auto index=factoryPresetIndex<0?(direction>0?0:count-1):(factoryPresetIndex+count+direction)%count;
+    selectFactoryPreset(index);
+}
+void Editor::showLoadedPreset(const String& name,int factoryIndex) {
+    factoryPresetIndex=factoryIndex;
+    lanePresets.setTextWhenNothingSelected(name);
+    presetStatus="LOADED  /  "+name;
+    selectedLane=-1;stepFxIndex=0;
+    const auto lane=proc.params().lane;
+    refreshLaneInspector(lane);
+    refreshCellFx(lane);
+    if(lane.drumsEnabled) tab(Panel::drums);
+    else if(panel==Panel::drums) tab(Panel::motion);
+    timerCallback();
+    repaint();
 }
 void Editor::setLaneMaterial(int material) {
     if(material<1 || material>types) return;
@@ -1103,9 +1126,7 @@ void Editor::chooseLanePresetFile(bool save) {
         }
         else if(path.existsAsFile() && path.getSize()<=65536) ok=safe->proc.loadLanePreset(path.loadFileAsString());
         safe->presetStatus=ok?(save?"SAVED  /  ":"LOADED  /  ")+path.getFileNameWithoutExtension():"PRESET FILE COULD NOT BE "+String(save?"SAVED":"LOADED");
-        if(ok && !save) {safe->lanePresets.setTextWhenNothingSelected(path.getFileNameWithoutExtension());safe->selectedLane=-1;safe->stepFxIndex=0;safe->refreshCellFx(safe->proc.params().lane);
-            if(safe->proc.get("drumsenabled")>.5) safe->tab(Panel::drums);else if(safe->panel==Panel::drums) safe->tab(Panel::motion);
-        }
+        if(ok && !save) safe->showLoadedPreset(path.getFileNameWithoutExtension(),-1);
         safe->repaint();
     });
 }
@@ -1194,7 +1215,8 @@ void Editor::updateManualTempo() {
 void Editor::resized() {
     tableMode.setBounds(489,36,98,31);laneMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
     newRack.setBounds(220,562,173,43);
-    laneCount.setBounds(77,196,94,26);lanePresets.setBounds(280,153,172,27);
+    laneCount.setBounds(77,196,94,26);
+    lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
     drumMaster.setBounds(742,186,129,28);drumOnly.setBounds(887,186,129,28);
     drumKitMenu.setBounds(844,236,172,28);drumVolume.setBounds(835,283,181,26);
     clearDrumGrid.setBounds(742,416,274,30);
@@ -1330,6 +1352,7 @@ void Editor::timerCallback() {
     auto busy=proc.busy.load();
     if(!busy) savingTake=false;
     saveTake.setEnabled(!busy);
+    lanePresets.setEnabled(!busy);previousPreset.setEnabled(!busy);nextPreset.setEnabled(!busy);
     shot.setEnabled(clubOn?proc.canShootClub():!busy);newRack.setEnabled(!busy);dice.setEnabled(!busy);dice.tick();powerShot.setEnabled(!busy);
     auto error=proc.errorText();
     reroll.setEnabled(!busy && active!=nullptr && !active->take.lane.enabled);glassShot.setEnabled(!busy);
@@ -1822,7 +1845,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
          {79,476,133,25},11,selected?mint:dim,Justification::centredLeft,true);
     word(g,"SEMITONES",{225,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,"VOLUME",{448,466,96,15},9,dim,Justification::centredLeft,true);
-    word(g,showingTake?"ROLL TO SWITCH THE LOOP / PLAY AGAIN TO APPLY OTHER EDITS":
+    word(g,showingTake?"EDITS UPDATE THE PLAYING LOOP":
          "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
          {79,514,570,15},9,dim);
 }
@@ -2009,7 +2032,7 @@ void Editor::paint(Graphics& g) {
     const bool relay=p.lane.enabled && relayShowing;
     word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   MOVING BALLS":"01   /   FIXED TARGETS",{42,103,310,25},13,light,Justification::centredLeft,true);
     const auto tableHint=p.rack.enabled&&p.play.call?"CLICK OR DRAG A POCKET":"MOVE TO AIM / PULL BACK + RELEASE";
-    word(g,relay?"PHYSICAL CONTINUATION":p.lane.enabled&&panel==Panel::drums?"PROGRAM DRUMS / LOOP TO AUDITION":p.lane.enabled?"PLACE BALLS / LOOP TO AUDITION":tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
+    if(!p.lane.enabled) word(g,tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
     const auto lamp=status=="READY"?mint:status.startsWith("PLAYING")?mint:gold;

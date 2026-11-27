@@ -37,6 +37,8 @@ struct Clip {
     int id=0;
     bool sync=true;
     uint64_t playGeneration=0;
+    uint64_t laneRevision=0;
+    uint32_t laneRenderSeed=0;
     size_t loopSamples=0;
     std::array<std::vector<float>,2> loopAudio;
 };
@@ -56,7 +58,7 @@ struct Capture {
     int sourceClip=0;
     juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
 };
-class Processor final : public juce::AudioProcessor {
+class Processor final : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
     Processor();
     ~Processor() override;
@@ -148,6 +150,7 @@ private:
     double fadeCursor=0.;
     int fadeLength=0, fadeRemaining=0;
     std::atomic<uint64_t> playGeneration{0};
+    std::atomic<uint64_t> laneEditRevision{0};
     std::atomic<int> previewTake{0};
     std::atomic<uint64_t> materialPreviewGeneration{0};
     std::atomic<int> previewMaterial{-1};
@@ -156,7 +159,9 @@ private:
     void mixMaterialPreview(juce::AudioBuffer<float>&,double);
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();
-    bool queueLanePlayback(Params,uint32_t seed,bool replace);
+    bool queueLanePlayback(uint32_t seed,bool replace);
+    void parameterChanged(const juce::String&,float) override;
+    void timerCallback() override;
     Capture writeCapture(const Take&,int sourceClip);
 };
 }

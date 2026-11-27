@@ -698,6 +698,8 @@ int main(int argc,char** argv) {
                 Thread::sleep(30);Timer::callPendingTimersSynchronously();
             }
             check(!handoffPicker->isVisible(),"The grid controls must clear the physical table during handoff");
+            auto* next=ed->findChildWithID("next-preset");
+            check(next && next->isVisible(),"Preset controls should remain accessible during Relay");
             saveImage(*ed,out.getChildFile("Ricochet - Relay During Break.png"));
             MemoryBlock mem;p.getStateInformation(mem);
             rb::Processor recall;recall.setStateInformation(mem.getData(),int(mem.getSize()));
@@ -1036,7 +1038,18 @@ int main(int argc,char** argv) {
             std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
             auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
             auto* cell=dynamic_cast<ComboBox*>(ed->findChildWithID("step-fx-picker"));
-            check(menu && cell && menu->getNumItems()==55,"Preset selector missing factory and user options");
+            auto* previous=dynamic_cast<TextButton*>(ed->findChildWithID("previous-preset"));
+            auto* next=dynamic_cast<TextButton*>(ed->findChildWithID("next-preset"));
+            check(menu && cell && previous && next && previous->isVisible() && next->isVisible() &&
+                menu->getNumItems()==55 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
+                "Preset arrows should be paired to the right of the selector");
+            next->onClick();
+            check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0 && !p.latest() && p.takeCount()==0,
+                  "Next preset should start at the first factory preset without starting playback");
+            previous->onClick();
+            check(menu->getTextWhenNothingSelected()=="One More Rack" && p.get("drumsenabled")==1,"Previous preset should wrap to the last factory preset");
+            next->onClick();
+            check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0,"Next preset should wrap to the first factory preset");
             menu->setSelectedId(3,sendNotificationSync);
             check(p.params().lane.count()==8 && p.get("bpm")==128 && p.params().lane.fxMask[4]==
                  (rb::LaneStutter|rb::LaneCrush),"Loading Rust preset did not install pattern or preserve tempo");
@@ -1061,17 +1074,62 @@ int main(int argc,char** argv) {
             auto clip=p.latest();
             check(clip && clip->take.audibleHits==3 && clip->take.scene.hits[1].glitched &&
                 saveLaneTake(p).file.copyFileTo(out.getChildFile("Fun Billiards - Rust Ratchet.wav")),"Preset audio export missing");
+            AudioBuffer<float> buffer(2,512);MidiBuffer midi;
+            for(int i=0;i<14;++i) p.processBlock(buffer,midi);
+            const auto phase=p.playedSamples.load();
+            const auto takes=p.takeCount();
+            next->onClick();ready(p);
+            auto nextClip=p.latest();
+            check(menu->getTextWhenNothingSelected()=="Neon Replies" && nextClip && nextClip->id!=clip->id &&
+                  nextClip->take.left!=clip->take.left && p.playedSamples.load()==phase &&
+                  p.audibleClip.load()==nextClip->id && p.takeCount()==takes,
+                  "Next changed the preset label without immediately replacing the playing audio at the same phase");
+            p.processBlock(buffer,midi);
+            const auto& audio=nextClip->loopAudio[0].empty()?nextClip->take.left:nextClip->loopAudio[0];
+            for(int i=240;i<buffer.getNumSamples();++i)
+                check(buffer.getSample(0,i)==audio[size_t(phase+i)],"The next preset did not reach the audio output");
             MemoryBlock state;p.getStateInformation(state);
             fresh.setStateInformation(state.getData(),int(state.getSize()));
             check(fresh.params().lane.fxMask==p.params().lane.fxMask,"Lane FX project recall failed");
-            check(p.loadFactoryLane(1) && p.fire(false),"Glass preset not playable");ready(p);
+            menu->setSelectedId(2,sendNotificationSync);ready(p);
+            const auto glass=p.latest();
+            check(menu->getTextWhenNothingSelected()=="Glass Pickup" && glass && glass->id!=nextClip->id &&
+                  p.audibleClip.load()==glass->id && p.takeCount()==takes,
+                  "Choosing a preset from the menu should also replace the playing audio immediately");
             check(saveLaneTake(p).file.copyFileTo(out.getChildFile("Fun Billiards - Glass Pickup.wav")),"Glass preview missing");
+            const auto filePhase=p.playedSamples.load();
+            check(p.loadLanePreset(serialised),"User preset failed to load during playback");ready(p);
+            const auto restored=p.latest();
+            check(restored && restored->id!=glass->id && restored->take.left==clip->take.left &&
+                p.playedSamples.load()==filePhase && p.takeCount()==takes+1,"User preset did not replace the loop in place");
+            const auto waitForLoopEdit=[&](const std::shared_ptr<const rb::Clip>& before) {
+                for(int attempt=0;attempt<20 && p.latest()==before;++attempt) {
+                    Thread::sleep(30);Timer::callPendingTimersSynchronously();ready(p);
+                }
+                return p.latest();
+            };
+            p.setLaneGain(4,-21.f);p.setLaneGain(4,-29.f);
+            const auto gainEdit=waitForLoopEdit(restored);
+            check(gainEdit && gainEdit->id!=restored->id && std::abs(gainEdit->take.lane.gainDb[4]+29.)<1.e-4 &&
+                  gainEdit->take.left!=restored->take.left && gainEdit->take.laneBpm==restored->take.laneBpm &&
+                  p.playedSamples.load()==filePhase && p.takeCount()==takes+1,
+                  "Step volume edits must update the playing loop at the current beat without saving");
+            check(p.loadFactoryLane(30),"Layered drum preset could not load while playing");ready(p);
+            const auto layers=p.latest();
+            check(layers && layers->take.lane.drumsEnabled && !layers->take.lane.laneMute &&
+                  layers->take.drumHits>0 && layers->take.audibleHits>layers->take.drumHits,"Layered preset should play drums and billiards");
+            p.set("drumlevel",.20f);
+            const auto drumEdit=waitForLoopEdit(layers);
+            check(drumEdit && drumEdit->id!=layers->id && std::abs(drumEdit->take.lane.drumLevel-.20)<1.e-4 &&
+                drumEdit->take.left!=layers->take.left && drumEdit->take.lane.steps==layers->take.lane.steps,
+                "Drum volume did not update independently during paired playback");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
             std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
             auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
             for(int index:{31,39,47}) {
+                p.stop();
                 menu->setSelectedId(index,sendNotificationSync);
                 auto lane=p.params().lane;
                 check(lane.drumsEnabled && p.get("bpm")==128 && lane.drumMasks[0]&&lane.drumMasks[1],"Nested beat menu did not load");

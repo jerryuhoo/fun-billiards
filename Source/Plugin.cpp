@@ -9,6 +9,28 @@
 
 namespace rb {
 using namespace juce;
+namespace {
+template<class F> void forEachLanePresetDrumId(F&& f) {
+    for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
+    for(auto* id:kDrumIds) f(id);
+}
+template<class F> void forEachLaneSoundId(F&& f) {
+    for(const auto* id:{"lanecount","lanediv","laneswing","lanetone","lanehandoff","palette","palblend","revstyle"}) f(id);
+    for(auto* id:kGlitchIds) f(id);
+    for(int i=0;i<16;++i) {
+        f(kLaneStepIds[i]);f(kLanePitchIds[i]);f(kLaneGainIds[i]);
+        f(kLaneFxIds[i]);f(kLaneMixIds[i]);f(kLaneReverseIds[i]);
+    }
+}
+template<class F> void forEachLanePresetId(F&& f) {
+    forEachLaneSoundId(f);
+    f("lanelocks");f("laneroll");
+}
+template<class F> void forEachLiveLaneParameter(F&& f) {
+    forEachLaneSoundId(f);
+    forEachLanePresetDrumId(f);
+}
+}
 AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     AudioProcessorValueTreeState::ParameterLayout l;
     auto f=[&](const char* id,const char* title,float a,float b,float step,float value) {
@@ -120,8 +142,12 @@ Processor::Processor()
     session=File::getSpecialLocation(File::tempDirectory).getChildFile("FunBilliards-"+Uuid().toString());
     session.createDirectory();
     pool.addJob([this] {bank=makeBank();synthBank=makeAlternateBank(false);textureBank=makeAlternateBank(true);});
+    forEachLiveLaneParameter([this](const char* id){state.addParameterListener(id,this);});
+    startTimerHz(40);
 }
 Processor::~Processor() {
+    stopTimer();
+    forEachLiveLaneParameter([this](const char* id){state.removeParameterListener(id,this);});
     pool.removeAllJobs(true,-1);
     session.deleteRecursively();
 }
@@ -173,6 +199,15 @@ std::shared_ptr<const Clip> Processor::runningLane() {
     if(next && next->loopSamples && next->playGeneration==playGeneration.load() && (active||playPending))
         return next;
     return {};
+}
+void Processor::parameterChanged(const String&,float) {
+    laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+}
+void Processor::timerCallback() {
+    if(stepLaneEnabled->load()<=.5f || busy.load()) return;
+    const auto playing=runningLane();
+    if(playing && playing->laneRevision!=laneEditRevision.load(std::memory_order_relaxed))
+        queueLanePlayback(playing->laneRenderSeed,true);
 }
 bool Processor::toggleTakePreview(int id) {
     File file;
@@ -320,22 +355,8 @@ Params Processor::params() const {
         }
     return p;
 }
-namespace {
-template<class F> void forEachLanePresetDrumId(F&& f) {
-    for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
-    for(auto* id:kDrumIds) f(id);
-}
-template<class F> void forEachLanePresetId(F&& f) {
-    for(const auto* id:{"lanecount","lanediv","laneswing","lanetone","lanelocks","laneroll","lanehandoff","palette","palblend","revstyle"}) f(id);
-    for(auto* id:kGlitchIds) f(id);
-    for(int i=0;i<16;++i) {
-        f(kLaneStepIds[i]);f(kLanePitchIds[i]);f(kLaneGainIds[i]);
-        f(kLaneFxIds[i]);f(kLaneMixIds[i]);f(kLaneReverseIds[i]);
-    }
-}
-}
 bool Processor::loadFactoryLane(int index) {
-    if(index<0 || index>=int(std::size(factoryLaneNames))) return false;
+    if(index<0 || index>=int(std::size(factoryLaneNames)) || busy.load()) return false;
     const auto patch=factoryLane(size_t(index));
     const auto& lane=patch.lane;const auto& fx=patch.fx;
     set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
@@ -354,6 +375,7 @@ bool Processor::loadFactoryLane(int index) {
         set(kLaneMixIds[i],float(lane.fxMix[size_t(i)]));set(kLaneReverseIds[i],float(lane.fxReverse[size_t(i)]));
     }
     {ScopedLock guard(meta);laneUndo.reset();}
+    queueLanePlayback(0,true);
     return true;
 }
 String Processor::serialiseLanePreset() const {
@@ -365,7 +387,7 @@ String Processor::serialiseLanePreset() const {
     return e.toString();
 }
 bool Processor::loadLanePreset(const String& xml) {
-    if(xml.length()>65536) return false;
+    if(xml.length()>65536 || busy.load()) return false;
     const auto tree=parseXML(xml);
     if(!tree || !tree->hasTagName("FUN_BILLIARDS_LANE")) return false;
     const int schema=tree->getIntAttribute("schema");
@@ -391,6 +413,7 @@ bool Processor::loadLanePreset(const String& xml) {
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
     {ScopedLock guard(meta);laneUndo.reset();}
+    queueLanePlayback(0,true);
     return true;
 }
 void Processor::setLaneGain(int slot,float db) {
@@ -439,8 +462,7 @@ bool Processor::rollPattern(uint32_t seed,int face) {
        rolled.gainDb==p.lane.gainDb && rolled.tone==p.lane.tone) return false;
     {ScopedLock l(meta);laneUndo=p.lane;}
     applyLaneRoll(p.lane,rolled,rolled.count());
-    p.lane=rolled;
-    queueLanePlayback(p,seed,true);
+    queueLanePlayback(seed,true);
     return true;
 }
 bool Processor::undoRoll() {
@@ -450,8 +472,7 @@ bool Processor::undoRoll() {
     {ScopedLock l(meta);restore=laneUndo;laneUndo.reset();}
     if(!restore) return false;
     applyLaneRoll(p.lane,*restore,restore->count());
-    p.lane=*restore;
-    queueLanePlayback(p,0,true);
+    queueLanePlayback(0,true);
     return true;
 }
 bool Processor::canShootClub() const {
@@ -532,21 +553,25 @@ uint32_t laneSeed(const LaneSettings& lane,uint32_t seed) {
 constexpr auto emptyLaneError="Lane is empty. Enable a drum hit or add a ball.";
 constexpr auto captureError="A temporary WAV could not be written.";
 }
-bool Processor::queueLanePlayback(Params p,uint32_t seed,bool replace) {
+bool Processor::queueLanePlayback(uint32_t seed,bool replace) {
+    if(stepLaneEnabled->load()<=.5f) return false;
     const auto previous=replace?runningLane():nullptr;
     if((replace && !previous) || busy.exchange(true)) return false;
     const auto generation=previous?previous->playGeneration:playGeneration.load();
+    const auto revision=laneEditRevision.load(std::memory_order_relaxed);
+    auto p=params();
     if(previous) {
         p.sync=previous->sync;
         p.bpm=p.glitch.bpm=previous->take.laneBpm;
     }
     p.seed=laneSeed(p.lane,seed);
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,p,sr,generation,replace] {
+    pool.addJob([this,p,sr,generation,revision,replace] {
         if(generation==playGeneration.load()) {
             auto clip=std::make_shared<Clip>();
             clip->take=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
             clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
+            clip->laneRevision=revision;clip->laneRenderSeed=p.seed;
             prepareLaneLoop(*clip);
             const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace);
             const ScopedLock lock(meta);
@@ -605,8 +630,8 @@ bool Processor::saveLane() {
     return true;
 }
 bool Processor::fire(bool random, uint32_t seed, bool reroll) {
+    if(stepLaneEnabled->load()>.5f) return !random && !reroll && queueLanePlayback(seed,false);
     auto p=params();
-    if(p.lane.enabled) return !random && !reroll && queueLanePlayback(p,seed,false);
     const auto locked=reroll?latest():std::shared_ptr<const Clip>{};
     if(reroll && (!locked || locked->take.lane.enabled)) return false;
     if(busy.exchange(true)) return false;
@@ -680,7 +705,9 @@ void Processor::loadSample(int m, File f) {
             if(!item) {ScopedLock l(meta); error="Could not read "+f.getFileName()+". Factory/user assignment unchanged."; return;}
         }
         imported[size_t(m)]=std::move(item);
-        ScopedLock l(meta); paths[size_t(m)]=f; error=problem;
+        const ScopedLock lock(meta);
+        paths[size_t(m)]=f;error=problem;
+        laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     });
 }
 void Processor::prepareToPlay(double sr,int) {

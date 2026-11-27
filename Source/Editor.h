@@ -168,6 +168,11 @@ private:
     bool launch();
     juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
     juce::ComboBox lanePresets, fxCellPicker, fxCellReverse, drumKitMenu;
+    juce::TextButton previousPreset, nextPreset;
+    int factoryPresetIndex=-1;
+    void selectFactoryPreset(int index);
+    void stepFactoryPreset(int direction);
+    void showLoadedPreset(const juce::String& name,int factoryIndex);
     juce::ToggleButton drumMaster{"DRUMS ON"}, drumOnly{"DRUMS ONLY"};
     juce::TextButton clearDrumGrid{"CLEAR DRUMS"};
     juce::Slider drumVolume;
