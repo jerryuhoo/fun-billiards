@@ -37,8 +37,6 @@ struct Clip {
     int id=0;
     bool sync=true;
     uint64_t playGeneration=0;
-    juce::File trimmedFile;
-    size_t trimmedSamples=0;
     size_t loopSamples=0;
     std::array<std::vector<float>,2> loopAudio;
 };
@@ -55,6 +53,7 @@ struct Capture {
     std::array<float,144> wave{};
     juce::File trimmedFile;
     double trimSeconds=0;
+    int sourceClip=0;
     juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
 };
 class Processor final : public juce::AudioProcessor {
@@ -73,6 +72,7 @@ public:
     std::shared_ptr<const ClubReplay> latestClub() const {juce::ScopedLock l(meta);return clubReplay;}
 
     bool rollPattern(uint32_t seed,int face);
+    bool saveLane();
     bool loadFactoryLane(int index);
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
@@ -93,6 +93,7 @@ public:
     juce::String errorText() const { juce::ScopedLock l(meta); return error; }
     std::shared_ptr<const Clip> latest() const;
     std::vector<Capture> history() const;
+    size_t takeCount() const;
     std::atomic<bool> busy{false};
     std::atomic<int> audibleClip{0}, playedSamples{-1};
     double tempo() const { return hostBpm.load(); }
@@ -136,12 +137,16 @@ private:
     juce::ThreadPool pool{1};
     std::atomic<double> hostRate{48000}, hostBpm{0};
     int serial=0;
+    int captureSerial=0;
     juce::SpinLock audioGate;
     std::shared_ptr<const Clip> next; // owned and modified only off the audio thread
     const Clip* active=nullptr; // protected by audioGate; lifetime pinned in next
     bool playPending=false;
     double cursor=0, boundary=-1, previousPpq=0, queuedTempo=0;
     bool queued=false;
+    std::shared_ptr<const Clip> fadingLane; // retained until it can be released off the audio thread
+    double fadeCursor=0.;
+    int fadeLength=0, fadeRemaining=0;
     std::atomic<uint64_t> playGeneration{0};
     std::atomic<int> previewTake{0};
     std::atomic<uint64_t> materialPreviewGeneration{0};
@@ -149,6 +154,9 @@ private:
     Ref materialPreview; // retained off the audio thread under audioGate
     double materialCursor=0.;
     void mixMaterialPreview(juce::AudioBuffer<float>&,double);
-    void publishPlayback(std::shared_ptr<const Clip>,int previewId=0);
+    bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
+    std::shared_ptr<const Clip> runningLane();
+    bool queueLanePlayback(Params,uint32_t seed,bool replace);
+    Capture writeCapture(const Take&,int sourceClip);
 };
 }

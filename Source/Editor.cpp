@@ -774,6 +774,10 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     addAndMakeVisible(shot);addAndMakeVisible(dice);addAndMakeVisible(halt);
     shot.setTooltip("Fire at the selected angle and force");
     shot.onClick=[this]{launch();};halt.onClick=[this]{proc.stop();};
+    saveTake.setComponentID("save-take");saveTake.setTitle("Save take");
+    saveTake.setTooltip("Save one pass to the Take Tray. While playing, save the loop you hear.");
+    saveTake.onClick=[this]{savingTake=proc.saveLane();timerCallback();};
+    addChildComponent(saveTake);
     dice.setComponentID("roll-dice");
     dice.onClick=[this] {
         if(dice.rolling() || proc.busy.load()) return;
@@ -1008,6 +1012,7 @@ void Editor::setClubMode(bool on) {
         imports[size_t(i)].setVisible(!on);reset[size_t(i)].setVisible(!on);
     }
     newRack.setVisible(on);
+    saveTake.setVisible(!on && laneOn);
     if(on) {
         clubView=proc.currentClub();clubReplay=proc.latestClub();
         tableMode.setToggleState(false,dontSendNotification);laneMode.setToggleState(false,dontSendNotification);
@@ -1026,16 +1031,17 @@ void Editor::modeChanged(bool on) {
     aiming=false;tableHoverAngle.reset();draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;
     setMouseCursor(MouseCursor::NormalCursor);
     showLaneControls(on);
+    saveTake.setVisible(on);
     if(on) refreshLaneInspector(proc.params().lane);
     dice.setButtonText(on?"ROLL PATTERN":"RANDOM SHOT");
     dice.setTitle(on?"Roll a new rhythm and samples":"Play and capture a random shot");
-    dice.setTooltip(on?"Roll a rhythm and sample variation. Does not play until you press Play Lane.":
+    dice.setTooltip(on?"Roll a new rhythm and samples. Switch the sound immediately while looping.":
         "Randomize angle and force, fire, and capture the WAV.");
     motionTab.setButtonText(on?"TEMPO":"SHOT");
     rackTab.setButtonText(on?"DRUMS":"TABLE");playTab.setButtonText(on?"STEP FX":"POCKETS");
     shot.setButtonText(on?"PLAY LANE":"FIRE");
     shot.setTitle(on?"Play Step Lane":"Fire a shot");
-    shot.setTooltip(on?"Loop the pattern until STOP and capture one WAV. With SYNC, start on the next host beat.":"Fire at the selected angle and force");
+    shot.setTooltip(on?"Loop the pattern until Stop. With Sync, start on the next host beat.":"Fire at the selected angle and force");
     tab(!on?freePage:panel==Panel::glitch||panel==Panel::cell||panel==Panel::drums?panel:Panel::motion);
 }
 void Editor::showLaneControls(bool on) {
@@ -1127,8 +1133,8 @@ void Editor::tab(Panel next) {
     }
     if(!clubOn) {
         dice.setButtonText(drums?"ROLL BALLS":laneOn?"ROLL PATTERN":"RANDOM SHOT");
-        if(laneOn) dice.setTooltip(drums?"Roll the billiards layer only; the drum grid stays put.":
-                                          "Roll a rhythm and sample variation. Does not play until Play Lane.");
+        if(laneOn) dice.setTooltip(drums?"Roll the balls while keeping the drum grid. Switch immediately while looping.":
+                                          "Roll a new rhythm and samples. Switch the sound immediately while looping.");
     }
     for(auto* c:std::array<Component*,5>{&drumKitMenu,&drumMaster,&drumOnly,&drumVolume,&clearDrumGrid}) c->setVisible(drums);
     if(!clubOn && laneOn) showLaneControls(!relayShowing);
@@ -1245,6 +1251,7 @@ void Editor::resized() {
     }
     sync.setBounds(742,424,116,29);shuffle.setBounds(742,272,274,27);
     shot.setBounds(42,562,90,43);halt.setBounds(142,562,68,43);dice.setBounds(220,562,80,43);
+    saveTake.setBounds(312,562,108,43);
     for(int i=0;i<types;++i) {
         const auto y=523+i*41;
         samplePreviews[size_t(i)].setBounds(891,y,35,25);
@@ -1279,9 +1286,10 @@ void Editor::timerCallback() {
         const auto replay=proc.latestClub();
         if(replay!=clubReplay) {clubReplay=replay;clubView=proc.currentClub();dirty=true;}
     }
-    if(fresh!=active) {
-        if(hasPaintedHistory && fresh) takeArrival=Time::getMillisecondCounterHiRes();
-        active=std::move(fresh);captures=proc.history();page=0;
+    active=std::move(fresh);
+    if(captures.size()!=proc.takeCount()) {
+        if(hasPaintedHistory) takeArrival=Time::getMillisecondCounterHiRes();
+        captures=proc.history();page=0;dirty=true;
     }
     hasPaintedHistory=true;
     if(takeArrival>=0.) {
@@ -1320,6 +1328,8 @@ void Editor::timerCallback() {
     reverseTiming.setEnabled(proc.get("reverse")>.5);
     paletteLayer.slide.setVisible(!clubOn && proc.get("palette")==3);
     auto busy=proc.busy.load();
+    if(!busy) savingTake=false;
+    saveTake.setEnabled(!busy);
     shot.setEnabled(clubOn?proc.canShootClub():!busy);newRack.setEnabled(!busy);dice.setEnabled(!busy);dice.tick();powerShot.setEnabled(!busy);
     auto error=proc.errorText();
     reroll.setEnabled(!busy && active!=nullptr && !active->take.lane.enabled);glassShot.setEnabled(!busy);
@@ -1333,7 +1343,7 @@ void Editor::timerCallback() {
         if(isBreak!=relayShowing) {
             relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;laneDragSlot=-1;dirty=true;
         }
-        undoDice.setEnabled(proc.canUndoRoll());
+        undoDice.setEnabled(!busy && proc.canUndoRoll());
         for(int i=1;i<=16;++i) handoff.setItemEnabled(i+1,i<=p.lane.count());
         handoff.setSelectedId(p.lane.handoff+1,dontSendNotification);
     }
@@ -1343,7 +1353,7 @@ void Editor::timerCallback() {
         bagButtons[size_t(i)].setToggleState(p.play.call&&i==p.play.target,dontSendNotification);
     }
     auto preceding=status;
-    status=busy?"RENDERING TAKE":audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
+    status=busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
         (active && active->take.lane.enabled?"QUEUED / NEXT BEAT":active && active->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
         cursor>=0&&proc.audibleClip.load()>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):aiming?"RELEASE TO FIRE":"READY";
     if(clubOn) {
@@ -1812,7 +1822,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
          {79,476,133,25},11,selected?mint:dim,Justification::centredLeft,true);
     word(g,"SEMITONES",{225,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,"VOLUME",{448,466,96,15},9,dim,Justification::centredLeft,true);
-    word(g,showingTake?"PLAYING CAPTURED PATTERN / EDITS APPLY ON NEXT SHOT":
+    word(g,showingTake?"ROLL TO SWITCH THE LOOP / PLAY AGAIN TO APPLY OTHER EDITS":
          "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
          {79,514,570,15},9,dim);
 }
@@ -1999,11 +2009,11 @@ void Editor::paint(Graphics& g) {
     const bool relay=p.lane.enabled && relayShowing;
     word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   MOVING BALLS":"01   /   FIXED TARGETS",{42,103,310,25},13,light,Justification::centredLeft,true);
     const auto tableHint=p.rack.enabled&&p.play.call?"CLICK OR DRAG A POCKET":"MOVE TO AIM / PULL BACK + RELEASE";
-    word(g,relay?"PHYSICAL CONTINUATION":p.lane.enabled&&panel==Panel::drums?"PROGRAM DRUMS / PLAY TO CAPTURE":p.lane.enabled?"PLACE BALLS / PLAY TO CAPTURE":tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
+    word(g,relay?"PHYSICAL CONTINUATION":p.lane.enabled&&panel==Panel::drums?"PROGRAM DRUMS / LOOP TO AUDITION":p.lane.enabled?"PLACE BALLS / LOOP TO AUDITION":tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
     const auto lamp=status=="READY"?mint:status.startsWith("PLAYING")?mint:gold;
-    drawShotStatus(g,{312,563,384,41},lamp,status,
+    drawShotStatus(g,p.lane.enabled?Rectangle<float>{432,563,264,41}:Rectangle<float>{312,563,384,41},lamp,status,
         aiming?std::optional<float>(pullPower(aimOrigin-aimPosition)):std::nullopt);
     card(g,{725,98,306,367},slab);
     if(!p.lane.enabled) {
@@ -2015,7 +2025,7 @@ void Editor::paint(Graphics& g) {
         word(g,"KIT LEVEL",{742,283,89,26},11,dim,Justification::centredLeft,true);
         word(g,"LAYER WITH THE BALLS OR PLAY DRUMS ALONE.",{742,329,272,20},9,dim);
         word(g,"SHARED BPM, DIVISION AND SWING.",{742,358,272,20},10,mint);
-        word(g,"PLAY CAPTURES ONE STEREO WAV.",{742,383,272,20},10,dim);
+        word(g,"SAVE TAKE EXPORTS ONE STEREO WAV.",{742,383,272,20},10,dim);
     } else if(panel==Panel::cell && p.lane.enabled) {
         const int current=std::clamp(stepFxIndex,0,p.lane.count()-1);
         const String prefix=p.lane.steps[size_t(current)]>0?"BALL FX":"EMPTY SLOT FX";
@@ -2086,14 +2096,15 @@ void Editor::paint(Graphics& g) {
     if(captures.empty()) {
         g.setColour(line);g.drawRoundedRectangle(42,662,645,73,8,1);
         word(g,"Your recordings land here",{56,672,405,27},15,light,Justification::centredLeft,true);
-        word(g,"Play or fire once, then preview or drag the WAV out.",{56,701,601,21},11,dim);
+        word(g,p.lane.enabled?"Use Save Take, then preview or drag the WAV out.":"Fire once, then preview or drag the WAV out.",{56,701,601,21},11,dim);
         return;
     }
     for(int i=0;i<3;++i) {
         auto* item=row(i);if(!item) break;
         float y=659.f+29.f*i;
         auto& c=*item;
-        const bool current=previews[size_t(i)].getToggleState() || (lastUiCursor>=0 && proc.audibleClip.load()==c.id);
+        const bool current=previews[size_t(i)].getToggleState() ||
+            (c.sourceClip>0 && lastUiCursor>=0 && proc.audibleClip.load()==c.sourceClip);
         g.setColour(current?Colour(0xff2a4534):Colour(0xff152019));g.fillRoundedRectangle(40,y+1,649,27,5);
         if(takeArrival>=0. && page==0 && i==0) {
             const auto t=float(jlimit(0.,1.,(Time::getMillisecondCounterHiRes()-takeArrival)/430.));

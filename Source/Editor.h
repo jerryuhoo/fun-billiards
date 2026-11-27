@@ -105,7 +105,8 @@ private:
         void tick();
         void paintButton(juce::Graphics&,bool,bool) override;
     } dice;
-    juce::TextButton shot{"FIRE"}, halt{"STOP"}, older, newer;
+    juce::TextButton shot{"FIRE"}, halt{"STOP"}, saveTake{"SAVE TAKE"}, older, newer;
+    bool savingTake=false;
     std::array<juce::TextButton,types> samplePreviews, imports, reset;
     struct EditorTooltips final : juce::TooltipWindow {
         explicit EditorTooltips(juce::Component& owner):juce::TooltipWindow(&owner,650) {}

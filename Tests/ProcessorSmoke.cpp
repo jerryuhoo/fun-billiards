@@ -10,6 +10,13 @@ void ready(rb::Processor& p) {
     for(int i=0;i<500 && p.busy.load();++i) Thread::sleep(10);
     check(!p.busy.load(),"Worker timeout");
 }
+rb::Capture saveLaneTake(rb::Processor& p) {
+    const auto count=p.takeCount();
+    check(p.saveLane(),"Save Take was rejected");ready(p);
+    const auto history=p.history();
+    check(history.size()==count+1 && history.back().file.existsAsFile(),"Save Take did not create exactly one WAV");
+    return history.back();
+}
 struct Host final : AudioPlayHead {
     double ppq=.22;
     Optional<PositionInfo> getPosition() const override {
@@ -387,8 +394,8 @@ int main(int argc,char** argv) {
             play->onClick();ready(p);
             auto eight=p.latest();
             check(eight && eight->take.audibleHits==2 && eight->take.scene.hits[1].t==.75 &&
-                eight->take.laneBpm==120 && eight->take.left.size()>=48000 && eight->file.existsAsFile(),
-                "Unexpected Step Lane recording");
+                eight->take.laneBpm==120 && eight->take.left.size()>=48000 && p.takeCount()==0,
+                "Step Lane Play should prepare the loop without saving a take");
             h.ppq=.44;p.processBlock(b,midi);check(p.playedSamples.load()==-2,"Lane did not queue on next beat");
             h.ppq=.995;p.processBlock(b,midi);
             check(p.playedSamples.load()==136,"Lane missed sample-accurate quarter note");
@@ -405,7 +412,7 @@ int main(int argc,char** argv) {
                 auto full=p.latest();
                 check(full->take.laneBpm==128 && full->take.audibleHits==5 && full->take.scene.hits.back().t==1.7578125,
                       "16-step tempo or event count wrong");
-                check(full->file.copyFileTo(out.getChildFile(wet?"Step Lane - 128 Glitch.wav":"Step Lane - 128 Dry.wav")),
+                check(saveLaneTake(p).file.copyFileTo(out.getChildFile(wet?"Step Lane - 128 Glitch.wav":"Step Lane - 128 Dry.wav")),
                       "Could not save Lane demo");
             }
             Thread::sleep(40);
@@ -446,7 +453,8 @@ int main(int argc,char** argv) {
             p.set(rb::kLaneStepIds[7],3);p.set(rb::kLanePitchIds[7],-36);
             auto* play=dynamic_cast<TextButton*>(editor->findChildWithID("shot"));
             auto* halt=dynamic_cast<TextButton*>(editor->findChildWithID("stop"));
-            check(play && halt,"Step Lane transport missing");
+            auto* save=dynamic_cast<TextButton*>(editor->findChildWithID("save-take"));
+            check(play && halt && save && save->isVisible(),"Step Lane transport missing");
             play->onClick();ready(p);
             const auto clip=p.latest();
             constexpr int period=12000,blockSize=257;
@@ -469,7 +477,7 @@ int main(int argc,char** argv) {
                       "Steps did not repeat at the same sample positions across block boundaries");
             }
             check(played.getMagnitude(period,period/2)>.001f && p.playedSamples.load()==blocks*blockSize%period &&
-                  p.history().size()==1 && clip->file.existsAsFile(),"Loop phase, tail or capture history was incorrect");
+                  p.takeCount()==0 && !clip->file.existsAsFile(),"Loop phase, tail or capture history was incorrect");
             p.toggleMaterialPreview(0);
             bool heardMaterial=false;
             for(int i=0;i<250 && !heardMaterial;++i) {
@@ -481,6 +489,36 @@ int main(int argc,char** argv) {
                 if(!heardMaterial) Thread::sleep(4);
             }
             check(heardMaterial,"Material preview was inaudible over the Step Lane loop");
+            p.toggleMaterialPreview(0);
+            p.set("bpm",180); // A roll should inherit the running loop's clock.
+            const auto phase=p.playedSamples.load();
+            check(p.rollPattern(44173,3),"Could not roll the playing loop");ready(p);
+            const auto rolled=p.latest();
+            check(rolled && rolled->id!=clip->id && rolled->take.left!=clip->take.left &&
+                  rolled->take.laneBpm==clip->take.laneBpm && p.playedSamples.load()==phase && p.takeCount()==0,
+                  "Live roll must change the audio without resetting the phase or saving");
+            p.processBlock(block,midi);
+            const auto& after=rolled->loopAudio[0].empty()?rolled->take.left:rolled->loopAudio[0];
+            constexpr int fadeSamples=240;
+            for(int j=fadeSamples;j<blockSize;++j) {
+                const auto position=size_t(phase+j);
+                const auto sample=position<after.size()?position:
+                    after.size()-rolled->loopSamples+(position-after.size())%rolled->loopSamples;
+                check(block.getSample(0,j)==after[sample],"Rolled audio did not take over in the next block");
+            }
+            const auto savedPhase=p.playedSamples.load();
+            save->onClick();ready(p);
+            check(p.takeCount()==1 && p.history().front().sourceClip==rolled->id &&
+                  p.playedSamples.load()==savedPhase && p.latest()==rolled,"Save Take changed or restarted the playing loop");
+            WavAudioFormat format;
+            std::unique_ptr<AudioFormatReader> reader(format.createReaderFor(p.history().front().file.createInputStream().release(),true));
+            check(reader && reader->lengthInSamples==int64(rolled->take.left.size()),"Save Take exported the wrong one-pass duration");
+            AudioBuffer<float> saved(2,int(reader->lengthInSamples));
+            check(reader->read(&saved,0,saved.getNumSamples(),0,true,true),"Saved loop WAV could not be decoded");
+            for(int i=0;i<saved.getNumSamples();++i)
+                check(std::abs(saved.getSample(0,i)-rolled->take.left[size_t(i)])<2.e-7f &&
+                      std::abs(saved.getSample(1,i)-rolled->take.right[size_t(i)])<2.e-7f,
+                      "Saved WAV did not match the rolled playback source");
             halt->onClick();p.processBlock(block,midi);
             check(p.playedSamples.load()==-1 && p.previewingMaterial()==-1 && block.getMagnitude(0,blockSize)==0.f,
                   "STOP did not silence the loop and material preview");
@@ -538,8 +576,8 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Ricochet - Dice Step Lane.png"));
             check(p.fire(false),"Rolled pattern cannot play");ready(p);
             auto take=p.latest();
-            check(take && take->take.lane.tone==after.tone && take->take.audibleHits>=2 && take->file.existsAsFile(),
-                "Rolled lane fails to capture on Play");
+            check(take && take->take.lane.tone==after.tone && take->take.audibleHits>=2 && p.takeCount()==0,
+                "Rolled lane did not play without saving");
             MemoryBlock mem;p.getStateInformation(mem);
             rb::Processor recalled;recalled.setStateInformation(mem.getData(),int(mem.getSize()));
             check(recalled.params().lane.tone==after.tone && recalled.params().lane.steps==after.steps,
@@ -594,11 +632,11 @@ int main(int argc,char** argv) {
                 swing->setValue(sw,sendNotificationSync);
                 check(p.fire(false),"Swing lane did not render");ready(p);
                 auto t=p.latest();
-                check(t && t->file.existsAsFile() && t->take.lane.swing==sw &&
+                check(t && t->take.lane.swing==sw &&
                     t->take.scene.hits[1].transpose==-1 && std::abs(t->take.scene.hits[1].gainDb+13)<.01 &&
                     std::abs(t->take.scene.hits[1].t-(.125+(sw-50)*.0025))<1.e-8 &&
                     std::abs(t->take.scene.stop-2.)<1.e-8,"Pitch, gain or Swing capture mismatch");
-                check(t->file.copyFileTo(out.getChildFile(sw==50?"Step Lane - Straight 50.wav":"Step Lane - Swing 62.wav")),
+                check(saveLaneTake(p).file.copyFileTo(out.getChildFile(sw==50?"Step Lane - Straight 50.wav":"Step Lane - Swing 62.wav")),
                     "Step timing comparison could not be written");
             }
             Thread::sleep(40);Timer::callPendingTimersSynchronously();
@@ -630,20 +668,22 @@ int main(int argc,char** argv) {
             p.set("lanehandoff",9);p.set("exportstart",1);
             check(p.fire(false,344),"Relay launch rejected");ready(p);
             auto c=p.latest();
+            const auto capture=saveLaneTake(p);
             check(c && c->take.breakScene && c->take.scene.hits.size()==4 &&
                   c->take.breakAt==.9375 && p.history().size()==1,"Relay must be in one capture with exact handoff");
             const auto relayGrid=size_t(std::llround(c->take.scene.stop*c->take.rate));
             check(relayGrid>0 && c->loopSamples>=c->take.left.size() && c->loopSamples%relayGrid==0,
                   "Relay loop must preserve the whole shot and restart on the grid");
-            check(c->file.existsAsFile() && c->trimmedFile.existsAsFile() && c->trimmedSamples>0,
+            const auto trimmedSamples=int64(std::llround(capture.trimSeconds*c->take.rate));
+            check(capture.file.existsAsFile() && capture.trimmedFile.existsAsFile() && trimmedSamples>0,
                   "Both export starts were not available for the same take");
-            check(c->file.copyFileTo(out.getChildFile("Ricochet Relay - Keep Grid Start.wav")) &&
-                  c->trimmedFile.copyFileTo(out.getChildFile("Ricochet Relay - Trim to First Sound.wav")),"Relay WAV copy failed");
+            check(capture.file.copyFileTo(out.getChildFile("Ricochet Relay - Keep Grid Start.wav")) &&
+                  capture.trimmedFile.copyFileTo(out.getChildFile("Ricochet Relay - Trim to First Sound.wav")),"Relay WAV copy failed");
             AudioFormatManager af;af.registerBasicFormats();
-            std::unique_ptr<AudioFormatReader> a(af.createReaderFor(c->file)), b(af.createReaderFor(c->trimmedFile));
-            check(a && b && a->lengthInSamples-b->lengthInSamples==int64(c->trimmedSamples),"Trim frame count mismatch");
+            std::unique_ptr<AudioFormatReader> a(af.createReaderFor(capture.file)), b(af.createReaderFor(capture.trimmedFile));
+            check(a && b && a->lengthInSamples-b->lengthInSamples==trimmedSamples,"Trim frame count mismatch");
             AudioBuffer<float> keep(2,int(b->lengthInSamples)),trim(2,int(b->lengthInSamples));
-            check(a->read(&keep,0,keep.getNumSamples(),int64(c->trimmedSamples),true,true) &&
+            check(a->read(&keep,0,keep.getNumSamples(),trimmedSamples,true,true) &&
                   b->read(&trim,0,trim.getNumSamples(),0,true,true),"Both exports must decode");
             for(int j=0;j<trim.getNumSamples();++j) for(int ch=0;ch<2;++ch)
                 check(keep.getSample(ch,j)==trim.getSample(ch,j),"Trim altered the samples it retained");
@@ -670,9 +710,10 @@ int main(int argc,char** argv) {
             for(int slot=0;slot<16;++slot) p.clearLaneSlot(slot);
             for(int take=1;take<=4;++take) {
                 p.set(rb::kLaneStepIds[1],float(take));
-                check(p.fire(false),"Could not create a Take Tray preview fixture");ready(p);
+                saveLaneTake(p);
             }
             const auto last=p.latest();
+            check(!last && p.playedSamples.load()==-1,"Saving while stopped must not start playback");
             const auto captures=p.history();
             check(captures.size()==4 && captures.front().trimSeconds>0.,"Preview fixtures need a trimmed take on the older page");
             p.set("exportstart",1);
@@ -1019,12 +1060,12 @@ int main(int argc,char** argv) {
             check(p.fire(false),"Preset shot not playable");ready(p);
             auto clip=p.latest();
             check(clip && clip->take.audibleHits==3 && clip->take.scene.hits[1].glitched &&
-                clip->file.copyFileTo(out.getChildFile("Fun Billiards - Rust Ratchet.wav")),"Preset audio export missing");
+                saveLaneTake(p).file.copyFileTo(out.getChildFile("Fun Billiards - Rust Ratchet.wav")),"Preset audio export missing");
             MemoryBlock state;p.getStateInformation(state);
             fresh.setStateInformation(state.getData(),int(state.getSize()));
             check(fresh.params().lane.fxMask==p.params().lane.fxMask,"Lane FX project recall failed");
             check(p.loadFactoryLane(1) && p.fire(false),"Glass preset not playable");ready(p);
-            check(p.latest()->file.copyFileTo(out.getChildFile("Fun Billiards - Glass Pickup.wav")),"Glass preview missing");
+            check(saveLaneTake(p).file.copyFileTo(out.getChildFile("Fun Billiards - Glass Pickup.wav")),"Glass preview missing");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
@@ -1036,7 +1077,7 @@ int main(int argc,char** argv) {
                 check(lane.drumsEnabled && p.get("bpm")==128 && lane.drumMasks[0]&&lane.drumMasks[1],"Nested beat menu did not load");
                 check(p.fire(false,11803),"Factory beat was silent");ready(p);
                 auto take=p.latest();const char* names[]{"Tape Kitchen","808 Evening","Steel Four"};
-                check(take && take->take.drumHits>=5 && take->file.copyFileTo(out.getChildFile(String("Beat - ")+names[(index-31)/8]+".wav")),
+                check(take && take->take.drumHits>=5 && saveLaneTake(p).file.copyFileTo(out.getChildFile(String("Beat - ")+names[(index-31)/8]+".wav")),
                     "Beat export missing");
             }
             const auto corner=Point<float>(173.f,277.f),now=Point<float>(173.f,339.f);

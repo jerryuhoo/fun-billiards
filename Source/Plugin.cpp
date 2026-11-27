@@ -127,21 +127,52 @@ Processor::~Processor() {
 }
 std::shared_ptr<const Clip> Processor::latest() const {ScopedLock l(meta); return lastClip;}
 std::vector<Capture> Processor::history() const {ScopedLock l(meta); return captures;}
+size_t Processor::takeCount() const {ScopedLock l(meta); return captures.size();}
 void Processor::stop() {
     const SpinLock::ScopedLockType lock(audioGate);
     playGeneration.fetch_add(1);
+    fadeRemaining=0;
     previewTake.store(0);
     materialPreviewGeneration.fetch_add(1);
     previewMaterial.store(-1);
 }
-void Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId) {
+bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,bool replaceLane) {
+    std::shared_ptr<const Clip> retired;
     const SpinLock::ScopedLockType lock(audioGate);
-    if(clip->playGeneration!=playGeneration.load()) return;
+    if(clip->playGeneration!=playGeneration.load()) return false;
+    if(replaceLane) {
+        if(!next || !next->loopSamples || (!active&&!playPending) || stepLaneEnabled->load()<=.5f)
+            return false;
+        if(active) {
+            if(!queued) {
+                retired=std::move(fadingLane);
+                fadingLane=next;
+                fadeCursor=cursor;
+                fadeLength=fadeRemaining=std::max(1,int(hostRate.load()*.005));
+                const auto seconds=std::fmod(cursor,double(active->loopSamples))/active->take.rate;
+                cursor=std::fmod(seconds*clip->take.rate,double(clip->loopSamples));
+            }
+            next.swap(clip);
+            active=next.get();
+            audibleClip.store(active->id);
+            playedSamples.store(queued?-2:int(cursor));
+        } else next.swap(clip);
+        return true;
+    }
+    retired=std::move(fadingLane);
+    fadeRemaining=0;
     next.swap(clip);
     active=nullptr;
     playPending=true;
     playedSamples.store(-1);
     previewTake.store(previewId);
+    return true;
+}
+std::shared_ptr<const Clip> Processor::runningLane() {
+    const SpinLock::ScopedLockType lock(audioGate);
+    if(next && next->loopSamples && next->playGeneration==playGeneration.load() && (active||playPending))
+        return next;
+    return {};
 }
 bool Processor::toggleTakePreview(int id) {
     File file;
@@ -400,7 +431,7 @@ void Processor::applyLaneRoll(const LaneSettings& from,const LaneSettings& to,in
 }
 bool Processor::rollPattern(uint32_t seed,int face) {
     auto p=params();
-    if(!p.lane.enabled) return false;
+    if(!p.lane.enabled || busy.load()) return false;
     const auto locks=laneLocks();
     const int mode=int(get("laneroll"));
     const auto rolled=locks==0 && mode==0?rollLane(p.lane,seed,face):selectiveRollLane(p.lane,seed,face,locks,mode);
@@ -408,15 +439,19 @@ bool Processor::rollPattern(uint32_t seed,int face) {
        rolled.gainDb==p.lane.gainDb && rolled.tone==p.lane.tone) return false;
     {ScopedLock l(meta);laneUndo=p.lane;}
     applyLaneRoll(p.lane,rolled,rolled.count());
+    p.lane=rolled;
+    queueLanePlayback(p,seed,true);
     return true;
 }
 bool Processor::undoRoll() {
-    const auto current=params().lane;
-    if(!current.enabled) return false;
+    auto p=params();
+    if(!p.lane.enabled || busy.load()) return false;
     std::optional<LaneSettings> restore;
     {ScopedLock l(meta);restore=laneUndo;laneUndo.reset();}
     if(!restore) return false;
-    applyLaneRoll(current,*restore,restore->count());
+    applyLaneRoll(p.lane,*restore,restore->count());
+    p.lane=*restore;
+    queueLanePlayback(p,0,true);
     return true;
 }
 bool Processor::canShootClub() const {
@@ -474,10 +509,9 @@ bool Processor::powerBreak() {
 namespace {
 void prepareLaneLoop(Clip& clip) {
     const auto& take=clip.take;
-    if(!take.lane.enabled || take.left.empty()) return;
     const auto gridSamples=size_t(std::llround(take.scene.stop*take.rate));
     if(gridSamples==0) return;
-    const auto cycles=(take.left.size()+gridSamples-1)/gridSamples;
+    const auto cycles=std::max(size_t(1),(take.left.size()+gridSamples-1)/gridSamples);
     clip.loopSamples=take.breakScene?cycles*gridSamples:gridSamples;
     if(take.breakScene || cycles==1) return;
 
@@ -491,73 +525,129 @@ void prepareLaneLoop(Clip& clip) {
     foldTails(take.left,clip.loopAudio[0]);
     foldTails(take.right,clip.loopAudio[1]);
 }
+uint32_t laneSeed(const LaneSettings& lane,uint32_t seed) {
+    if(lane.handoff<=0 || lane.handoff>lane.count()) return 0x51a7e244u;
+    return seed?seed:uint32_t(Random::getSystemRandom().nextInt());
+}
+constexpr auto emptyLaneError="Lane is empty. Enable a drum hit or add a ball.";
+constexpr auto captureError="A temporary WAV could not be written.";
+}
+bool Processor::queueLanePlayback(Params p,uint32_t seed,bool replace) {
+    const auto previous=replace?runningLane():nullptr;
+    if((replace && !previous) || busy.exchange(true)) return false;
+    const auto generation=previous?previous->playGeneration:playGeneration.load();
+    if(previous) {
+        p.sync=previous->sync;
+        p.bpm=p.glitch.bpm=previous->take.laneBpm;
+    }
+    p.seed=laneSeed(p.lane,seed);
+    const auto sr=std::clamp(hostRate.load(),8000.,192000.);
+    pool.addJob([this,p,sr,generation,replace] {
+        if(generation==playGeneration.load()) {
+            auto clip=std::make_shared<Clip>();
+            clip->take=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
+            clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
+            prepareLaneLoop(*clip);
+            const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace);
+            const ScopedLock lock(meta);
+            if(didRender && publishPlayback(clip,0,replace)) {
+                lastClip=clip;
+                error.clear();
+            } else if(!didRender && generation==playGeneration.load()) error=emptyLaneError;
+        }
+        busy.store(false);
+    });
+    return true;
+}
+Capture Processor::writeCapture(const Take& take,int sourceClip) {
+    const int id=captureSerial+1;
+    const auto base="Fun Billiards Take "+String(id).paddedLeft('0',3);
+    const auto write=[&](const File& file,size_t offset) -> File {
+        WavAudioFormat wav;
+        std::unique_ptr<OutputStream> stream=file.createOutputStream();
+        if(!stream) return {};
+        std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(stream.get(),take.rate,2,24,{},0));
+        if(!writer) {stream.reset();file.deleteFile();return {};}
+        stream.release();
+        const float* channels[]{take.left.data()+offset,take.right.data()+offset};
+        const bool ok=writer->writeFromFloatArrays(channels,2,int(take.left.size()-offset));
+        writer.reset();
+        if(!ok || file.getSize()<45) {file.deleteFile();return {};}
+        return file;
+    };
+    const auto offset=captureStart(take,true);
+    const auto file=write(session.getChildFile(base+".wav"),0);
+    if(file==File{}) return {};
+    const auto trimmed=offset>0?write(session.getChildFile(base+" - Trim.wav"),offset):file;
+    if(trimmed==File{}) {file.deleteFile();return {};}
+    ++captureSerial;
+    return {file,id,int(take.audibleHits),double(take.left.size())/take.rate,take.wave,trimmed,
+            double(offset)/take.rate,sourceClip};
+}
+bool Processor::saveLane() {
+    auto p=params();
+    if(!p.lane.enabled || busy.exchange(true)) return false;
+    const auto source=runningLane();
+    if(!source) p.seed=laneSeed(p.lane,0);
+    const auto sr=std::clamp(hostRate.load(),8000.,192000.);
+    pool.addJob([this,p,sr,source] {
+        Take rendered;
+        if(!source) rendered=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
+        const auto& take=source?source->take:rendered;
+        const auto capture=take.left.empty()?Capture{}:writeCapture(take,source?source->id:0);
+        {
+            const ScopedLock lock(meta);
+            error=take.left.empty()?emptyLaneError:capture.file==File{}?captureError:String{};
+            if(capture.file!=File{}) captures.push_back(capture);
+        }
+        busy.store(false);
+    });
+    return true;
 }
 bool Processor::fire(bool random, uint32_t seed, bool reroll) {
     auto p=params();
+    if(p.lane.enabled) return !random && !reroll && queueLanePlayback(p,seed,false);
     const auto locked=reroll?latest():std::shared_ptr<const Clip>{};
-    if(reroll && (!locked || p.lane.enabled || locked->take.lane.enabled)) return false;
+    if(reroll && (!locked || locked->take.lane.enabled)) return false;
     if(busy.exchange(true)) return false;
     const auto requestedGeneration=playGeneration.load();
-    auto sr=std::clamp(hostRate.load(),8000.,192000.);
+    const auto sr=std::clamp(hostRate.load(),8000.,192000.);
     std::shared_ptr<Scene> rolledScene;
-    if(p.lane.enabled) {
-        p.seed=(p.lane.handoff>0 && p.lane.handoff<=p.lane.count())?
-            (seed?seed:uint32_t(Random::getSystemRandom().nextInt())):0x51a7e244u;
-    } else {
-        auto& rng=Random::getSystemRandom();
-        p.seed=seed ? seed : uint32_t(rng.nextInt());
-        if(random) {
-            auto draw=[&] {
-                p.angle=double(rng.nextInt(360)-180);p.power=.01*double(40+rng.nextInt(61));
-            };
-            draw();
-            if(p.rack.enabled) {
-                // With extreme rolling friction a weak shot may stop before touching anything.
-                // Reject such trajectories, but publish and record exactly one audible shot.
-                for(int i=0;i<3;++i) {
-                    auto scene=traceBreak(p);
-                    if(!scene.hits.empty() || scene.called>=0) {
-                        rolledScene=std::make_shared<Scene>(std::move(scene));break;
-                    }
-                    draw();
+    auto& rng=Random::getSystemRandom();
+    p.seed=seed?seed:uint32_t(rng.nextInt());
+    if(random) {
+        auto draw=[&] {
+            p.angle=double(rng.nextInt(360)-180);p.power=.01*double(40+rng.nextInt(61));
+        };
+        draw();
+        if(p.rack.enabled) {
+            // Retry weak shots that stop before making contact.
+            for(int i=0;i<3;++i) {
+                auto scene=traceBreak(p);
+                if(!scene.hits.empty() || scene.called>=0) {
+                    rolledScene=std::make_shared<Scene>(std::move(scene));break;
                 }
-                if(!rolledScene) {p.angle=-180;p.power=1.;}
+                draw();
             }
-            set("angle",float(p.angle)); set("power",float(p.power));
+            if(!rolledScene) {p.angle=-180;p.power=1.;}
         }
+        set("angle",float(p.angle));set("power",float(p.power));
     }
     pool.addJob([this,p,sr,locked,rolledScene,requestedGeneration] {
         auto c=std::make_shared<Clip>();
         c->take=render(p,bank,imported,sr,locked?&locked->take.scene:rolledScene.get(),&synthBank,&textureBank);
         c->id=++serial;c->sync=p.sync;c->playGeneration=requestedGeneration;
-        prepareLaneLoop(*c);
-        const auto base="Fun Billiards Take "+String(c->id).paddedLeft('0',3);
-        auto write=[&](const File& file,size_t offset) -> File {
-            if(c->take.left.empty() || offset>=c->take.left.size()) return {};
-            WavAudioFormat wav;
-            std::unique_ptr<OutputStream> stream=file.createOutputStream();
-            if(!stream) return {};
-            std::unique_ptr<AudioFormatWriter> w(wav.createWriterFor(stream.get(),sr,2,24,{},0));
-            if(!w) {stream.reset();file.deleteFile();return {};}
-            stream.release();
-            float* chans[]{c->take.left.data()+offset,c->take.right.data()+offset};
-            AudioBuffer<float> b(chans,2,int(c->take.left.size()-offset));
-            const bool ok=w->writeFromAudioSampleBuffer(b,0,b.getNumSamples());w.reset();
-            if(!ok || file.getSize()<45) {file.deleteFile();return {};}
-            return file;
-        };
-        c->trimmedSamples=captureStart(c->take,true);
-        c->file=write(session.getChildFile(base+".wav"),0);
-        c->trimmedFile=c->trimmedSamples>0?write(session.getChildFile(base+" - Trim.wav"),c->trimmedSamples):c->file;
+        auto capture=c->take.left.empty()?Capture{}:writeCapture(c->take,c->id);
+        c->file=capture.file;
         {
-            ScopedLock m(meta);
+            const ScopedLock lock(meta);
             if(c->take.left.empty()) {
-                error=p.lane.enabled?"Lane is empty. Enable a drum hit or add a ball.":"No impact. Try more force, speed, or a different angle.";
+                error="No impact. Try more force, speed, or a different angle.";
             } else {
-                error=c->file==File{} || c->trimmedFile==File{}?"A temporary WAV could not be written.":String{};
+                error=capture.file==File{}?captureError:String{};
                 publishPlayback(c);
                 lastClip=c;
-                captures.push_back({c->file,c->id,int(c->take.audibleHits),double(c->take.left.size())/sr,c->take.wave,c->trimmedFile,double(c->trimmedSamples)/sr});
+                if(capture.file!=File{}) captures.push_back(std::move(capture));
             }
         }
         busy.store(false);
@@ -601,7 +691,7 @@ void Processor::releaseResources() {
     const SpinLock::ScopedLockType l(audioGate);
     if(previewTake.exchange(0)!=0) playGeneration.fetch_add(1);
     if(previewMaterial.exchange(-1)>=0) materialPreviewGeneration.fetch_add(1);
-    active=nullptr;playPending=false;queued=false;playedSamples.store(-1);
+    active=nullptr;playPending=false;queued=false;fadeRemaining=0;playedSamples.store(-1);
 }
 bool Processor::isBusesLayoutSupported(const BusesLayout& l) const {
     return l.getMainOutputChannelSet()==AudioChannelSet::stereo() || l.getMainOutputChannelSet()==AudioChannelSet::mono();
@@ -611,6 +701,29 @@ float interpolateFrame(const std::vector<float>& source,size_t frame,size_t next
     const float following=nextFrame<source.size()?source[nextFrame]:0.f;
     return source[frame]+(following-source[frame])*fraction;
 }
+struct StereoFrame { float left=0.f,right=0.f; };
+struct PlaybackAudio {
+    PlaybackAudio(const Clip& clip,double rate)
+        : left(clip.loopAudio[0].empty()?clip.take.left:clip.loopAudio[0]),
+          right(clip.loopAudio[1].empty()?clip.take.right:clip.loopAudio[1]),
+          loop(clip.loopSamples),frames(std::max(left.size(),loop)),increment(clip.take.rate/rate) {}
+
+    StereoFrame read(double& cursor) const {
+        if(loop && cursor>=double(frames))
+            cursor=double(frames-loop)+std::fmod(cursor-double(frames),double(loop));
+        const auto frame=size_t(cursor);
+        const auto fraction=float(cursor-double(frame));
+        cursor+=increment;
+        if(frame>=left.size()) return {}; // Silence between the end of a Relay and its next grid start.
+        const auto following=frame+1<frames?frame+1:loop?frames-loop:frame;
+        return {interpolateFrame(left,frame,following,fraction),interpolateFrame(right,frame,following,fraction)};
+    }
+
+    const std::vector<float>& left;
+    const std::vector<float>& right;
+    const size_t loop,frames;
+    const double increment;
+};
 }
 void Processor::mixMaterialPreview(AudioBuffer<float>& buffer,double rate) {
     if(previewMaterial.load()<0 || !materialPreview) return;
@@ -657,7 +770,7 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
         return clip.playGeneration==generation && (!clip.loopSamples || stepLaneEnabled->load()>.5f);
     };
     if(active && !canPlay(*active)) {
-        active=nullptr;queued=false;playedSamples.store(-1);
+        active=nullptr;queued=false;fadeRemaining=0;playedSamples.store(-1);
     }
     auto schedule=[&]{
         if(active->take.lane.enabled) return laneLaunch(ppq);
@@ -685,31 +798,27 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
         }
         queued=false;
     }
-    const auto& t=active->take;
-    const double inc=t.rate/rate;
-    const auto loop=active->loopSamples;
-    const auto& sourceLeft=active->loopAudio[0].empty()?t.left:active->loopAudio[0];
-    const auto& sourceRight=active->loopAudio[1].empty()?t.right:active->loopAudio[1];
-    const auto frames=std::max(sourceLeft.size(),loop);
+    const PlaybackAudio audio(*active,rate);
+    std::optional<PlaybackAudio> fade;
+    if(fadeRemaining>0) fade.emplace(*fadingLane,rate);
     auto* left=b.getWritePointer(0);
     auto* right=b.getNumChannels()>1?b.getWritePointer(1):nullptr;
-    for(int i=startIndex;i<b.getNumSamples();++i,cursor+=inc) {
-        if(cursor>=double(frames)) {
-            if(!loop) break;
-            cursor=double(frames-loop)+std::fmod(cursor-double(frames),double(loop));
+    for(int i=startIndex;i<b.getNumSamples();++i) {
+        if(!audio.loop && cursor>=double(audio.frames)) break;
+        auto frame=audio.read(cursor);
+        if(fadeRemaining>0) {
+            const auto old=fade->read(fadeCursor);
+            const auto wet=1.f-float(fadeRemaining--)/float(fadeLength);
+            frame.left=old.left+(frame.left-old.left)*wet;
+            frame.right=old.right+(frame.right-old.right)*wet;
         }
-        const auto k=size_t(cursor);
-        if(k>=sourceLeft.size()) continue; // Relay waits on the grid after the captured break.
-        const auto k1=k+1<frames?k+1:loop?frames-loop:k;
-        const auto f=float(cursor-double(k));
-        const float x=interpolateFrame(sourceLeft,k,k1,f), y=interpolateFrame(sourceRight,k,k1,f);
-        left[i]=mixSaturated(left[i],right?x:(x+y)*.5f);
-        if(right) right[i]=mixSaturated(right[i],y);
+        left[i]=mixSaturated(left[i],right?frame.left:(frame.left+frame.right)*.5f);
+        if(right) right[i]=mixSaturated(right[i],frame.right);
     }
-    if(!loop && cursor>=double(frames)) {
+    if(!audio.loop && cursor>=double(audio.frames)) {
         if(active->id==0) previewTake.store(0);
         active=nullptr;playedSamples.store(-1);
-    } else playedSamples.store(loop?int(size_t(cursor)%loop):int(cursor));
+    } else playedSamples.store(audio.loop?int(size_t(cursor)%audio.loop):int(cursor));
 }
 void Processor::getStateInformation(MemoryBlock& m) {
     auto copy=state.copyState();
