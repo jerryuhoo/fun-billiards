@@ -638,8 +638,21 @@ int main(int argc,char** argv) {
             auto* pitch=slider("lane-pitch");auto* gain=slider("lane-gain");auto* swing=slider("lane-swing");
             auto* pan=slider("lane-pan");
             check(pitch && gain && swing && pan && !pitch->isEnabled() && !pan->isEnabled(),"Step inspector missing");
-            const auto select=[&](int i,float dragY=0.f) {
-                const auto xy=rb::table::project(rb::laneSlot(i,16));const auto now=Time::getCurrentTime();
+            const Rectangle<int> grid{79,288,580,124};
+            const auto centred=ui->createComponentSnapshot(grid);
+            p.set(rb::kLanePanIds[1],-100);p.set(rb::kLanePanIds[3],100);
+            const auto panned=ui->createComponentSnapshot(grid);
+            const auto pixelAt=[&](const Image& image,int step,int yOffset) {
+                const auto anchor=rb::table::project(rb::laneSlot(step,16));
+                return image.getPixelAt(roundToInt(anchor.x)-grid.getX(),roundToInt(anchor.y)+yOffset-grid.getY());
+            };
+            check(pixelAt(panned,1,-20)==pixelAt(centred,1,0) && pixelAt(panned,1,0)!=pixelAt(centred,1,0) &&
+                  pixelAt(panned,3,20)==pixelAt(centred,3,0) && pixelAt(panned,3,0)!=pixelAt(centred,3,0) &&
+                  pixelAt(panned,0,0)==pixelAt(centred,0,0),
+                  "Left Pan must move the ball up, right Pan must move it down, and center must stay on the line");
+            const auto select=[&](int i,float dragY=0.f,float ballOffset=0.f) {
+                const auto xy=rb::table::project(rb::laneSlot(i,16)).translated(0,ballOffset);
+                const auto now=Time::getCurrentTime();
                 const auto mouse=Desktop::getInstance().getMainMouseSource();
                 const auto e=MouseEvent(mouse,xy,ModifierKeys(ModifierKeys::leftButtonModifier),
                     0.f,0.f,0.f,0.f,0.f,ui.get(),ui.get(),now,xy,now,1,false);
@@ -651,9 +664,13 @@ int main(int argc,char** argv) {
                     ui->mouseDrag(move);ui->mouseUp(move);
                 } else ui->mouseUp(e);
             };
-            select(1);pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
+            select(1,0.f,-20.f);
+            check(pan->getValue()==-100.,"Could not select a fully left-panned ball at its visible position");
+            pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
             pan->setValue(-24,sendNotificationSync);
-            select(3);pitch->setValue(12,sendNotificationSync);gain->setValue(3,sendNotificationSync);
+            select(3,0.f,20.f);
+            check(pan->getValue()==100.,"Could not select a fully right-panned ball at its visible position");
+            pitch->setValue(12,sendNotificationSync);gain->setValue(3,sendNotificationSync);
             pan->setValue(18,sendNotificationSync);
             select(9);pitch->setValue(7,sendNotificationSync);select(9,28.f);
             check(std::abs(p.get(rb::kLaneGainIds[9])+7.)<.01 && std::abs(gain->getValue()+7.)<.01,
@@ -680,7 +697,7 @@ int main(int argc,char** argv) {
                 rb::table::laneBallLabel(-1)==String::fromUTF8("−1") &&
                 rb::table::laneBallLabel(-48)==String::fromUTF8("−48"),"Billiard pitch labels incorrect");
             saveImage(*ui,out.getChildFile("Ricochet - Swing and Ball Controls.png"));
-            saveImage(*ui,out.getChildFile("Ricochet - Billiard Number Close-up.png"),{78,287,174,109},3.f);
+            saveImage(*ui,out.getChildFile("Ricochet - Billiard Number Close-up.png"),{78,287,174,126},3.f);
             MemoryBlock state;p.getStateInformation(state);
             rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
             check(recalled.params().lane.swing==62 &&

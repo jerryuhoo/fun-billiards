@@ -17,6 +17,9 @@ constexpr std::array<const char*,4> switchNames{"STUTTER","REVERSE","BIT CRUSH",
 const Colour pink{0xfff194c4};
 constexpr float materialChipY=418.f, materialChipHeight=23.f;
 constexpr float drumY=258.f, drumRowH=62.f;
+const Rectangle<float> laneGrid{79.f,288.f,580.f,124.f};
+constexpr float laneBadgeY=383.f, laneStepLabelY=393.f;
+float lanePanOffset(int pan) {return .20f*float(std::clamp(pan,-100,100));}
 constexpr int sidebarTop=98, sidebarBottom=751, rackOpenY=478, rackClosedY=707;
 Rectangle<int> sampleRackRow(int row) {return {736,517+41*row,284,36};}
 Rectangle<int> drumSampleRow(int row) {return {741,273+32*row,275,29};}
@@ -189,8 +192,8 @@ void railPocket(Graphics& g,Point<float> q,int slot) {
     }
     g.restoreState();
 }
-void impactArt(Graphics& g,const VisualHit& h,float f) {
-    const auto q=table::project(h.p);
+void impactArt(Graphics& g,const VisualHit& h,float f,float verticalOffset=0.f) {
+    const auto q=table::project(h.p).translated(0,verticalOffset);
     const float st=std::sqrt(std::clamp(h.strength,.0f,1.f)), a=(1.f-f)*(.43f+.57f*st);
     const auto matte=ink[size_t(std::clamp(h.material,0,types-1))];
     const auto circle=[&](float r,Colour c,float opacity,float w) {
@@ -969,7 +972,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     makeLaneSlider(laneGain,"Selected ball volume","lane-gain",-36,6,.1," dB",0);
     laneGain.setTooltip("Relative gain of selected ball. Double-click to reset.");
     makeLaneSlider(lanePan,"Selected ball pan","lane-pan",-100,100,1,"",0);
-    lanePan.setTooltip("Stereo position of the selected ball. Double-click to center.");
+    lanePan.setTooltip("Left moves the ball up, right moves it down. Double-click to center.");
     lanePan.textFromValueFunction=[](double value) {
         const auto pan=roundToInt(value);
         return pan==0?String("C"):String(pan<0?"L":"R")+String(std::abs(pan));
@@ -989,8 +992,10 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         if(selectedLane>=0) proc.setLaneGain(selectedLane,float(laneGain.getValue()));
     };
     lanePan.onValueChange=[this]{
-        if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
+        if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0) {
             proc.set(kLanePanIds[selectedLane],float(lanePan.getValue()));
+            repaint(laneGrid.toNearestInt());
+        }
     };
     for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneBrush,&laneClear}) addChildComponent(*c);
     laneCountAttach=std::make_unique<CAttach>(proc.state,"lanecount",laneCount);
@@ -1788,10 +1793,11 @@ void Editor::cancelAim() {
     aiming=false;
 }
 int Editor::laneSlotAt(Point<float> pos,int size) const {
+    if(!laneGrid.contains(pos) || pos.y>=laneStepLabelY) return -1;
     const float maxDx=std::min(22.f,(view(laneSlot(1,size)).x-view(laneSlot(0,size)).x)*.5f-.3f);
     for(int i=0;i<size;++i) {
         const auto q=view(laneSlot(i,size));
-        if(std::abs(q.x-pos.x)<=maxDx && std::abs(q.y-pos.y)<=37) return i;
+        if(std::abs(q.x-pos.x)<=maxDx) return i;
     }
     return -1;
 }
@@ -1810,10 +1816,10 @@ void Editor::mouseMove(const MouseEvent& e) {
         setMouseCursor(onTarget?MouseCursor::PointingHandCursor:MouseCursor::NormalCursor);
     }
     const int hover=laneOn&&!relayShowing&&panel!=Panel::drums?laneSlotAt(e.position,proc.get("lanecount")>.5?16:8):-1;
-    if(hover!=hoverSlot) {hoverSlot=hover;repaint(78,285,583,111);}
+    if(hover!=hoverSlot) {hoverSlot=hover;repaint(laneGrid.toNearestInt());}
 }
 void Editor::mouseExit(const MouseEvent&) {
-    if(hoverSlot!=-1) {hoverSlot=-1;repaint(78,285,583,111);}
+    if(hoverSlot!=-1) {hoverSlot=-1;repaint(laneGrid.toNearestInt());}
     if(draggingTarget<0) setMouseCursor(MouseCursor::NormalCursor);
 }
 void Editor::mouseDown(const MouseEvent& e) {
@@ -2108,73 +2114,88 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     const auto hint=lockTool.getToggleState()?"LOCK TOOL ON   /   CLICK A BALL OR REST TO TOGGLE ITS LOCK":
                  "CLICK TO PLACE / SELECT     SHIFT TO RECOLOUR     RIGHT-CLICK TO ERASE";
     word(g,hint,{77,228,578,20},10,lockTool.getToggleState()?gold:dim,Justification::centredLeft,true);
-    g.setGradientFill(ColourGradient(Colour(0xff0a1d16),79.f,288.f,Colour(0xff173229),79.f,395.f,false));
-    g.fillRoundedRectangle(79,288,580,107,13);
-    g.setColour(brass.withAlpha(.52f));g.drawRoundedRectangle(79,288,580,107,13,1.f);
-    g.setColour(Colour(0xff0a2017));g.drawRoundedRectangle(81,290,576,103,11,1.f);
+    g.setGradientFill(ColourGradient(Colour(0xff0a1d16),laneGrid.getTopLeft(),
+                                   Colour(0xff173229),laneGrid.getBottomLeft(),false));
+    g.fillRoundedRectangle(laneGrid,13);
+    g.setColour(brass.withAlpha(.52f));g.drawRoundedRectangle(laneGrid,13,1.f);
+    g.setColour(Colour(0xff0a2017));g.drawRoundedRectangle(laneGrid.reduced(2),11,1.f);
     g.setColour(mint.withAlpha(.30f));g.drawLine(view(laneStart).x,now.y,end.x,now.y,1.f);
     if(time>=0) {
         g.setColour(mint.withAlpha(.61f));g.drawLine(view(laneStart).x,now.y,now.x,now.y,2.f);
     }
     const auto locks=proc.laneLocks();
     for(int i=0;i<count;++i) {
-        auto q=view(laneSlot(i,count));
+        const auto q=view(laneSlot(i,count));
+        const auto v=lane.steps[size_t(i)];
+        const auto ball=q.translated(0,v>0?lanePanOffset(lane.pan[size_t(i)]):0.f);
+        const auto ballOutline=Rectangle<float>(count==16?30.f:42.f,40.f).withCentre(ball);
         const bool locked=(locks&(uint16_t(1)<<i))!=0;
         const bool replaced=lane.handoff>0 && lane.handoff<=count && i+1>=lane.handoff;
+        const auto mask=lane.fxMask[size_t(i)];
         if(lane.handoff==i+1) {
-            g.setColour(pink.withAlpha(.70f));g.drawVerticalLine(roundToInt(q.x),291,392);
-            word(g,"BREAK",{q.x-19,290,38,14},9,pink,Justification::centred,true);
+            g.setColour(pink.withAlpha(.70f));g.drawVerticalLine(roundToInt(q.x),291,laneGrid.getBottom()-3.f);
+            word(g,"BREAK",{q.x-19,laneGrid.getY(),38,11},9,pink,Justification::centred,true);
         }
-        if(locked) smallLock(g,q.x,306,gold);
+        if(locked) smallLock(g,q.x-(mask>0?7.f:0.f),laneBadgeY,gold);
         if(panel==Panel::laneFx && i==selectedFxStep()) {
-            g.setColour(gold.withAlpha(.43f));g.drawRoundedRectangle(q.x-14.f,315,28,49,8,1);
+            g.setColour(gold.withAlpha(.43f));g.drawRoundedRectangle(ballOutline,8,1);
         }
-        if(lane.fxMask[size_t(i)]>0) {
-            const auto mask=lane.fxMask[size_t(i)];
+        if(mask>0) {
+            const auto dotsX=q.x+(locked?1.f:-6.f);
             for(int bit=0;bit<4;++bit) if(mask&(1<<bit))
-                oval(g,{q.x-6.f+4.f*bit,319.f},1.35f,ink[size_t((bit+2)%types)]);
+                oval(g,{dotsX+4.f*bit,laneBadgeY+2.f},1.35f,ink[size_t((bit+2)%types)]);
         }
         if(i==hoverSlot && !showingTake) {
             g.setColour((lockTool.getToggleState()?gold:mint).withAlpha(.16f));
-            g.fillRoundedRectangle(q.x-15.f,317,30,43,9);
+            g.fillRoundedRectangle(ballOutline,9);
         }
         Graphics::ScopedSaveState fadeSlot(g);
         if(replaced) {
-            g.reduceClipRegion(Rectangle<int>(int(q.x)-(count==16?16:22),315,count==16?33:45,72));
+            const float width=count==16?33.f:45.f;
+            const Rectangle<float> clip(q.x-.5f*width,laneGrid.getY(),width,laneGrid.getHeight());
+            g.reduceClipRegion(clip.toNearestInt());
             g.beginTransparencyLayer(.32f);
         }
         if(i%perBeat==0) {
             g.setColour(brass.withAlpha(.43f));g.drawVerticalLine(roundToInt(q.x),301,377);
         }
-        const int v=lane.steps[size_t(i)];
         const float r=float(6.4+8.4*std::pow(10.,(std::clamp(lane.effectiveGain(i),-36.,6.)-6.)/42.))*(count==16?1.f:1.21f);
         if(v>0) {
             const auto material=size_t((v-1)%types);
             const auto c=ink[material];
+            if(ball.y!=q.y) {
+                g.setColour(mint.withAlpha(.42f));g.drawLine(Line<float>(q,ball),1.f);
+            }
             if(i==selectedLane) {
                 g.setColour(mint.withAlpha(.93f));
-                g.drawEllipse(q.x-r-3,q.y-r-3,2*r+6,2*r+6,1.15f);
+                g.drawEllipse(ball.x-r-3,ball.y-r-3,2*r+6,2*r+6,1.15f);
             }
             const bool silent=!(audible.materials&(1u<<material));
             if(silent) g.beginTransparencyLayer(.41f);
-            ballArt(g,q,r,c,-1);
-            laneNumberBadge(g,q,r,lane.semitones[size_t(i)]);
+            ballArt(g,ball,r,c,-1);
+            laneNumberBadge(g,ball,r,lane.semitones[size_t(i)]);
             if(silent) g.endTransparencyLayer();
         } else {
             oval(g,q,5.4f,Colour(0xff20382e));g.setColour(dim.withAlpha(.38f));g.drawEllipse(q.x-5,q.y-5,10,10,1.f);
         }
-        word(g,String(i+1).paddedLeft('0',2),{q.x-15,369,30,15},10,i%perBeat==0?gold:dim,Justification::centred,true);
+        word(g,String(i+1).paddedLeft('0',2),{q.x-15,laneStepLabelY,30,15},10,i%perBeat==0?gold:dim,Justification::centred,true);
         if(replaced) g.endTransparencyLayer();
     }
     if(time>=0 && proc.get("impactui")>.5) {
+        Graphics::ScopedSaveState clip(g);
+        g.reduceClipRegion(laneGrid.toNearestInt());
         const auto& marks=playingClip->take.visuals;
         int budget=8;
         for(auto it=marks.rbegin();it!=marks.rend()&&budget>0;++it) {
             const auto age=time-it->t;
-            if(age>=0 && age<it->life) {impactArt(g,*it,float(age/it->life));--budget;}
+            if(age>=0 && age<it->life) {
+                const int step=laneSlotAt(view(it->p),count);
+                impactArt(g,*it,float(age/it->life),step>=0?lanePanOffset(lane.pan[size_t(step)]):0.f);
+                --budget;
+            }
         }
     }
-    g.setColour(chalk.withAlpha(.31f));g.drawVerticalLine(roundToInt(now.x),281,395);
+    g.setColour(chalk.withAlpha(.31f));g.drawVerticalLine(roundToInt(now.x),281,laneGrid.getBottom());
     ballArt(g,now,8.5f,chalk,-1);
     for(int i=0;i<types;++i) {
         const auto x=79.f+115.f*i;
@@ -2190,7 +2211,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
          {79,476,105,25},11,selected?mint:dim,Justification::centredLeft,true);
     word(g,"SEMITONES",{190,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,"VOLUME",{349,466,96,15},9,dim,Justification::centredLeft,true);
-    word(g,"PAN",{508,466,96,15},9,dim,Justification::centredLeft,true);
+    word(g,String::fromUTF8("PAN   L ↑   R ↓"),{508,466,143,15},9,dim,Justification::centredLeft,true);
     word(g,showingTake?"EDITS UPDATE THE PLAYING LOOP":
          "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
          {79,514,570,15},9,dim);
