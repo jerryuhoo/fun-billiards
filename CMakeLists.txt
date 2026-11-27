@@ -18,7 +18,7 @@ endif()
 juce_add_plugin(RicochetFill COMPANY_NAME "Ricochet Lab"
     BUNDLE_ID "audio.ricochetlab.ricochetfill" PLUGIN_MANUFACTURER_CODE RcLb PLUGIN_CODE RcFl
     FORMATS ${formats} PRODUCT_NAME "Fun Billiards"
-    IS_SYNTH TRUE NEEDS_MIDI_INPUT FALSE NEEDS_MIDI_OUTPUT FALSE
+    IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE COPY_PLUGIN_AFTER_BUILD FALSE)
 target_sources(RicochetFill PRIVATE Source/Plugin.cpp Source/Editor.cpp)
 target_compile_definitions(RicochetFill PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
