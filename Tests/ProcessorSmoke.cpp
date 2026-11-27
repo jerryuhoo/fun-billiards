@@ -668,7 +668,15 @@ int main(int argc,char** argv) {
             };
             select(1,0.f,-20.f);
             check(pan->getValue()==-100.,"Could not select a fully left-panned ball at its visible position");
-            pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
+            auto* valueField=dynamic_cast<Label*>(pitch->findChildWithID("slider-value-field"));
+            check(valueField && valueField->isEditable(),"Styled numeric input should remain editable");
+            pitch->showTextBox();
+            auto* text=valueField->getCurrentTextEditor();
+            check(text && text->getJustificationType()==Justification::centred,"Numeric editor should open with centered text");
+            text->setText("-1 st",false);
+            pitch->hideTextBox(false);
+            check(p.get(rb::kLanePitchIds[1])==-1.,"Typing into the styled field should update pitch");
+            gain->setValue(-13,sendNotificationSync);
             soundBank->setSelectedId(4,sendNotificationSync);
             pan->setValue(-24,sendNotificationSync);
             select(3,0.f,20.f);

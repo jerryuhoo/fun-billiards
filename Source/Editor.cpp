@@ -509,8 +509,41 @@ void Editor::Theme::drawPopupMenuItem(Graphics& g,const Rectangle<int>& area,boo
 }
 Label* Editor::Theme::createSliderTextBox(Slider& s) {
     auto* label=LookAndFeel_V4::createSliderTextBox(s);
+    label->setComponentID("slider-value-field");
     label->setFont(numberFont(11.3f));
+    label->setColour(Label::textWhenEditingColourId,label->findColour(Label::textColourId));
+    label->setColour(Label::backgroundWhenEditingColourId,Colours::transparentBlack);
+    label->setColour(Label::outlineWhenEditingColourId,Colours::transparentBlack);
+    label->setColour(TextEditor::outlineColourId,Colours::transparentBlack);
+    label->setColour(CaretComponent::caretColourId,gold);
+    label->onEditorShow=[label]{
+        if(auto* field=label->getCurrentTextEditor()) {
+            field->setIndents(0,0);
+            field->setBorder(BorderSize<int>(0,4,0,4));
+            field->setJustification(Justification::centred);
+        }
+    };
     return label;
+}
+void Editor::Theme::drawLabel(Graphics& g,Label& label) {
+    if(label.getComponentID()!="slider-value-field") {
+        LookAndFeel_V4::drawLabel(g,label);
+        return;
+    }
+    const auto box=label.getLocalBounds().toFloat().reduced(.6f);
+    const bool focused=label.isBeingEdited()||label.hasKeyboardFocus(true);
+    const float alpha=label.isEnabled()?1.f:.43f;
+    const auto top=focused?Colour(0xff344635):Colour(0xff24362b);
+    g.setGradientFill(ColourGradient(top.withAlpha(alpha),box.getTopLeft(),
+        Colour(0xff14231b).withAlpha(alpha),box.getBottomLeft(),false));
+    g.fillRoundedRectangle(box,5.f);
+    g.setColour((focused?gold:Colour(0xff52654f)).withAlpha(alpha*(focused?.95f:.74f)));
+    g.drawRoundedRectangle(box,5.f,focused?1.2f:.8f);
+    if(!label.isBeingEdited()) {
+        g.setColour(label.findColour(Label::textColourId).withMultipliedAlpha(alpha));
+        g.setFont(label.getFont());
+        g.drawFittedText(label.getText(),label.getLocalBounds().reduced(4,0),Justification::centred,1,.8f);
+    }
 }
 void Editor::Theme::drawButtonBackground(Graphics& g,Button& b,const Colour&,bool hi,bool down) {
     auto bounds=b.getLocalBounds().toFloat().reduced(.5f);
@@ -682,7 +715,6 @@ void Editor::DiceButton::paintButton(Graphics& g,bool hi,bool down) {
     }
 }
 Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
-    setLookAndFeel(&theme);
     setWantsKeyboardFocus(true);
     fxViewport.setComponentID("fx-viewport");
     fxViewport.setTitle("FX controls");
@@ -1254,6 +1286,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         repaint();
     };
     const auto params=proc.params();
+    setLookAndFeel(&theme);
     modeChanged(params.lane.enabled);
     if(params.lane.enabled && params.lane.drumsEnabled) tab(Panel::drums);
     setSize(1056,778);

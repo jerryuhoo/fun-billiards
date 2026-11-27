@@ -40,6 +40,7 @@ private:
         void getIdealPopupMenuItemSize(const juce::String&,bool,int,int&,int&) override;
         int getPopupMenuBorderSize() override {return 6;}
         juce::Label* createSliderTextBox(juce::Slider&) override;
+        void drawLabel(juce::Graphics&,juce::Label&) override;
         void drawLinearSlider(juce::Graphics&,int,int,int,int,float,float,float,juce::Slider::SliderStyle,juce::Slider&) override;
         void drawToggleButton(juce::Graphics&,juce::ToggleButton&,bool,bool) override;
     } theme;
