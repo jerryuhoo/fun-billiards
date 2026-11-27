@@ -29,6 +29,15 @@ inline constexpr const char* kLaneMixIds[]={"lanemix01","lanemix02","lanemix03",
 inline constexpr const char* kLaneReverseIds[]={"lanerev01","lanerev02","lanerev03","lanerev04","lanerev05","lanerev06","lanerev07","lanerev08","lanerev09","lanerev10","lanerev11","lanerev12","lanerev13","lanerev14","lanerev15","lanerev16"};
 inline constexpr const char* kDrumIds[]{"drumkick","drumsnare","drumhat","drumpercussion"};
 inline constexpr const char* kDrumLabels[]{"KICK","SNARE","HAT","PERC"};
+inline constexpr const char* kLaneGroupMixIds[]{"lanemute","lanesolo"};
+inline constexpr const char* kDrumGroupMixIds[]{"drumsmute","drumssolo"};
+inline constexpr const char* kLaneMaterialMixIds[types][2]={
+    {"glassmute","glasssolo"},{"woodmute","woodsolo"},{"ironmute","ironsolo"},
+    {"ceramicmute","ceramicsolo"},{"rubbermute","rubbersolo"}
+};
+inline constexpr const char* kDrumRowMixIds[4][2]={
+    {"kickmute","kicksolo"},{"snaremute","snaresolo"},{"hatmute","hatsolo"},{"percmute","percsolo"}
+};
 inline constexpr const char* kLaneDivisionLabels[]={"1/8","1/16","1/32"};
 inline constexpr const char* kStepLabels[]={"1/8","1/16","1/32","1/64","1/128"};
 struct Clip {

@@ -26,9 +26,16 @@ template<class F> void forEachLanePresetId(F&& f) {
     forEachLaneSoundId(f);
     f("lanelocks");f("laneroll");
 }
+template<class F> void forEachLaneMixerId(F&& f) {
+    f(kLaneGroupMixIds[1]);
+    for(auto* id:kDrumGroupMixIds) f(id);
+    for(const auto& ids:kLaneMaterialMixIds) for(auto* id:ids) f(id);
+    for(const auto& ids:kDrumRowMixIds) for(auto* id:ids) f(id);
+}
 template<class F> void forEachLiveLaneParameter(F&& f) {
     forEachLaneSoundId(f);
     forEachLanePresetDrumId(f);
+    forEachLaneMixerId(f);
 }
 }
 AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
@@ -132,6 +139,19 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
         l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[0],2},label+" X",NormalisableRange<float>(edge,float(width)-edge,.001f),float(pads[i].p.x)));
         l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[1],2},label+" Y",NormalisableRange<float>(edge,float(height)-edge,.001f),float(pads[i].p.y)));
         l.add(std::make_unique<B>(ParameterID{ids[2],2},label+" Pass Through",false));
+    }
+    auto addMixerSwitch=[&](const char* id,const String& title) {
+        l.add(std::make_unique<B>(ParameterID{id,3},title,false));
+    };
+    addMixerSwitch(kLaneGroupMixIds[1],"Solo Step Lane");
+    addMixerSwitch(kDrumGroupMixIds[0],"Mute Drum Rack");addMixerSwitch(kDrumGroupMixIds[1],"Solo Drum Rack");
+    for(size_t i=0;i<std::size(kLaneMaterialMixIds);++i) {
+        addMixerSwitch(kLaneMaterialMixIds[i][0],"Mute "+String(names[i]));
+        addMixerSwitch(kLaneMaterialMixIds[i][1],"Solo "+String(names[i]));
+    }
+    for(size_t i=0;i<std::size(kDrumRowMixIds);++i) {
+        addMixerSwitch(kDrumRowMixIds[i][0],"Mute "+String(kDrumLabels[i]));
+        addMixerSwitch(kDrumRowMixIds[i][1],"Solo "+String(kDrumLabels[i]));
     }
     return l;
 }
@@ -343,7 +363,19 @@ Params Processor::params() const {
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));
     p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
     p.lane.drumKit=int(get("drumkit"));p.lane.drumLevel=get("drumlevel");
-    if(p.lane.enabled) for(int i=0;i<4;++i) p.lane.drumMasks[size_t(i)]=uint16_t(get(kDrumIds[i]));
+    if(p.lane.enabled) {
+        p.lane.drumMute=get(kDrumGroupMixIds[0])>.5;
+        auto readMix=[&](LaneMix& mix,const auto& group,const auto& tracks) {
+            mix.solo=get(group[1])>.5;
+            for(size_t i=0;i<std::size(tracks);++i) {
+                if(get(tracks[i][0])>.5) mix.muted|=1u<<i;
+                if(get(tracks[i][1])>.5) mix.soloed|=1u<<i;
+            }
+        };
+        readMix(p.lane.materialMix,kLaneGroupMixIds,kLaneMaterialMixIds);
+        readMix(p.lane.drumMix,kDrumGroupMixIds,kDrumRowMixIds);
+        for(int i=0;i<4;++i) p.lane.drumMasks[size_t(i)]=uint16_t(get(kDrumIds[i]));
+    }
     if(p.lane.enabled)
         for(int i=0;i<16;++i) {
             p.lane.steps[size_t(i)]=int(get(kLaneStepIds[i]));
@@ -362,6 +394,7 @@ bool Processor::loadFactoryLane(int index) {
     set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
     set("laneswing",float(lane.swing));set("lanehandoff",float(lane.handoff));
     set("drumsenabled",patch.drums);set("lanemute",patch.laneMute);
+    forEachLaneMixerId([&](const char* id){set(id,0.f);});
     set("drumkit",float(patch.kit));set("drumlevel",.82f);
     for(int i=0;i<4;++i) set(kDrumIds[i],float(patch.drumMasks[size_t(i)]));
     set("lanelocks",0);set("lanetone",0);set("laneroll",0);set("palette",float(patch.palette));set("palblend",.62f);
@@ -383,7 +416,7 @@ String Processor::serialiseLanePreset() const {
     e.setAttribute("schema",2);
     // No sample paths, transport state or temporary takes leave the session as part of a preset.
     auto write=[&](const char* id){e.setAttribute(id,get(id));};
-    forEachLanePresetId(write);forEachLanePresetDrumId(write);
+    forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
     return e.toString();
 }
 bool Processor::loadLanePreset(const String& xml) {
@@ -405,10 +438,15 @@ bool Processor::loadLanePreset(const String& xml) {
         else edits.emplace_back(id,value);
     };
     forEachLanePresetId(parse);
-    if(schema==2) forEachLanePresetDrumId(parse);
-    else forEachLanePresetDrumId([&](const char* id) {
+    auto useDefault=[&](const char* id) {
         auto* param=state.getParameter(id);
         edits.emplace_back(id,param->convertFrom0to1(param->getDefaultValue()));
+    };
+    if(schema==2) forEachLanePresetDrumId(parse);
+    else forEachLanePresetDrumId(useDefault);
+    forEachLaneMixerId([&](const char* id) {
+        if(schema==2 && tree->hasAttribute(id)) parse(id);
+        else useDefault(id);
     });
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
@@ -550,7 +588,15 @@ uint32_t laneSeed(const LaneSettings& lane,uint32_t seed) {
     if(lane.handoff<=0 || lane.handoff>lane.count()) return 0x51a7e244u;
     return seed?seed:uint32_t(Random::getSystemRandom().nextInt());
 }
+bool hasProgrammedLane(const LaneSettings& lane) {
+    if(lane.handoff>0 && lane.handoff<=lane.count()) return true;
+    if(std::any_of(lane.steps.begin(),lane.steps.begin()+lane.count(),[](int step){return step>0;})) return true;
+    const auto visible=(1u<<lane.count())-1u;
+    return lane.drumsEnabled && std::any_of(lane.drumMasks.begin(),lane.drumMasks.end(),
+        [visible](uint16_t hits){return (hits&visible)!=0;});
+}
 constexpr auto emptyLaneError="Lane is empty. Enable a drum hit or add a ball.";
+constexpr auto silentLaneError="Nothing audible to save. Check the mixer.";
 constexpr auto captureError="A temporary WAV could not be written.";
 }
 bool Processor::queueLanePlayback(uint32_t seed,bool replace) {
@@ -573,7 +619,7 @@ bool Processor::queueLanePlayback(uint32_t seed,bool replace) {
             clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
             clip->laneRevision=revision;clip->laneRenderSeed=p.seed;
             prepareLaneLoop(*clip);
-            const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace);
+            const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace || hasProgrammedLane(p.lane));
             const ScopedLock lock(meta);
             if(didRender && publishPlayback(clip,0,replace)) {
                 lastClip=clip;
@@ -622,7 +668,8 @@ bool Processor::saveLane() {
         const auto capture=take.left.empty()?Capture{}:writeCapture(take,source?source->id:0);
         {
             const ScopedLock lock(meta);
-            error=take.left.empty()?emptyLaneError:capture.file==File{}?captureError:String{};
+            error=take.left.empty()?(hasProgrammedLane(take.lane)?silentLaneError:emptyLaneError):
+                capture.file==File{}?captureError:String{};
             if(capture.file!=File{}) captures.push_back(capture);
         }
         busy.store(false);
@@ -880,6 +927,7 @@ void Processor::setStateInformation(const void* b,int n) {
         for(auto* id:kLaneMixIds) restoreMissing(id);
         for(auto* id:kLaneReverseIds) restoreMissing(id);
         forEachLanePresetDrumId(restoreMissing);
+        forEachLaneMixerId(restoreMissing);
         state.replaceState(saved);
         for(int i=0;i<types;++i) {
             auto f=saved.getProperty("sample"+String(i)).toString();

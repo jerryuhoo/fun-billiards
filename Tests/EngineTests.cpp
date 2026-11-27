@@ -411,6 +411,38 @@ int main() {
         check(layer.audibleHits==5 && layer.left!=drums.left,"Drums and billiards must layer");
         p.lane.laneMute=true;
         check(rb::render(p,bank,{},48000).left==drums.left,"Drum isolation leaked material audio");
+        p.lane.laneMute=false;
+        p.lane.steps[3]=rb::types+2; // accented Wood
+        p.lane.materialMix.muted=1u; // Glass
+        p.lane.drumMix.muted=1u;     // Kick
+        const auto partial=rb::render(p,bank,{},48000);
+        check(partial.drumHits==3 && partial.scene.hits.size()==1 && partial.scene.hits.front().material==1 &&
+              partial.lane.steps==p.lane.steps && partial.lane.drumMasks==p.lane.drumMasks,
+              "Track mute removed the program or left a muted track audible");
+        p.lane.drumMix.soloed=4u; // Hat
+        const auto hat=rb::render(p,bank,{},48000);
+        check(hat.drumHits==1 && hat.scene.hits.empty(),"A soloed drum row must isolate that row");
+        p.lane.materialMix.soloed=2u; // Wood
+        const auto pair=rb::render(p,bank,{},48000);
+        check(pair.drumHits==1 && pair.scene.hits.size()==1 && pair.scene.hits.front().material==1,
+              "Solos across both groups should play together");
+        p.lane.drumMute=true;
+        check(rb::render(p,bank,{},48000).drumHits==0,"Drum group Mute must override a row Solo");
+        p.lane.drumMute=false;
+        p.lane.materialMix={};p.lane.drumMix={};
+        p.lane.drumMix.solo=true;
+        check(rb::render(p,bank,{},48000).left==drums.left,"Drum group Solo should isolate the full rack");
+        p.lane.drumMix.solo=false;p.lane.materialMix.solo=true;
+        p.lane.handoff=5;
+        const auto fullRelay=rb::render(p,bank,{},48000);
+        p.lane.materialMix.soloed=1u; // Glass
+        const auto glassRelay=rb::render(p,bank,{},48000);
+        check(fullRelay.breakScene && glassRelay.breakScene && glassRelay.drumHits==0 &&
+              fullRelay.breakScene->frames.size()==glassRelay.breakScene->frames.size() &&
+              glassRelay.breakScene->stop==fullRelay.breakScene->stop &&
+              std::all_of(glassRelay.breakScene->hits.begin(),glassRelay.breakScene->hits.end(),
+                  [](const auto& hit){return hit.material==0 && (hit.other<0 || hit.other==0);}),
+              "Material Solo should filter the Relay voices while preserving its physical path");
 
     }
     std::cout<<"PASS: 30 samples, 360 angles, sync, speed loss, decay, shuffle, custom stereo, determinism, four glitch modes, wet/odds bypass, timed repeats and tail, swept multi-ball dynamics, all cross modes, toys, fill duration, exact anchors, geometry lock, called outcomes, groove, selective tuning, all six rail sockets, 60 new stereo voices, palette bypass, hybrid attack, custom priority, reverse lead parity, effect markers and bounded intro, exact Step Lane, accents, rests, 8/16 and manual BPM\n";

@@ -65,6 +65,11 @@ inline double tunedHz(double hz, const PlaySettings& p) {
 }
 // Lane values: 0 = rest, 1..types = normal hit, types+1..2*types = accent.
 enum LaneFxBits { LaneStutter=1,LaneReverse=2,LaneCrush=4,LaneRing=8 };
+struct LaneMix {
+    bool solo=false;
+    unsigned muted=0,soloed=0;
+};
+inline constexpr unsigned allLaneMaterials=(1u<<types)-1u, allDrumRows=(1u<<4)-1u;
 struct LaneSettings {
     bool enabled=false;
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
@@ -76,7 +81,8 @@ struct LaneSettings {
         return a;
     }
     std::array<int,16> fxMask=inherit(),fxMix=inherit(),fxReverse=inherit();
-    bool drumsEnabled=false, laneMute=false;
+    bool drumsEnabled=false, laneMute=false, drumMute=false;
+    LaneMix materialMix, drumMix;
     int drumKit=0;
     double drumLevel=.82;
     std::array<uint16_t,4> drumMasks{};
@@ -94,6 +100,16 @@ struct LaneSettings {
         return beats[std::clamp(division,0,2)];
     }
 };
+struct LaneAudibility { unsigned materials,drums; };
+inline LaneAudibility laneAudibility(const LaneSettings& lane) {
+    const unsigned materials=lane.laneMute?0u:allLaneMaterials&~lane.materialMix.muted;
+    const unsigned drums=lane.drumsEnabled&&!lane.drumMute?allDrumRows&~lane.drumMix.muted:0u;
+    const unsigned soloMaterials=materials&lane.materialMix.soloed, soloDrums=drums&lane.drumMix.soloed;
+    const bool soloBalls=materials!=0 && lane.materialMix.solo;
+    const bool soloRack=drums!=0 && lane.drumMix.solo;
+    if(!(soloMaterials||soloDrums||soloBalls||soloRack)) return {materials,drums};
+    return {soloMaterials?soloMaterials:soloBalls?materials:0u,soloDrums?soloDrums:soloRack?drums:0u};
+}
 inline Glitch laneGlitch(const LaneSettings& lane,int index,Glitch fx) {
     if(index<0 || index>=16) return fx;
     const auto i=size_t(index);
@@ -973,7 +989,7 @@ inline float mixSaturated(float a,float b) {
 
 // A handoff switches clocks at the same swung tick used by the slot and preview.
 // Keep already-triggered material tails; sum in the pre-limiter domain.
-inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr) {
+inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,unsigned audibleMaterials=allLaneMaterials) {
     if(!p.lane.enabled || p.lane.handoff<=0 || p.lane.handoff>p.lane.count())
         return renderSingle(p,bank,custom,rate,locked,synth,texture);
     auto prefix=p;
@@ -994,6 +1010,18 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     tail.rack.friction=std::min(1.1,tail.rack.friction);
     auto scene=traceBreak(tail);
     if(scene.hits.empty()) {tail.angle=0;tail.power=1.;scene=traceBreak(tail);}
+    if(audibleMaterials!=allLaneMaterials) {
+        auto output=scene.hits.begin();
+        for(auto hit:scene.hits) {
+            const bool primary=audibleMaterials&(1u<<hit.material);
+            const bool partner=hit.other>=0 && (audibleMaterials&(1u<<hit.other));
+            if(!primary && !partner) continue;
+            if(!primary) {hit.material=hit.other;std::swap(hit.a,hit.b);}
+            if(!(primary && partner)) {hit.other=-1;hit.b=-1;hit.pair=false;}
+            *output++=hit;
+        }
+        scene.hits.erase(output,scene.hits.end());
+    }
     auto continuation=renderSingle(tail,bank,custom,rate,&scene,synth,texture);
     out.breakAt=double(offset)/rate;
     out.breakScene=std::make_shared<Scene>(std::move(continuation.scene));
@@ -1016,15 +1044,20 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
 
 inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr) {
     if(!p.lane.enabled) return renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
+    const auto audible=laneAudibility(p.lane);
     auto musical=p;
-    if(p.lane.laneMute) {musical.lane.steps.fill(0);musical.lane.handoff=0;}
-    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture);
+    if(audible.materials==0) musical.lane.handoff=0;
+    for(auto& step:musical.lane.steps)
+        if(step>0 && !(audible.materials&(1u<<((step-1)%types)))) step=0;
+    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture,audible.materials);
     out.lane=p.lane;
-    if(!p.lane.drumsEnabled || p.lane.drumLevel<=0.) return out;
+    if(audible.drums==0 || p.lane.drumLevel<=0.) return out;
     const double step=p.lane.beatStep()*60./std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
     std::array<double,16> positions{};
     for(int i=0;i<16;++i) positions[size_t(i)]=p.lane.gridIndex(i)*step;
-    auto drum=renderDrums(p.lane.drumMasks,p.lane.drumKit,p.lane.count(),positions,rate);
+    auto masks=p.lane.drumMasks;
+    for(size_t row=0;row<masks.size();++row) if(!(audible.drums&(1u<<row))) masks[row]=0;
+    auto drum=renderDrums(masks,p.lane.drumKit,p.lane.count(),positions,rate);
     if(!drum.hits || drum.left.empty()) return out;
     out.drumHits=drum.hits;out.audibleHits+=drum.hits;
     const size_t end=std::max({out.left.size(),drum.left.size(),size_t(std::ceil(p.lane.count()*step*rate))});

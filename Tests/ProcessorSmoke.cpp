@@ -17,6 +17,12 @@ rb::Capture saveLaneTake(rb::Processor& p) {
     check(history.size()==count+1 && history.back().file.existsAsFile(),"Save Take did not create exactly one WAV");
     return history.back();
 }
+std::shared_ptr<const rb::Clip> waitForLoopEdit(rb::Processor& p,const std::shared_ptr<const rb::Clip>& before) {
+    for(int attempt=0;attempt<20 && p.latest()==before;++attempt) {
+        Thread::sleep(30);Timer::callPendingTimersSynchronously();ready(p);
+    }
+    return p.latest();
+}
 struct Host final : AudioPlayHead {
     double ppq=.22;
     Optional<PositionInfo> getPosition() const override {
@@ -1102,14 +1108,8 @@ int main(int argc,char** argv) {
             const auto restored=p.latest();
             check(restored && restored->id!=glass->id && restored->take.left==clip->take.left &&
                 p.playedSamples.load()==filePhase && p.takeCount()==takes+1,"User preset did not replace the loop in place");
-            const auto waitForLoopEdit=[&](const std::shared_ptr<const rb::Clip>& before) {
-                for(int attempt=0;attempt<20 && p.latest()==before;++attempt) {
-                    Thread::sleep(30);Timer::callPendingTimersSynchronously();ready(p);
-                }
-                return p.latest();
-            };
             p.setLaneGain(4,-21.f);p.setLaneGain(4,-29.f);
-            const auto gainEdit=waitForLoopEdit(restored);
+            const auto gainEdit=waitForLoopEdit(p,restored);
             check(gainEdit && gainEdit->id!=restored->id && std::abs(gainEdit->take.lane.gainDb[4]+29.)<1.e-4 &&
                   gainEdit->take.left!=restored->take.left && gainEdit->take.laneBpm==restored->take.laneBpm &&
                   p.playedSamples.load()==filePhase && p.takeCount()==takes+1,
@@ -1119,7 +1119,7 @@ int main(int argc,char** argv) {
             check(layers && layers->take.lane.drumsEnabled && !layers->take.lane.laneMute &&
                   layers->take.drumHits>0 && layers->take.audibleHits>layers->take.drumHits,"Layered preset should play drums and billiards");
             p.set("drumlevel",.20f);
-            const auto drumEdit=waitForLoopEdit(layers);
+            const auto drumEdit=waitForLoopEdit(p,layers);
             check(drumEdit && drumEdit->id!=layers->id && std::abs(drumEdit->take.lane.drumLevel-.20)<1.e-4 &&
                 drumEdit->take.left!=layers->take.left && drumEdit->take.lane.steps==layers->take.lane.steps,
                 "Drum volume did not update independently during paired playback");
@@ -1158,6 +1158,50 @@ int main(int argc,char** argv) {
             for(auto* id:rb::kDrumIds) legacy->removeAttribute(id);
             check(recall.loadLanePreset(legacy->toString()) && recall.get("drumsenabled")==0 && recall.get(rb::kDrumIds[1])==0,
                 "Legacy lane preset should clear the drum layer");
+
+            p.stop();menu->setSelectedId(31,sendNotificationSync);
+            auto mixButton=[&](const char* id) {return dynamic_cast<TextButton*>(ed->findChildWithID(id));};
+            auto* ballsMute=mixButton("lane-group-mute");auto* drumsMute=mixButton("drum-group-mute");
+            auto* kickSolo=mixButton("drum-row-0-solo");auto* hatMute=mixButton("drum-row-2-mute");
+            auto* glassSolo=mixButton("lane-material-0-solo");auto* laneMode=mixButton("mode-lane");
+            check(ballsMute && drumsMute && kickSolo && hatMute && glassSolo && laneMode &&
+                  ballsMute->isVisible() && drumsMute->isVisible() && kickSolo->isVisible() && !glassSolo->isVisible(),
+                  "Drum view should display both group controls and the drum row switches");
+            const auto beforeMix=p.params().lane;
+            const auto savedTakes=p.takeCount();
+            ballsMute->setToggleState(true,sendNotificationSync);drumsMute->setToggleState(true,sendNotificationSync);
+            check(p.fire(false),"A muted pattern should still start its clock");ready(p);
+            AudioBuffer<float> buffer(2,512);MidiBuffer midi;p.processBlock(buffer,midi);
+            const auto silent=p.latest();
+            const auto phase=p.playedSamples.load();
+            check(silent && silent->take.left.empty() && phase==512 && buffer.getMagnitude(0,512)==0.f,
+                  "Muting both groups should run a silent loop");
+            drumsMute->setToggleState(false,sendNotificationSync);
+            kickSolo->setToggleState(true,sendNotificationSync);hatMute->setToggleState(true,sendNotificationSync);
+            const auto kick=waitForLoopEdit(p,silent);
+            check(kick && kick->id!=silent->id && kick->take.drumHits>0 && kick->take.drumHits==kick->take.audibleHits &&
+                  kick->take.lane.drumMix.soloed==1u && kick->take.lane.drumMix.muted==4u &&
+                  p.playedSamples.load()==phase && p.takeCount()==savedTakes,"Drum mixer should update audio at the current beat");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Drum Rack Mixer.png"));
+            laneMode->onClick();
+            check(glassSolo->isVisible() && !kickSolo->isVisible(),"Step Lane should display the material switches");
+            ballsMute->setToggleState(false,sendNotificationSync);glassSolo->setToggleState(true,sendNotificationSync);
+            const auto material=waitForLoopEdit(p,kick);
+            check(material && material->id!=kick->id && material->take.lane.materialMix.soloed==1u &&
+                  material->take.lane.steps==beforeMix.steps && material->take.lane.drumMasks==beforeMix.drumMasks,
+                  "Material Solo should preserve both groups' programmed steps");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Step Lane Mixer.png"));
+            const auto mixPreset=p.serialiseLanePreset();
+            check(recall.loadLanePreset(mixPreset) && recall.get("glasssolo")==1 &&
+                  recall.get("kicksolo")==1 && recall.get("hatmute")==1,"Mixer preset settings did not round-trip");
+            auto oldPreset=parseXML(mixPreset);
+            for(const auto* id:{"glasssolo","kicksolo","hatmute"}) oldPreset->removeAttribute(id);
+            check(recall.loadLanePreset(oldPreset->toString()) && recall.get("glasssolo")==0 &&
+                  recall.get("kicksolo")==0 && recall.get("hatmute")==0,"Older presets should default the new mixer switches off");
+            MemoryBlock mixState;p.getStateInformation(mixState);
+            recall.setStateInformation(mixState.getData(),int(mixState.getSize()));
+            check(recall.get("glasssolo")==1 && recall.get("kicksolo")==1 && recall.get("hatmute")==1,
+                  "Mixer settings did not survive project reload");
         }
         check(!clipFile.existsAsFile(),"Temporary take not cleaned up");
         std::cout<<"PASS: processor, VST-style stereo preview, 1/16 onset, 24-bit WAV parity, import, state, stop, cleanup, wet WAV parity, glitch-state restore, Break controls, four captures, FM parity, Break project restore, exact Fill scheduling, reroll, toys, three called WAVs, Play state, pocket docking, four actual palette WAVs, palette state recall, impact timeline, three reverse WAVs, GUI snapshots, Step Lane UI editing, timing, exact replay, WAVs and recall, dice animation, separate roll behaviour, Swing and per-ball inspector, selective lock and undo, Relay and exact alternate WAV origin, custom source restore, mode rail, input hitboxes, material brush, stop while rendering, control themes and popup selection, six-ball game, stopped host and final scoring, per-step FX and preset round trip, factory menus and layered Drum Rack\n";

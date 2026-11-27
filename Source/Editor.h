@@ -173,10 +173,21 @@ private:
     void selectFactoryPreset(int index);
     void stepFactoryPreset(int direction);
     void showLoadedPreset(const juce::String& name,int factoryIndex);
-    juce::ToggleButton drumMaster{"DRUMS ON"}, drumOnly{"DRUMS ONLY"};
+    juce::ToggleButton drumMaster{"DRUMS ON"};
+    struct MixButtons {
+        juce::TextButton mute{"M"}, solo{"S"};
+        std::unique_ptr<BAttach> muteAttach,soloAttach;
+        void setVisible(bool visible) {mute.setVisible(visible);solo.setVisible(visible);}
+        void setBounds(int x,int y,int width,int height) {
+            mute.setBounds(x,y,width,height);solo.setBounds(x+width+4,y,width,height);
+        }
+    };
+    MixButtons laneGroupMix, drumGroupMix;
+    std::array<MixButtons,types> materialMixer;
+    std::array<MixButtons,4> drumRowMixer;
     juce::TextButton clearDrumGrid{"CLEAR DRUMS"};
     juce::Slider drumVolume;
-    std::unique_ptr<BAttach> drumMasterAttach,drumOnlyAttach;
+    std::unique_ptr<BAttach> drumMasterAttach;
     std::unique_ptr<CAttach> drumKitAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> drumVolumeAttach;
     void drawDrums(juce::Graphics&,const Params&);

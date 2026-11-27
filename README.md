@@ -6,7 +6,7 @@
 
 - **Load Preset** 分类为 Original Fills / More Fills / Drum Grooves，总计 **30 套加花 + 24 套鼓组**。鼓组里有 10 套纯鼓和 14 套鼓加台球，分类选 Velvet 808、Dust Room 或 Chrome Lab。鼓组用内置的原创合成鼓。
 - **Step Lane → Drums** 打开四排 **Kick／Snare／Hat／Perc**，同一格可以叠多排，仍与球排共享 8／16 格、分拍、BPM 和 Swing。点 pad 开关某一击；调整鼓组音量或换 kit。再次点顶部 **Step Lane** 回到球排编辑。
-- **DRUMS ONLY** 静音球排和 Relay，方便单独试听或录鼓组 WAV；关掉 **DRUMS ON** 并取消 **DRUMS ONLY** 就只听台球。两层同时打开会自动抓取一条立体声 WAV，不是 DAW 多输出。两层都打开且用了 Relay 时，鼓组一直按自己的格子响，直到格子末尾。
+- 台面顶部的 **Balls** 和 **Drums** 各有一对 **M / S**，分别静音或独奏整组。Drum Rack 的四排鼓、Step Lane 的五种材质也都有各自的 **M / S**。支持多轨独奏，静音优先。循环中切换会在当前拍点更新，原图案会保留。**SAVE TAKE** 保存听到的立体声混音。
 - 鼓组和局部 FX 一起随工程及 `.fbpreset` 保存。旧版 `.fbpreset` 可读，会恢复为无鼓组，不会混进之前的鼓。
 
 ## 0.15：预设和逐格效果

@@ -15,6 +15,8 @@ constexpr std::array<const char*,5> fxTitles{"Wet mix","Hit chance","Repeats","C
 constexpr std::array<const char*,4> switchIds{"stutter","reverse","crush","ring"};
 constexpr std::array<const char*,4> switchNames{"STUTTER","REVERSE","BIT CRUSH","RING MOD"};
 const Colour pink{0xfff194c4};
+constexpr float materialChipY=418.f, materialChipHeight=23.f;
+constexpr float drumY=258.f, drumRowH=62.f;
 constexpr std::array<const char*,8> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay","Manual BPM"};
 String fmt(double v,int d=0){return String(v,d);}
 float shotAngle(Point<float> direction) {return float(std::atan2(direction.y,direction.x)*180./pi);}
@@ -486,11 +488,12 @@ void Editor::Theme::drawButtonBackground(Graphics& g,Button& b,const Colour&,boo
     const bool primary=b.getComponentID()=="shot", stop=b.getComponentID()=="stop";
     const bool mode=b.getComponentID().startsWith("mode-");
     const bool active=b.isEnabled(), selected=b.getToggleState(), focus=b.hasKeyboardFocus(false);
+    const bool muted=selected&&b.getComponentID().endsWith("-mute");
     const float lift=down?0.f:2.f, rad=b.getHeight()>31?9.f:6.f;
     auto face=bounds.withTrimmedBottom(lift).translated(0,down?1.f:0.f);
-    const auto edge=primary?Colour(0xffa4deb0):stop?Colour(0xff976c58):selected?brass:Colour(0xff53654f);
-    const auto lo=primary?Colour(0xff6faa83):stop?Colour(0xff3a2925):selected?Colour(0xff352e21):Colour(0xff182820);
-    const auto hiTone=primary?Colour(0xffd1efce):stop?Colour(0xff63463d):selected?Colour(0xff58503a):Colour(0xff354d3b);
+    const auto edge=primary?Colour(0xffa4deb0):stop?Colour(0xff976c58):muted?Colour(0xffbf7e75):selected?brass:Colour(0xff53654f);
+    const auto lo=primary?Colour(0xff6faa83):stop||muted?Colour(0xff3a2925):selected?Colour(0xff352e21):Colour(0xff182820);
+    const auto hiTone=primary?Colour(0xffd1efce):stop||muted?Colour(0xff63463d):selected?Colour(0xff58503a):Colour(0xff354d3b);
     const auto surface=active?hiTone:hiTone.darker(.65f);
     g.setColour(Colour(0xff080f0b).withAlpha(.84f));g.fillRoundedRectangle(bounds,rad);
     g.setGradientFill(ColourGradient(hi&&active?surface.brighter(.13f):surface,face.getTopLeft(),lo,face.getBottomLeft(),false));
@@ -509,6 +512,11 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         return;
     }
     const auto id=b.getComponentID();
+    if(id.endsWith("-mute") || id.endsWith("-solo")) {
+        const auto labelColour=b.getToggleState()?(id.endsWith("-mute")?Colour(0xffffc0b5):gold):dim;
+        word(g,b.getButtonText(),r,10.f,labelColour,Justification::centred,true);
+        return;
+    }
     if(id.startsWith("sample-preview-") || id.startsWith("take-preview-")) {
         const bool playing=b.getToggleState();
         transportIcon(g,r.getCentre(),10.5f,playing,(playing?gold:mint).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
@@ -973,12 +981,27 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     drumVolume.setSliderStyle(Slider::LinearHorizontal);drumVolume.setTitle("Drum level");
     drumVolume.setTextBoxStyle(Slider::TextBoxRight,false,55,22);
     drumVolume.setDoubleClickReturnValue(true,.82);
-    for(auto* c:std::array<Component*,5>{&drumKitMenu,&drumMaster,&drumOnly,&drumVolume,&clearDrumGrid}) addChildComponent(*c);
+    for(auto* c:std::array<Component*,4>{&drumKitMenu,&drumMaster,&drumVolume,&clearDrumGrid}) addChildComponent(*c);
     drumMasterAttach=std::make_unique<BAttach>(proc.state,"drumsenabled",drumMaster);
-    drumOnlyAttach=std::make_unique<BAttach>(proc.state,"lanemute",drumOnly);
     drumKitAttach=std::make_unique<CAttach>(proc.state,"drumkit",drumKitMenu);
     drumVolumeAttach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"drumlevel",drumVolume);
-    drumOnly.setTooltip("Mute the billiards lane and the Relay; keep the drum pattern.");
+    auto addMixButtons=[this](MixButtons& buttons,const char* const* ids,const String& prefix,const String& title) {
+        buttons.mute.setComponentID(prefix+"-mute");buttons.solo.setComponentID(prefix+"-solo");
+        buttons.mute.setTitle("Mute "+title);buttons.solo.setTitle("Solo "+title);
+        for(auto* button:{&buttons.mute,&buttons.solo}) {
+            button->setClickingTogglesState(true);
+            button->setTooltip(button->getTitle());
+            addChildComponent(*button);
+        }
+        buttons.muteAttach=std::make_unique<BAttach>(proc.state,ids[0],buttons.mute);
+        buttons.soloAttach=std::make_unique<BAttach>(proc.state,ids[1],buttons.solo);
+    };
+    addMixButtons(laneGroupMix,kLaneGroupMixIds,"lane-group","Step Lane");
+    addMixButtons(drumGroupMix,kDrumGroupMixIds,"drum-group","Drum Rack");
+    for(size_t i=0;i<materialMixer.size();++i)
+        addMixButtons(materialMixer[i],kLaneMaterialMixIds[i],"lane-material-"+String(int(i)),names[i]);
+    for(size_t i=0;i<drumRowMixer.size();++i)
+        addMixButtons(drumRowMixer[i],kDrumRowMixIds[i],"drum-row-"+String(int(i)),kDrumLabels[i]);
     clearDrumGrid.onClick=[this]{
         const auto hidden=proc.params().lane.count()==8?uint16_t(0xff00):uint16_t(0);
         for(auto* id:kDrumIds) proc.set(id,float(uint16_t(proc.get(id))&hidden));
@@ -1048,6 +1071,9 @@ void Editor::modeChanged(bool on) {
 void Editor::showLaneControls(bool on) {
     for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneSwing}) c->setVisible(on);
     for(auto* c:std::array<Component*,3>{&lanePresets,&previousPreset,&nextPreset}) c->setVisible(laneOn&&!clubOn);
+    laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
+    for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
+    for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
     for(auto* c:std::array<Component*,8>{&laneBrush,&laneClear,&lanePitch,&laneGain,&diceScope,&handoff,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
 }
@@ -1157,7 +1183,7 @@ void Editor::tab(Panel next) {
         if(laneOn) dice.setTooltip(drums?"Roll the balls while keeping the drum grid. Switch immediately while looping.":
                                           "Roll a new rhythm and samples. Switch the sound immediately while looping.");
     }
-    for(auto* c:std::array<Component*,5>{&drumKitMenu,&drumMaster,&drumOnly,&drumVolume,&clearDrumGrid}) c->setVisible(drums);
+    for(auto* c:std::array<Component*,4>{&drumKitMenu,&drumMaster,&drumVolume,&clearDrumGrid}) c->setVisible(drums);
     if(!clubOn && laneOn) showLaneControls(!relayShowing);
     playTab.setToggleState(play||cell,dontSendNotification);
     for(auto* c:std::array<Component*,6>{&fxCellPicker,&fxCellDry,&fxCellGlobal,&fxCellMix,&fxCellReverse,&saveLanePreset}) c->setVisible(cell);
@@ -1217,7 +1243,10 @@ void Editor::resized() {
     newRack.setBounds(220,562,173,43);
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
-    drumMaster.setBounds(742,186,129,28);drumOnly.setBounds(887,186,129,28);
+    drumMaster.setBounds(742,186,274,28);
+    laneGroupMix.setBounds(282,154,24,24);drumGroupMix.setBounds(391,154,24,24);
+    for(size_t i=0;i<materialMixer.size();++i) materialMixer[i].setBounds(101+115*int(i),443,24,17);
+    for(size_t i=0;i<drumRowMixer.size();++i) drumRowMixer[i].setBounds(77,int(drumY+drumRowH*i)+19,24,21);
     drumKitMenu.setBounds(844,236,172,28);drumVolume.setBounds(835,283,181,26);
     clearDrumGrid.setBounds(742,416,274,30);
     fxCellPicker.setBounds(892,144,124,25);
@@ -1505,7 +1534,7 @@ void Editor::mouseDown(const MouseEvent& e) {
             if(e.mods.isLeftButtonDown() && !e.mods.isPopupMenu()) editDrumGrid(e.position,p.lane);
             return;
         }
-        if(e.mods.isLeftButtonDown() && e.position.y>=423 && e.position.y<454) {
+        if(e.mods.isLeftButtonDown() && e.position.y>=materialChipY && e.position.y<materialChipY+materialChipHeight) {
             const int chip=int(std::floor((e.position.x-75.f)/115.f));
             if(chip>=0 && chip<types && e.position.x<180.f+chip*115.f) {
                 setLaneMaterial(chip+1);return;
@@ -1745,6 +1774,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     const int cursor=proc.playedSamples.load();
     const bool showingTake=active && active->take.lane.enabled && active->id==proc.audibleClip.load() && cursor!=-1;
     const auto& lane=p.lane;
+    const auto audible=laneAudibility(lane);
     const int count=lane.count(), perBeat=int(std::lround(1./lane.beatStep()));
     const bool sameGrid=showingTake && active->take.lane.count()==count && active->take.lane.division==lane.division;
     const double time=sameGrid&&cursor>=0?double(cursor)/active->take.rate:-1.;
@@ -1755,7 +1785,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     auto end=view(laneEnd);
     if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
     g.drawImageAt(laneTexture,0,0);
-    displayTitle(g,"Step Lane",{77,146,195,36},24.f);
+    displayTitle(g,"Step Lane",{77,146,166,36},24.f);
     auto badge=Rectangle<float>(466,155,189,26);
     g.setColour(Colour(0xff122b22));g.fillRoundedRectangle(badge,8);
     g.setColour(brass.withAlpha(.40f));g.drawRoundedRectangle(badge,8,1);
@@ -1808,13 +1838,17 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         const int v=lane.steps[size_t(i)];
         const float r=float(6.4+8.4*std::pow(10.,(std::clamp(lane.effectiveGain(i),-36.,6.)-6.)/42.))*(count==16?1.f:1.21f);
         if(v>0) {
-            const auto c=ink[size_t((v-1)%types)];
+            const auto material=size_t((v-1)%types);
+            const auto c=ink[material];
             if(i==selectedLane) {
                 g.setColour(mint.withAlpha(.93f));
                 g.drawEllipse(q.x-r-3,q.y-r-3,2*r+6,2*r+6,1.15f);
             }
+            const bool silent=!(audible.materials&(1u<<material));
+            if(silent) g.beginTransparencyLayer(.41f);
             ballArt(g,q,r,c,-1);
             laneNumberBadge(g,q,r,lane.semitones[size_t(i)]);
+            if(silent) g.endTransparencyLayer();
         } else {
             oval(g,q,5.4f,Colour(0xff20382e));g.setColour(dim.withAlpha(.38f));g.drawEllipse(q.x-5,q.y-5,10,10,1.f);
         }
@@ -1834,10 +1868,10 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     for(int i=0;i<types;++i) {
         const auto x=79.f+115.f*i;
         const bool selected=laneBrush.getSelectedId()==i+1;
-        g.setColour(ink[size_t(i)].withAlpha(selected?.19f:.045f));g.fillRoundedRectangle(x-4,423,105,30,7);
-        g.setColour(ink[size_t(i)].withAlpha(selected?.55f:.14f));g.drawRoundedRectangle(x-4,423,105,30,7,1);
-        oval(g,{x+9,438.f},5.f,ink[size_t(i)]);
-        word(g,names[size_t(i)],{x+22,426,86,24},12,selected?light:dim);
+        g.setColour(ink[size_t(i)].withAlpha(selected?.19f:.045f));g.fillRoundedRectangle(x-4,materialChipY,105,materialChipHeight,7);
+        g.setColour(ink[size_t(i)].withAlpha(selected?.55f:.14f));g.drawRoundedRectangle(x-4,materialChipY,105,materialChipHeight,7,1);
+        oval(g,{x+9,materialChipY+materialChipHeight*.5f},5.f,ink[size_t(i)]);
+        word(g,names[size_t(i)],{x+22,materialChipY,78,materialChipHeight},12,selected?light:dim);
     }
     g.setColour(line);g.drawHorizontalLine(460,77,651);
     const auto selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
@@ -1850,7 +1884,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
          {79,514,570,15},9,dim);
 }
 namespace {
-constexpr float drumX=160.f, drumY=258.f, drumWidth=490.f, drumRowH=62.f;
+constexpr float drumX=160.f, drumWidth=490.f;
 Rectangle<float> drumCell(int row,int slot,int count) {
     const float w=drumWidth/count;
     return {drumX+w*slot, drumY+drumRowH*row,w-3.f,40.f};
@@ -1866,9 +1900,10 @@ bool Editor::editDrumGrid(Point<float> q,const LaneSettings& lane) {
 }
 void Editor::drawDrums(Graphics& g,const Params& p) {
     const auto& lane=p.lane;const auto count=lane.count();
+    const auto audible=laneAudibility(lane);
     if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
     g.drawImageAt(laneTexture,0,0);
-    displayTitle(g,"Drum Rack",{77,146,195,36},24.f);
+    displayTitle(g,"Drum Rack",{77,146,166,36},24.f);
     const auto bpm=std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
     word(g,fmt(bpm,1)+" BPM  /  "+fmt(count*lane.beatStep(),2)+" BEATS",{470,155,179,23},11,chalk,Justification::centredRight,true);
     word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
@@ -1886,20 +1921,20 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
     const Colour accents[]{gold,pink,mint,ink[0]};
     for(int row=0;row<4;++row) {
         const auto c=accents[row];const auto r=drumCell(row,0,count);
-        word(g,kDrumLabels[row],{77,r.getY(),74,r.getHeight()},12,c,Justification::centredLeft,true);
+        const bool plays=audible.drums&(1u<<row);
+        word(g,kDrumLabels[row],{77,r.getY(),74,17},12,plays?c:dim,Justification::centredLeft,true);
         for(int i=0;i<count;++i) {
             const bool on=lane.drumMasks[size_t(row)]&(1u<<i);
             const auto pad=drumCell(row,i,count);
-            const auto base=on?Colour(0xff213a2b).interpolatedWith(c,lane.drumsEnabled?.34f:.12f):Colour(0xff112b21);
+            const auto base=on?Colour(0xff213a2b).interpolatedWith(c,plays?.34f:.12f):Colour(0xff112b21);
             g.setColour(base);g.fillRoundedRectangle(pad,6.f);
             g.setColour(i==play?chalk.withAlpha(.85f):c.withAlpha(on?.65f:i%int(1/lane.beatStep())==0?.30f:.14f));
             g.drawRoundedRectangle(pad,6.f,1.f);
-            if(on) oval(g,pad.getCentre(),4.f,c.withAlpha(lane.drumsEnabled?1.f:.38f));
+            if(on) oval(g,pad.getCentre(),4.f,c.withAlpha(plays?1.f:.38f));
             if(row==3)
                 word(g,String(i+1),pad.withY(pad.getBottom()+1).withHeight(15),9,dim,Justification::centred,true);
         }
     }
-    word(g,lane.laneMute?"DRUMS ONLY   /   BALLS AND RELAY MUTED":"DRUMS AND BALLS CAN HIT TOGETHER",{77,518,573,17},10,lane.laneMute?gold:mint);
 }
 void Editor::drawClub(Graphics& g) {
     card(g,{27,98,687,516},slab);
@@ -2035,6 +2070,11 @@ void Editor::paint(Graphics& g) {
     if(!p.lane.enabled) word(g,tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
+    if(p.lane.enabled) {
+        if(relay) card(g,{239,150,211,31},Colour(0xff0d251a),6.f);
+        word(g,"BALLS",{247,154,34,24},9,dim,Justification::centredLeft,true);
+        word(g,"DRUMS",{350,154,40,24},9,dim,Justification::centredLeft,true);
+    }
     const auto lamp=status=="READY"?mint:status.startsWith("PLAYING")?mint:gold;
     drawShotStatus(g,p.lane.enabled?Rectangle<float>{432,563,264,41}:Rectangle<float>{312,563,384,41},lamp,status,
         aiming?std::optional<float>(pullPower(aimOrigin-aimPosition)):std::nullopt);
