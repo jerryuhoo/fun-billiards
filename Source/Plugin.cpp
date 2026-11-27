@@ -103,6 +103,14 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
         l.add(std::make_unique<AudioParameterInt>(ParameterID{kLaneMixIds[i],1},title+" Wet mix",-1,100,-1));
         l.add(std::make_unique<AudioParameterInt>(ParameterID{kLaneReverseIds[i],1},title+" Reverse timing",-1,1,-1));
     }
+    for(size_t i=0;i<pads.size();++i) {
+        const auto label="Target "+String(int(i+1));
+        const auto edge=float(pads[i].r+radius);
+        const auto& ids=kTargetIds[i];
+        l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[0],2},label+" X",NormalisableRange<float>(edge,float(width)-edge,.001f),float(pads[i].p.x)));
+        l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[1],2},label+" Y",NormalisableRange<float>(edge,float(height)-edge,.001f),float(pads[i].p.y)));
+        l.add(std::make_unique<B>(ParameterID{ids[2],2},label+" Pass Through",false));
+    }
     return l;
 }
 Processor::Processor()
@@ -249,6 +257,11 @@ Params Processor::params() const {
     fx.reverseLead=get("revstyle")>.5;fx.crushAmount=get("crushamt");fx.ringHz=get("ringhz");fx.bpm=p.sync?p.bpm:get("bpm");
     p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(get("balls"));p.rack.mode=int(get("couple"));
     p.rack.depth=get("coupleamt");p.rack.friction=get("friction");
+    for(size_t i=0;i<p.targets.size();++i) {
+        const auto& ids=kTargetIds[i];
+        p.targets[i].p={get(ids[0]),get(ids[1])};
+        p.targets[i].passThrough=get(ids[2])>.5;
+    }
     p.fill.enabled=get("fill")>.5;p.fill.accent=get("accent")>.5;p.fill.glass=get("glass")>.5;
     p.fill.prism=get("prism")>.5;p.fill.pocket=get("pocket")>.5;
     p.fill.division=int(get("fillbeats"));p.fill.density=int(get("density"));
@@ -359,6 +372,20 @@ void Processor::setLaneGain(int slot,float db) {
 void Processor::clearLaneSlot(int slot) {
     if(slot<0 || slot>=16) return;
     set(kLaneStepIds[slot],0);set(kLanePitchIds[slot],0);set(kLaneGainIds[slot],0);
+}
+void Processor::moveTarget(size_t index,V position) {
+    if(index>=pads.size()) return;
+    const auto targets=params().targets;
+    const auto& target=targets[index];
+    const auto edge=target.r+radius;
+    position.x=std::clamp(position.x,edge,width-edge);
+    position.y=std::clamp(position.y,edge,height-edge);
+    if((position-start).len()<edge+.002) return;
+    for(size_t i=0;i<targets.size();++i)
+        if(i!=index && (position-targets[i].p).len()<target.r+targets[i].r+.002) return;
+    const auto& ids=kTargetIds[index];
+    if(std::abs(position.x-target.p.x)>=.0005) set(ids[0],float(position.x));
+    if(std::abs(position.y-target.p.y)>=.0005) set(ids[1],float(position.y));
 }
 void Processor::toggleLaneLock(int i) {
     if(i>=0 && i<16) set("lanelocks",float(laneLocks()^(uint16_t(1)<<i)));
@@ -704,6 +731,7 @@ void Processor::setStateInformation(const void* b,int n) {
         for(auto* id:kBreakIds) restoreMissing(id);
         for(auto* id:kFillIds) restoreMissing(id);
         for(auto* id:kPlayIds) restoreMissing(id);
+        for(const auto& target:kTargetIds) for(auto* id:target) restoreMissing(id);
         restoreMissing("palette");restoreMissing("palblend");restoreMissing("revstyle");restoreMissing("impactui");
         restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
         restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");

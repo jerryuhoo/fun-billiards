@@ -20,7 +20,7 @@ struct V {
     double dot(V b) const { return x*b.x+y*b.y; }
     double len() const { return std::hypot(x,y); }
 };
-struct Pad { V p; double r; int material; };
+struct Pad { V p; double r; int material; bool passThrough=false; };
 constexpr std::array<Pad, 6> pads {{{{.56,.28},.088,0},{{.69,.75},.103,1},{{1.13,.40},.113,2},
     {{1.34,.75},.073,3},{{.31,.52},.060,4},{{1.37,.20},.063,0}}};
 constexpr V start {.22,.76};
@@ -160,7 +160,7 @@ inline V laneSlot(int i,int count) {
 inline double laneLaunch(double ppq) {
     return std::ceil(ppq-1.e-8);
 }
-struct Params { int palette=0; double paletteMix=.62; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; };
+struct Params { int palette=0; double paletteMix=.62; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; };
 struct Sample { double rate=48000; std::vector<float> left, right; };
 using Ref = std::shared_ptr<const Sample>;
 using Bank = std::array<std::array<Ref,6>, types>;
@@ -188,6 +188,7 @@ struct Scene {
     bool hasPrism=false, hasPocket=false;
     int called=-1; bool sunk=false;
     std::array<V,3> bags=pocketDefaults;
+    std::array<Pad,pads.size()> targets=pads;
 
 };
 inline Scene traceLane(const LaneSettings& lane,double bpm) {
@@ -217,13 +218,13 @@ inline int wallMaterial(int side, V p) {
     return (side + std::clamp(int(f*3),0,2))%types;
 }
 inline Scene trace(Params p) {
-    Scene s; s.points.push_back({0,start});
+    Scene s; s.targets=p.targets;s.points.push_back({0,start});
     std::mt19937 rnd(p.seed);
     auto pos=start;
     double factor = p.sync ? std::clamp(p.bpm,30.,320.)/120. : 1.;
     double a=p.angle*pi/180., elapsed=0, velocity=(.90+p.power*4.75)*p.speed*factor;
     V v {std::cos(a)*velocity,std::sin(a)*velocity};
-    for(int i=0; i<33 && elapsed<8.0 && v.len()>.22*factor; ++i) {
+    for(int bounces=0; bounces<33 && elapsed<8.0 && v.len()>.22*factor;) {
         double dt=8.0-elapsed;
         V n{}; int wall=-1; const Pad* target=nullptr;
         auto testWall=[&](double time,V normal,int w) {
@@ -233,7 +234,7 @@ inline Scene trace(Params p) {
         if(v.x >  1.e-7) testWall((width-radius-pos.x)/v.x,{-1,0},1);
         if(v.y < -1.e-7) testWall((radius-pos.y)/v.y,{0,1},2);
         if(v.y >  1.e-7) testWall((height-radius-pos.y)/v.y,{0,-1},3);
-        for(const auto& pad:pads) {
+        for(const auto& pad:s.targets) {
             auto d=pos-pad.p; auto b=d.dot(v); auto vv=v.dot(v); auto rr=pad.r+radius;
             auto discriminant=b*b-vv*(d.dot(d)-rr*rr);
             if(b>=0 || discriminant<=0) continue;
@@ -245,6 +246,8 @@ inline Scene trace(Params p) {
         int m=target ? target->material : wallMaterial(wall,pos);
         if(p.shuffle) m=int(rnd()%types);
         s.hits.push_back({elapsed,pos,m,std::clamp(std::abs(v.dot(n))/velocity,.05,1.)});
+        if(target && target->passThrough) continue;
+        ++bounces;
         v=(v-n*(2*v.dot(n)))*p.elasticity;
         pos=pos+n*1.e-5;
     }

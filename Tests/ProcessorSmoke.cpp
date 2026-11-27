@@ -683,7 +683,8 @@ int main(int argc,char** argv) {
                 if(child->getComponentID()=="take-preview-0") preview=dynamic_cast<TextButton*>(child);
                 if(child->getTitle()=="Older takes") older=dynamic_cast<TextButton*>(child);
             }
-            check(preview && older && preview->getTitle()=="Preview take 4" && older->isEnabled(),"Take Tray preview missing");
+            check(preview && older && preview->getButtonText().isEmpty() && preview->getTitle()=="Preview take 4" && older->isEnabled(),
+                  "Take Tray preview icon or accessible title missing");
             saveImage(*editor,out.getChildFile("Fun Billiards - Take Tray.png"),{27,625,687,126},2.f);
             older->onClick();
             check(preview->getTitle()=="Preview take 1","Older page did not expose the right preview");
@@ -694,7 +695,8 @@ int main(int argc,char** argv) {
                   "The trimmed export should start with the fixture's attack");
             auto startPreview=[&] {
                 preview->onClick();
-                check(preview->getButtonText()=="STOP" && p.previewingTake()==1,"Preview button did not show its active take");
+                check(preview->getToggleState() && preview->getTitle()=="Stop preview of take 1" && p.previewingTake()==1,
+                      "Preview icon did not show its active take");
                 for(int tries=0;tries<500;++tries) {
                     p.processBlock(buffer,midi);
                     if(p.playedSamples.load()>=0) break;
@@ -708,7 +710,7 @@ int main(int argc,char** argv) {
             startPreview();
             saveImage(*editor,out.getChildFile("Fun Billiards - Take Tray Playing.png"),{27,625,687,126},2.f);
             preview->onClick();p.processBlock(buffer,midi);
-            check(preview->getButtonText()=="PREVIEW" && p.previewingTake()==0 && buffer.getMagnitude(0,256)==0.,
+            check(!preview->getToggleState() && preview->getTitle()=="Preview take 1" && p.previewingTake()==0 && buffer.getMagnitude(0,256)==0.,
                   "Clicking the preview again did not stop playback");
             startPreview();
             for(int64 frame=256;frame<=wav->lengthInSamples;frame+=256) p.processBlock(buffer,midi);
@@ -767,6 +769,49 @@ int main(int argc,char** argv) {
                 return MouseEvent(mouse,b,ModifierKeys(flags),0.f,0.f,0.f,0.f,0.f,
                   ed.get(),ed.get(),now,a,now,1,drag);
             };
+            auto* gameplay=button("gameplay-tab","GAMEPLAY");
+            auto* effects=button("effects-tab","EFFECTS");
+            auto* tableTab=button("table-tab","TABLE");
+            auto* moving=button("moving-balls","MOVING BALLS");
+            auto* fixed=button("fixed-targets","FIXED TARGETS");
+            auto* through=button("target-through","PASS THROUGH");
+            auto* targetPicker=dynamic_cast<ComboBox*>(ed->findChildWithID("target-picker"));
+            auto control=[&](const char* name)->Component* {
+                for(auto* child:ed->getChildren()) if(child->getTitle()==name) return child;
+                return nullptr;
+            };
+            auto* angleControl=control("Angle");auto* pitchControl=control("Pitch fall");
+            check(gameplay && effects && tableTab && moving && fixed && through && targetPicker && angleControl && pitchControl &&
+                  gameplay->getToggleState() && angleControl->isVisible() && !pitchControl->isVisible(),"Gameplay should show the shot controls");
+            effects->onClick();
+            check(effects->getToggleState() && pitchControl->isVisible() && !angleControl->isVisible() && !tableTab->isVisible(),
+                  "Effect controls should be separate from gameplay");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Free Table Effects.png"));
+            gameplay->onClick();tableTab->onClick();
+            moving->onClick();
+            check(moving->getToggleState() && p.params().rack.enabled && !targetPicker->isVisible(),"Moving Balls did not hide fixed-target options");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Moving Balls.png"));
+            fixed->onClick();
+            auto& woodIds=rb::kTargetIds[1];
+            const auto wood=rb::table::project(p.params().targets[1].p);
+            const auto destination=wood.translated(35.f,-26.f);
+            ed->mouseDown(event(wood,wood,ModifierKeys::leftButtonModifier,false));
+            ed->mouseDrag(event(wood,destination,ModifierKeys::leftButtonModifier,true));
+            ed->mouseUp(event(wood,destination,0,true));
+            check(targetPicker->getSelectedId()==2 && p.history().empty() && !p.busy.load() &&
+                  (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
+                  "Dragging a fixed target should select and move it without firing");
+            through->onClick();
+            check(through->getToggleState() && p.get(woodIds[2])==1 && !p.params().targets[0].passThrough,
+                  "Pass-through should apply only to the selected target");
+            MemoryBlock targetState;p.getStateInformation(targetState);
+            p.set(woodIds[2],0);p.moveTarget(1,rb::pads[1].p);
+            p.setStateInformation(targetState.getData(),int(targetState.getSize()));
+            check(p.params().targets[1].passThrough &&
+                  (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
+                  "Fixed-target position and collision settings did not survive state restore");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Fixed Target Setup.png"));
+            button("shot-tab","SHOT")->onClick();
             const auto down=rb::table::project({.30,.4}), to=down.translated(45,20);
             const auto angle=p.get("angle");
             ed->mouseDown(event(down,down,ModifierKeys::rightButtonModifier,false));

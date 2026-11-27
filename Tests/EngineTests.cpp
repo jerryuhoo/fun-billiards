@@ -20,6 +20,21 @@ int main() {
     check(std::abs(rb::trace(free).hits[0].t-a.scene.hits[0].t)<1.e-6,"Free is not tempo-independent");
     auto drag=p;drag.elasticity=.45;
     check(rb::trace(drag).hits.size()<a.scene.hits.size(),"Low restitution failed to reduce bounces");
+    auto targets=p;targets.sync=false;targets.angle=0.;
+    const auto originalTargetShot=rb::trace(targets);
+    auto& wood=targets.targets[1];
+    wood.p={.53,rb::start.y};
+    const auto solid=rb::trace(targets);
+    check(solid.hits.size()>1 && solid.hits[0].material==wood.material &&
+          solid.hits[0].t<originalTargetShot.hits[0].t && solid.hits[1].p.x<solid.hits[0].p.x,
+          "Moved solid target did not trigger at its new position and reflect");
+    wood.passThrough=true;
+    const auto through=rb::trace(targets);
+    const double launchSpeed=(.9+targets.power*4.75)*targets.speed;
+    check(through.hits.size()>1 && through.hits[0].material==wood.material &&
+          through.hits[0].t==solid.hits[0].t && through.hits[1].p.x>wood.p.x+wood.r &&
+          std::abs((through.hits[1].p.x-through.hits[0].p.x)/(through.hits[1].t-through.hits[0].t)-launchSpeed)<1.e-8,
+          "Pass-through target retriggered, deflected or slowed the cue ball on entry");
     for(int angle=-180;angle<180;++angle) {
         auto q=p; q.angle=angle;q.elasticity=.93;q.power=.9;
         auto s=rb::trace(q);

@@ -51,9 +51,10 @@ private:
     juce::Label stepLabel;
     juce::ComboBox stepMenu;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stepAttach;
-    juce::TextButton motionTab{"MOTION"}, glitchTab{"GLITCH"}, fxPreset{"LOAD GLITCH"}, fxClear{"FX OFF"};
-    enum class Panel { motion, glitch, rack, fill, play, cell, drums };
-    juce::TextButton playTab{"PLAY"};
+    juce::TextButton gameplayTab{"GAMEPLAY"}, effectsTab{"EFFECTS"};
+    juce::TextButton motionTab{"SHOT"}, impactTab{"IMPACT"}, glitchTab{"GLITCH"}, fxPreset{"LOAD GLITCH"}, fxClear{"FX OFF"};
+    enum class Panel { motion, rack, play, impact, glitch, fill, cell, drums };
+    juce::TextButton playTab{"POCKETS"};
     juce::ToggleButton callPocket{"CALL YOUR POCKET"}, keyMode{"KEY MODE"};
     std::array<juce::TextButton,3> bagButtons;
     juce::ComboBox groove, root, scale;
@@ -79,17 +80,21 @@ private:
     juce::Label fillBeatsLabel;
     Knob fillDensity;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fillBeatsAttach;
-    Panel panel=Panel::motion;
+    Panel panel=Panel::motion, freePage=Panel::motion, gameplayPage=Panel::motion, effectsPage=Panel::impact;
     std::array<Knob,3> rackKnobs;
-    juce::TextButton rackTab{"BREAK"}, powerShot{"POWER BREAK"};
-    juce::ToggleButton rackSwitch{"MOVING TABLE"};
+    juce::TextButton rackTab{"TABLE"}, powerShot{"POWER BREAK"};
+    juce::TextButton fixedTargets{"FIXED TARGETS"}, movingBalls{"MOVING BALLS"};
+    juce::ComboBox targetPicker;
+    juce::TextButton solidTarget{"SOLID"}, throughTarget{"PASS THROUGH"};
+    int draggingTarget=-1;
+    V targetDragOffset{};
     juce::Label couplingLabel;
     juce::ComboBox coupling;
-    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rackAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> couplingAttach;
     void tab(Panel);
     void updateManualTempo();
-    juce::ToggleButton sync{"SYNC"}, shuffle{"SHUFFLE"};
+    void updateTableControls(const Params&);
+    juce::ToggleButton sync{"SYNC"}, shuffle{"SHUFFLE MATERIALS"};
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aSync,aShuffle;
     struct DiceButton final : juce::TextButton {
         DiceButton():juce::TextButton("RANDOM SHOT") {}
@@ -100,7 +105,7 @@ private:
         void tick();
         void paintButton(juce::Graphics&,bool,bool) override;
     } dice;
-    juce::TextButton shot{"FIRE"}, halt{"STOP"}, older{"<"}, newer{">"};
+    juce::TextButton shot{"FIRE"}, halt{"STOP"}, older, newer;
     std::array<juce::TextButton,types> samplePreviews, imports, reset;
     struct EditorTooltips final : juce::TooltipWindow {
         explicit EditorTooltips(juce::Component& owner):juce::TooltipWindow(&owner,650) {}
@@ -144,6 +149,7 @@ private:
     void timerCallback() override;
     void import(int);
     void drag(int);
+    bool tableShotPlaying() const;
     void placeAim(juce::Point<float>);
     juce::Point<float> view(V) const;
     juce::TextButton tableMode{"FREE TABLE"}, laneMode{"STEP LANE"}, clubMode{"CLUB GAME"}, newRack{"NEW RACK"}, laneClear{"CLEAR"};
