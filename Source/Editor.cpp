@@ -19,6 +19,10 @@ constexpr float materialChipY=418.f, materialChipHeight=23.f;
 constexpr float drumY=258.f, drumRowH=62.f;
 const Rectangle<float> laneGrid{79.f,288.f,580.f,124.f};
 const Rectangle<float> breakWaveBounds{742.f,316.f,274.f,37.f};
+Rectangle<float> breakSliceBounds(int in,int out) {
+    return breakWaveBounds.withLeft(breakWaveBounds.getX()+breakWaveBounds.getWidth()*.01f*float(in))
+                          .withRight(breakWaveBounds.getX()+breakWaveBounds.getWidth()*.01f*float(out));
+}
 constexpr float laneBadgeY=383.f, laneStepLabelY=393.f;
 constexpr float breakGripHeight=16.f,breakEdgeWidth=6.f;
 float lanePanOffset(int pan) {return .20f*float(std::clamp(pan,-100,100));}
@@ -1319,7 +1323,7 @@ void Editor::setClubMode(bool on) {
 void Editor::modeChanged(bool on) {
     laneOn=on;
     drumStroke.reset();
-    breakDrag.reset();breakTrimEnd.reset();
+    breakDrag.reset();breakSliceDrag.reset();
     tableMode.setToggleState(!on,dontSendNotification);laneMode.setToggleState(on,dontSendNotification);
     lockTool.setToggleState(false,dontSendNotification);
     relayShowing=false;hoverSlot=-1;
@@ -1401,10 +1405,17 @@ void Editor::setBreakTrim(bool end,int value) {
     const auto lane=proc.params().lane;
     const auto& current=lane.breakPlayback;
     const auto in=std::clamp(current.in,0,99), out=std::clamp(current.out,in+1,100);
-    const auto next=end?std::clamp(value,in+1,100):std::clamp(value,0,out-1);
-    if(next!=(end?current.out:current.in)) {
+    if(end) setBreakSlice(lane,in,std::clamp(value,in+1,100));
+    else setBreakSlice(lane,std::clamp(value,0,out-1),out);
+}
+void Editor::setBreakSlice(const LaneSettings& lane,int in,int out) {
+    const auto& current=lane.breakPlayback;
+    if(in!=current.in || out!=current.out) {
         boundBreak(lane);
-        proc.set(end?kBreakOut:kBreakIn,float(next));
+        const auto writeIn=[&]{if(in!=current.in) proc.set(kBreakIn,float(in));};
+        const auto writeOut=[&]{if(out!=current.out) proc.set(kBreakOut,float(out));};
+        if(in>current.in) {writeOut();writeIn();}
+        else {writeIn();writeOut();}
     }
     updateBreakControls(proc.params().lane);repaint();
 }
@@ -1420,7 +1431,7 @@ void Editor::showLoadedPreset(const String& name,int factoryIndex) {
     factoryPresetIndex=factoryIndex;
     lanePresets.setTextWhenNothingSelected(name);
     selectedLane=-1;
-    breakDrag.reset();breakTrimEnd.reset();
+    breakDrag.reset();breakSliceDrag.reset();
     const auto lane=proc.params().lane;
     refreshLaneInspector(lane);
     refreshCellFx(lane);
@@ -1554,7 +1565,7 @@ void Editor::tab(Panel next) {
     handoff.setVisible(editingBreak);breakEnd.setVisible(editingBreak);breakSource.setVisible(editingBreak);
     for(auto* c:std::array<Component*,5>{&breakIn,&breakOut,&breakSpeed,&breakReverse,&breakDice})
         c->setVisible(editingBreak);
-    if(!editingBreak) breakTrimEnd.reset();
+    if(!editingBreak) breakSliceDrag.reset();
     if(lane) updateBreakControls(proc.params().lane);
     if(lane) {
         motionTab.setBounds(741,135,65,24);rackTab.setBounds(811,135,65,24);
@@ -2070,6 +2081,30 @@ void Editor::dragBreak(float x) {
     else updateBreakControls(proc.params().lane);
     repaint();
 }
+Editor::BreakHandle Editor::breakSliceHandleAt(float x) const {
+    const auto slice=breakSliceBounds(roundToInt(breakIn.getValue()),roundToInt(breakOut.getValue()));
+    const auto grip=std::min(breakEdgeWidth,slice.getWidth()*.28f);
+    if(x<=slice.getX()+grip) return BreakHandle::start;
+    if(x>=slice.getRight()-grip) return BreakHandle::end;
+    return BreakHandle::move;
+}
+void Editor::dragBreakSlice(float x) {
+    const auto drag=*breakSliceDrag;
+    const auto lane=proc.params().lane;
+    if(!lane.hasBreak()) return;
+    const int delta=roundToInt(100.f*(x-drag.x)/breakWaveBounds.getWidth());
+    int in=drag.in,out=drag.out;
+    switch(drag.handle) {
+        case BreakHandle::move: {
+            const auto shift=std::clamp(delta,-in,100-out);
+            in+=shift;out+=shift;
+            break;
+        }
+        case BreakHandle::start: in=std::clamp(in+delta,0,out-1);break;
+        case BreakHandle::end: out=std::clamp(out+delta,in+1,100);break;
+    }
+    if(in!=lane.breakPlayback.in || out!=lane.breakPlayback.out) setBreakSlice(lane,in,out);
+}
 void Editor::mouseMove(const MouseEvent& e) {
     if(clubOn) {
         if(aiming || e.mods.isAnyMouseButtonDown() || !board.contains(e.position) || clubView.balls.empty()) return;
@@ -2086,7 +2121,9 @@ void Editor::mouseMove(const MouseEvent& e) {
     }
     const bool onLane=laneOn&&!relayShowing&&panel!=Panel::drums;
     std::optional<BreakHandle> handle;
-    if(onLane && laneGrid.contains(e.position) && proc.get("lanehandoff")>0 &&
+    if(panel==Panel::laneBreak && breakIn.isEnabled() && breakWaveBounds.expanded(2.f,0.f).contains(e.position))
+        handle=breakSliceHandleAt(e.position.x);
+    else if(onLane && laneGrid.contains(e.position) && proc.get("lanehandoff")>0 &&
        !lockTool.getToggleState() && !e.mods.isShiftDown() && !e.mods.isAltDown())
         handle=breakHandleAt(e.position,proc.params().lane);
     if(laneOn)
@@ -2097,15 +2134,20 @@ void Editor::mouseMove(const MouseEvent& e) {
 }
 void Editor::mouseExit(const MouseEvent&) {
     if(hoverSlot!=-1) {hoverSlot=-1;repaint(laneGrid.toNearestInt());}
-    if(draggingTarget<0 && !breakDrag) setMouseCursor(MouseCursor::NormalCursor);
+    if(draggingTarget<0 && !breakDrag && !breakSliceDrag) setMouseCursor(MouseCursor::NormalCursor);
 }
 void Editor::mouseDown(const MouseEvent& e) {
     const bool left=e.mods.isLeftButtonDown()&&!e.mods.isPopupMenu();
-    if(left && !clubOn && panel==Panel::laneBreak && breakIn.isEnabled() && breakWaveBounds.contains(e.position)) {
-        const auto playback=proc.params().lane.breakPlayback;
-        const auto value=roundToInt(100.f*(e.position.x-breakWaveBounds.getX())/breakWaveBounds.getWidth());
-        breakTrimEnd=std::abs(value-playback.out)<std::abs(value-playback.in);
-        setBreakTrim(*breakTrimEnd,value);
+    if(left && !clubOn && panel==Panel::laneBreak && breakIn.isEnabled() &&
+       breakWaveBounds.expanded(2.f,0.f).contains(e.position)) {
+        const auto handle=breakSliceHandleAt(e.position.x);
+        const auto slice=breakSliceBounds(roundToInt(breakIn.getValue()),roundToInt(breakOut.getValue()));
+        if(!slice.contains(e.position)) {
+            const auto value=roundToInt(100.f*(e.position.x-breakWaveBounds.getX())/breakWaveBounds.getWidth());
+            setBreakTrim(handle==BreakHandle::end,value);
+        }
+        breakSliceDrag=BreakSliceDrag{handle,e.position.x,roundToInt(breakIn.getValue()),roundToInt(breakOut.getValue())};
+        setMouseCursor(handle==BreakHandle::move?MouseCursor::DraggingHandCursor:MouseCursor::LeftRightResizeCursor);
         return;
     }
     if(!frame.contains(e.position)) return;
@@ -2192,10 +2234,7 @@ void Editor::mouseDown(const MouseEvent& e) {
 }
 void Editor::mouseDrag(const MouseEvent& e) {
     if(breakDrag) {dragBreak(e.position.x);return;}
-    if(breakTrimEnd) {
-        const auto value=roundToInt(100.f*(e.position.x-breakWaveBounds.getX())/breakWaveBounds.getWidth());
-        setBreakTrim(*breakTrimEnd,value);return;
-    }
+    if(breakSliceDrag) {dragBreakSlice(e.position.x);return;}
     if(drumStroke) {dragDrumStroke(e.position);return;}
     if(draggingTarget>=0) {
         if(proc.get("breaktable")<.5)
@@ -2227,7 +2266,11 @@ void Editor::mouseUp(const MouseEvent& e) {
         setMouseCursor(MouseCursor::NormalCursor);repaint();
         return;
     }
-    if(breakTrimEnd) {breakTrimEnd.reset();return;}
+    if(breakSliceDrag) {
+        dragBreakSlice(e.position.x);breakSliceDrag.reset();
+        setMouseCursor(MouseCursor::NormalCursor);
+        return;
+    }
     if(drumStroke) {
         dragDrumStroke(e.position);
         if(drumStroke && !drumStroke->dragging) {
@@ -2727,10 +2770,9 @@ void Editor::drawClub(Graphics& g) {
 void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
     const BreakWave* wave=shownBreakAudio?&breakTakeWave:active?&active->take.breakWave:nullptr;
     const auto area=breakWaveBounds;
-    const auto in=float(std::clamp(lane.breakPlayback.in,0,99));
-    const auto out=float(std::clamp(lane.breakPlayback.out,int(in)+1,100));
-    const auto selection=area.withLeft(area.getX()+area.getWidth()*in*.01f)
-                             .withRight(area.getX()+area.getWidth()*out*.01f);
+    const auto in=std::clamp(lane.breakPlayback.in,0,99);
+    const auto out=std::clamp(lane.breakPlayback.out,in+1,100);
+    const auto selection=breakSliceBounds(in,out);
     card(g,area,Colour(0xff132019),4.f);
     if(lane.hasBreak()) {
         g.setColour(pink.withAlpha(.14f));g.fillRoundedRectangle(selection,3.f);

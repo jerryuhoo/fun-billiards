@@ -841,13 +841,28 @@ int main(int argc,char** argv) {
             auto* reverse=dynamic_cast<ToggleButton*>(ed->findChildWithID("lane-break-reverse"));
             auto* dice=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-dice"));
             check(in && outPoint && speed && reverse && dice,"Missing Break source editing controls");
-            drag({742.f+274.f*.30f,333.f},{742.f+274.f*.25f,333.f},5,8);
-            check(in->getValue()==25.,"Dragging the waveform must update the In control");
+            const auto wave=[&](float percent){return Point<float>{742.f+274.f*percent*.01f,333.f};};
+            drag(wave(0),wave(25),5,8);
+            check(in->getValue()==25. && outPoint->getValue()==100.,"Dragging the In handle must trim the source");
             outPoint->setValue(80.,sendNotificationSync);
+            const auto slicePhase=p.playedSamples.load();
+            drag(wave(52),wave(62),5,8);
+            check(in->getValue()==35. && outPoint->getValue()==90.,"Dragging inside the source slice must move both ends");
+            const auto shifted=waitForLoopEdit(p,bounded);
+            check(shifted && shifted!=bounded && shifted->take.lane.breakPlayback.in==35 &&
+                  shifted->take.lane.breakPlayback.out==90 && p.playedSamples.load()==slicePhase,
+                  "The moved source slice should update the loop at its current beat");
+            drag(wave(62),wave(95),5,8);
+            check(in->getValue()==45. && outPoint->getValue()==100.,"Dragging to the right boundary must preserve slice length");
+            drag(wave(72),wave(10),5,8);
+            check(in->getValue()==0. && outPoint->getValue()==55.,"Dragging to the left boundary must preserve slice length");
+            drag(wave(55),wave(80),5,8);
+            check(in->getValue()==0. && outPoint->getValue()==80.,"Dragging the Out handle must trim only the end");
+            drag(wave(0),wave(25),5,8);
             speed->setValue(3.15,sendNotificationSync);
             reverse->setToggleState(true,dontSendNotification);reverse->onClick();
-            const auto edited=waitForLoopEdit(p,bounded);
-            check(edited && edited!=bounded && edited->take.left!=bounded->take.left &&
+            const auto edited=waitForLoopEdit(p,shifted);
+            check(edited && edited!=shifted && edited->take.left!=shifted->take.left &&
                   edited->take.lane.breakPlayback.in==25 && edited->take.lane.breakPlayback.reverse,
                   "Break source edits must reach the running loop");
             const auto phase=p.playedSamples.load();

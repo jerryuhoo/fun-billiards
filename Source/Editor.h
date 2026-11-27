@@ -202,10 +202,14 @@ private:
     enum class BreakHandle { move, start, end };
     struct BreakDrag {BreakHandle handle;float x;int start,end,count;};
     std::optional<BreakDrag> breakDrag;
-    std::optional<bool> breakTrimEnd;
+    struct BreakSliceDrag {BreakHandle handle;float x;int in,out;};
+    std::optional<BreakSliceDrag> breakSliceDrag;
     std::optional<BreakHandle> breakHandleAt(juce::Point<float>,const LaneSettings&) const;
+    BreakHandle breakSliceHandleAt(float x) const;
     void dragBreak(float x);
+    void dragBreakSlice(float x);
     void setBreakTrim(bool end,int value);
+    void setBreakSlice(const LaneSettings&,int in,int out);
     void boundBreak(const LaneSettings&);
     void drawBreakSource(juce::Graphics&,const LaneSettings&);
     void updateBreakControls(const LaneSettings&);
