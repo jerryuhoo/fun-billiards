@@ -209,6 +209,23 @@ int main() {
     paletteShot.palette=1; auto aCustom=rb::render(paletteShot,bank,user,48000,&dryPalette.scene,&syn,&txt);
     paletteShot.palette=2; auto bCustom=rb::render(paletteShot,bank,user,48000,&dryPalette.scene,&syn,&txt);
     check(aCustom.left==bCustom.left,"Custom samples overridden by palette");
+    rb::Params stepBanks;
+    stepBanks.lane.enabled=true;stepBanks.lane.steps.fill(0);
+    stepBanks.lane.steps[0]=stepBanks.lane.steps[12]=1;
+    const auto fromRack=rb::render(stepBanks,bank,user,48000,nullptr,&syn,&txt);
+    stepBanks.lane.paletteOverrides[12]=2;
+    const auto mixedBanks=rb::render(stepBanks,bank,user,48000,nullptr,&syn,&txt);
+    constexpr size_t secondBall=72000;
+    check(std::equal(fromRack.left.begin(),fromRack.left.begin()+secondBall,mixedBanks.left.begin()) &&
+          !std::equal(fromRack.left.begin()+secondBall,fromRack.left.end(),
+                      mixedBanks.left.begin()+secondBall,mixedBanks.left.end()),
+          "A Texture override should change only the selected Glass ball and bypass its rack sample");
+    stepBanks.lane.paletteOverrides[0]=3;
+    stepBanks.paletteMix=0.;
+    const auto hybridStep=rb::render(stepBanks,bank,user,48000,nullptr,&syn,&txt);
+    stepBanks.palette=1;stepBanks.paletteMix=1.;
+    check(hybridStep.left==rb::render(stepBanks,bank,user,48000,nullptr,&syn,&txt).left &&
+          hybridStep.left!=mixedBanks.left,"Explicit banks should be independent of the rack palette and blend");
     auto layer=rb::hybridVoice(*bank[0][0],*syn[0][0],.9);
     check(std::equal(layer.left.begin(),layer.left.begin()+420,bank[0][0]->left.begin()),
         "Hybrid did not preserve the initial dry transient");

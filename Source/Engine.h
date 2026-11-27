@@ -70,6 +70,8 @@ struct LaneMix {
     unsigned muted=0,soloed=0;
 };
 inline constexpr unsigned allLaneMaterials=(1u<<types)-1u, allDrumRows=(1u<<4)-1u;
+inline constexpr int followRackPalette=-1;
+inline constexpr double defaultHybridMix=.62;
 struct BreakPlayback {
     int in=0,out=100;
     double speed=1.;
@@ -91,6 +93,7 @@ struct LaneSettings {
         return a;
     }
     std::array<int,16> fxMask=inherit(),fxMix=inherit(),fxReverse=inherit();
+    std::array<int,16> paletteOverrides=inherit(); // Follow the rack or select a built-in bank for this ball.
     bool drumsEnabled=false, laneMute=false, drumMute=false;
     LaneMix materialMix, drumMix;
     int drumKit=0;
@@ -181,7 +184,10 @@ inline LaneSettings rollLane(LaneSettings current,uint32_t seed,int face) {
     int other=1+int(dice()%(types-1));if(other>=material)++other;
     for(int i=0,n=0;i<count;++i) {
         out.steps[size_t(i)]=active[i]?(i==accents?other+types:((n++%3)==2?1+int(dice()%types):material)):0;
-        if(!active[i] || current.steps[size_t(i)]==0) out.pan[size_t(i)]=0;
+        if(!active[i] || current.steps[size_t(i)]==0) {
+            out.pan[size_t(i)]=0;
+            out.paletteOverrides[size_t(i)]=followRackPalette;
+        }
     }
     return out;
 }
@@ -192,7 +198,7 @@ inline V laneSlot(int i,int count) {
 inline double laneLaunch(double ppq) {
     return std::ceil(ppq-1.e-8);
 }
-struct Params { int palette=0; double paletteMix=.62; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; };
+struct Params { int palette=0; double paletteMix=defaultHybridMix; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; };
 using Bank = std::array<std::array<Ref,6>, types>;
 using Custom = std::array<Ref,types>;
 inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* texture,size_t material,size_t variant,int palette) {
@@ -799,14 +805,17 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
     const auto n=size_t(std::ceil((std::max(events.back().t,p.lane.enabled?out.scene.stop:0.)+2.0+extra)*rate));
     std::mt19937 gates(p.seed^0xdd7225aau), pairChoices(p.seed^0x7310e91u);
     std::mt19937 paletteRng(p.seed^0x19b81a4u);
-    auto pick=[&](size_t m,std::mt19937& rng,Sample& storage)->const Sample* {
-        if(custom[m]) return custom[m].get();
+    auto pick=[&](size_t m,std::mt19937& rng,Sample& storage,int overridePalette=followRackPalette)->const Sample* {
+        const bool followsRack=overridePalette==followRackPalette;
+        if(followsRack && custom[m]) return custom[m].get();
+        const auto palette=followsRack?p.palette:overridePalette;
+        const auto blend=followsRack?p.paletteMix:defaultHybridMix;
         const auto v=p.lane.enabled?size_t(laneVariant(p.lane.tone,int(m))):size_t(rng()%6);
-        const auto& first=factoryVoice(bank,synth,texture,m,v,p.palette);
-        if(p.palette==3 && first && p.paletteMix>0) {
+        const auto& first=factoryVoice(bank,synth,texture,m,v,palette);
+        if(palette==3 && first && blend>0) {
             auto* layer=(p.lane.enabled?laneUsesSynthLayer(p.lane.tone,m):paletteRng()%100<64)?synth:texture;
             if(layer && (*layer)[m][v]) {
-                storage=hybridVoice(*first,*(*layer)[m][v],p.paletteMix);
+                storage=hybridVoice(*first,*(*layer)[m][v],blend);
                 return &storage;
             }
         }
@@ -823,7 +832,8 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         if(p.fill.glass && out.anchor>0. && !hit.capture) {hit.material=0;if(hit.anchor)hit.other=-1;}
         const auto m=size_t(hit.material);
         Sample layeredA,layeredB;
-        const auto* chosen=pick(m,rng,layeredA);
+        const auto overridePalette=p.lane.enabled && hit.stepIndex>=0?p.lane.paletteOverrides[size_t(hit.stepIndex)]:followRackPalette;
+        const auto* chosen=pick(m,rng,layeredA,overridePalette);
         if(!chosen || chosen->left.size()<2) continue;
         const Sample* voice=chosen;
         Sample combined;

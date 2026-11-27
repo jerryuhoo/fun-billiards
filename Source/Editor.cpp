@@ -880,7 +880,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     };
     for(int i=0;i<4;++i) palette.addItem(paletteNames[i],i+1);
     palette.setTitle("Factory sound palette");
-    palette.setTooltip("Material, Synth, Texture, or Hybrid with dry impacts and electronic tails");
+    palette.setTooltip("Default sound bank for Sample Rack, Free Table and Step Lane balls set to Rack.");
     addAndMakeVisible(palette);paletteAttach=std::make_unique<CAttach>(proc.state,"palette",palette);
     paletteLayer.slide.setSliderStyle(Slider::LinearHorizontal);
     paletteLayer.slide.setTextBoxStyle(Slider::TextBoxRight,false,47,17);
@@ -998,6 +998,19 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         return value.getDoubleValue();
     };
     lanePan.updateText();
+    lanePalette.setComponentID("lane-sound-bank");
+    lanePalette.setTitle("Selected ball sound bank");
+    lanePalette.setTooltip("Rack follows Sample Rack and its custom sample. Choose a factory bank for this ball.");
+    lanePalette.setTextWhenNothingSelected("Select ball");
+    lanePalette.addItem("Rack",1);
+    for(size_t i=0;i<std::size(paletteNames);++i)
+        lanePalette.addItem(paletteNames[i],int(i)+2);
+    lanePalette.onChange=[this]{
+        const auto bank=lanePalette.getSelectedId();
+        if(bank>0 && selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
+            proc.set(kLanePaletteIds[selectedLane],float(bank-1));
+    };
+    addChildComponent(lanePalette);
     lanePitch.onValueChange=[this]{
         if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
             proc.set(kLanePitchIds[selectedLane],float(lanePitch.getValue()));
@@ -1299,7 +1312,7 @@ void Editor::showLaneControls(bool on) {
     laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
     for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
     for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
-    for(auto* c:std::array<Component*,8>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&diceScope,&lockTool,&undoDice})
+    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&lanePalette,&diceScope,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
     breakButton.setBounds(relayShowing?Rectangle<int>{169,104,88,24}:Rectangle<int>{520,255,135,24});
     breakButton.setVisible(laneOn && !clubOn && (relayShowing || (on && panel!=Panel::drums)));
@@ -1407,6 +1420,8 @@ void Editor::refreshLaneInspector(const LaneSettings& p) {
     lanePitch.setEnabled(selectedLane>=0);
     laneGain.setEnabled(selectedLane>=0);
     lanePan.setEnabled(selectedLane>=0);
+    lanePalette.setEnabled(selectedLane>=0);
+    lanePalette.setSelectedId(selectedLane>=0?p.paletteOverrides[size_t(selectedLane)]+2:0,dontSendNotification);
     lanePitch.setValue(selectedLane>=0?p.semitones[size_t(selectedLane)]:0,dontSendNotification);
     laneGain.setValue(selectedLane>=0?p.effectiveGain(selectedLane):0,dontSendNotification);
     lanePan.setValue(selectedLane>=0?p.pan[size_t(selectedLane)]:0,dontSendNotification);
@@ -1694,6 +1709,7 @@ void Editor::resized() {
     breakSpeed.setBounds(742,428,132,26);breakReverse.setBounds(884,429,86,24);
     breakDice.setBounds(978,421,38,34);
     exportStart.setBounds(221,631,163,24);
+    lanePalette.setBounds(79,483,105,25);
     lanePitch.setBounds(190,483,145,25);
     laneGain.setBounds(349,483,145,25);
     lanePan.setBounds(508,483,143,25);
@@ -2472,8 +2488,8 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     }
     g.setColour(line);g.drawHorizontalLine(460,77,651);
     const auto selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
-    word(g,selected?"BALL / STEP "+String(selectedLane+1).paddedLeft('0',2):"SELECT A BALL",
-         {79,476,105,25},11,selected?mint:dim,Justification::centredLeft,true);
+    word(g,selected?"STEP "+String(selectedLane+1).paddedLeft('0',2)+" / BANK":"SOUND BANK",
+         {79,466,105,15},9,selected?mint:dim,Justification::centredLeft,true);
     word(g,"SEMITONES",{190,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,"VOLUME",{349,466,96,15},9,dim,Justification::centredLeft,true);
     word(g,String::fromUTF8("PAN   L ↑   R ↓"),{508,466,143,15},9,dim,Justification::centredLeft,true);

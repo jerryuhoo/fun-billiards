@@ -637,7 +637,9 @@ int main(int argc,char** argv) {
             };
             auto* pitch=slider("lane-pitch");auto* gain=slider("lane-gain");auto* swing=slider("lane-swing");
             auto* pan=slider("lane-pan");
-            check(pitch && gain && swing && pan && !pitch->isEnabled() && !pan->isEnabled(),"Step inspector missing");
+            auto* soundBank=dynamic_cast<ComboBox*>(ui->findChildWithID("lane-sound-bank"));
+            check(pitch && gain && swing && pan && soundBank && !pitch->isEnabled() && !pan->isEnabled() &&
+                  !soundBank->isEnabled(),"Step inspector missing");
             const Rectangle<int> grid{79,288,580,124};
             const auto centred=ui->createComponentSnapshot(grid);
             p.set(rb::kLanePanIds[1],-100);p.set(rb::kLanePanIds[3],100);
@@ -667,10 +669,13 @@ int main(int argc,char** argv) {
             select(1,0.f,-20.f);
             check(pan->getValue()==-100.,"Could not select a fully left-panned ball at its visible position");
             pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
+            soundBank->setSelectedId(4,sendNotificationSync);
             pan->setValue(-24,sendNotificationSync);
             select(3,0.f,20.f);
             check(pan->getValue()==100.,"Could not select a fully right-panned ball at its visible position");
             pitch->setValue(12,sendNotificationSync);gain->setValue(3,sendNotificationSync);
+            check(soundBank->getText()=="Rack","Another Glass ball must keep its own bank");
+            soundBank->setSelectedId(2,sendNotificationSync);
             pan->setValue(18,sendNotificationSync);
             select(9);pitch->setValue(7,sendNotificationSync);select(9,28.f);
             check(std::abs(p.get(rb::kLaneGainIds[9])+7.)<.01 && std::abs(gain->getValue()+7.)<.01,
@@ -678,7 +683,9 @@ int main(int argc,char** argv) {
             select(3);
             check(pitch->getValue()==12. && std::abs(gain->getValue()-3.)<.01 &&
                 p.get(rb::kLanePitchIds[1])==-1. && p.get(rb::kLanePitchIds[0])==0. &&
-                pan->getValue()==18. && pan->getTextFromValue(18.)=="R18" && p.get(rb::kLanePanIds[1])==-24.,
+                pan->getValue()==18. && pan->getTextFromValue(18.)=="R18" && p.get(rb::kLanePanIds[1])==-24. &&
+                soundBank->getText()=="Material" && p.params().lane.paletteOverrides[1]==2 &&
+                p.get(rb::kLaneStepIds[1])==p.get(rb::kLaneStepIds[3]),
                 "Editing or selecting a ball changed the wrong step");
             for(int sw:{50,62}) {
                 swing->setValue(sw,sendNotificationSync);
@@ -702,15 +709,19 @@ int main(int argc,char** argv) {
             rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
             check(recalled.params().lane.swing==62 &&
                 recalled.params().lane.semitones[1]==-1 && std::abs(recalled.params().lane.gainDb[3]-3)<.01 &&
-                recalled.params().lane.pan[1]==-24 && recalled.params().lane.pan[3]==18,
+                recalled.params().lane.pan[1]==-24 && recalled.params().lane.pan[3]==18 &&
+                recalled.params().lane.paletteOverrides==p.params().lane.paletteOverrides,
                 "Per-ball settings not restored");
             const auto preset=p.serialiseLanePreset();
-            check(recalled.loadLanePreset(preset) && recalled.params().lane.pan==p.params().lane.pan,
-                  "Custom presets should preserve per-ball Pan");
+            check(recalled.loadLanePreset(preset) && recalled.params().lane.pan==p.params().lane.pan &&
+                  recalled.params().lane.paletteOverrides==p.params().lane.paletteOverrides,
+                  "Custom presets should preserve per-ball Pan and sound bank");
             auto legacy=parseXML(preset);
             for(auto* id:rb::kLanePanIds) legacy->removeAttribute(id);
-            check(recalled.loadLanePreset(legacy->toString()) && recalled.params().lane.pan==rb::LaneSettings{}.pan,
-                  "A preset without Pan should load centered");
+            for(auto* id:rb::kLanePaletteIds) legacy->removeAttribute(id);
+            check(recalled.loadLanePreset(legacy->toString()) && recalled.params().lane.pan==rb::LaneSettings{}.pan &&
+                  recalled.params().lane.paletteOverrides==rb::LaneSettings{}.paletteOverrides,
+                  "Old presets should start centered and follow the rack");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);
@@ -1488,11 +1499,16 @@ int main(int argc,char** argv) {
             check(panEdit && panEdit->id!=gainEdit->id && panEdit->take.lane.pan[4]==38 &&
                   panEdit->take.right!=gainEdit->take.right && p.playedSamples.load()==filePhase &&
                   p.takeCount()==takes+1,"Changing Pan should update the running loop at the current beat");
+            p.set(rb::kLanePaletteIds[4],3);
+            const auto bankEdit=waitForLoopEdit(p,panEdit);
+            check(bankEdit && bankEdit!=panEdit && bankEdit->take.lane.paletteOverrides[4]==2 &&
+                  bankEdit->take.left!=panEdit->take.left && p.playedSamples.load()==filePhase &&
+                  p.takeCount()==takes+1,"Changing a ball's bank should update the running loop at the current beat");
             const auto unrolled=p.params();
             fxDice->onClick();
-            const auto stepRoll=waitForLoopEdit(p,panEdit);
+            const auto stepRoll=waitForLoopEdit(p,bankEdit);
             const auto stepFx=p.params();
-            check(stepRoll && stepRoll!=panEdit && stepRoll->take.left!=panEdit->take.left &&
+            check(stepRoll && stepRoll!=bankEdit && stepRoll->take.left!=bankEdit->take.left &&
                   stepFx.lane.fxMask[4]>0 && stepFx.lane.fxMask[4]!=unrolled.lane.fxMask[4] &&
                   stepFx.lane.fxMix[4]>=30 && stepFx.lane.fxMix[4]<=80 &&
                   stepFx.lane.fxMask[2]==unrolled.lane.fxMask[2] && stepFx.glitch.mix==unrolled.glitch.mix &&

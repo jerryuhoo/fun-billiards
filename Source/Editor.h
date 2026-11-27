@@ -260,6 +260,7 @@ private:
     int sampleSlotAt(int,int) const;
     int laneSlotAt(juce::Point<float>,int) const;
     juce::Slider laneSwing,lanePitch,laneGain,lanePan;
+    juce::ComboBox lanePalette;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;
     int selectedLane=-1, laneDragSlot=-1;
     std::pair<int,int> inspectedLaneMaterial{-1,0};
