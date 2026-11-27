@@ -402,6 +402,12 @@ int main() {
               reverse.left[start+500]==recorded.left[35999-500] &&
               forward.left.back()==0.f && reverse.left.back()==0.f,
               "Source trimming, speed and reverse must stay within the selected clip slice and grid window");
+        p.lane.steps[3]=2;
+        p.lane.breakMuted=true;
+        const auto muted=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        check(muted.breakAt<0. && muted.lane.breakMuted && muted.lane.handoff==4 && muted.lane.breakEnd==8 &&
+              muted.scene.hits.size()==1 && muted.scene.hits[0].stepIndex==3,
+              "Muting must bypass the Break source and bring back the ball in its range");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);

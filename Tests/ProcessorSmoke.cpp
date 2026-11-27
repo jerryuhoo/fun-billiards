@@ -757,17 +757,18 @@ int main(int argc,char** argv) {
                                      ed.get(),ed.get(),eventTime,ball,eventTime,1,false));
             AudioBuffer<float> hostBlock(2,256);MidiBuffer midi;
             for(int i=0;i<210;++i) p.processBlock(hostBlock,midi);
-            Component* handoffPicker=nullptr;
-            for(auto* child:ed->getChildren()) if(child->getComponentID()=="lane-break-button") handoffPicker=child;
-            check(handoffPicker!=nullptr,"Relay selector not created");
+            auto* gridCount=ed->findChildWithID("lane-count");
+            auto* breakButton=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-button"));
+            check(gridCount && breakButton,"Relay controls not created");
             Thread::sleep(30);Timer::callPendingTimersSynchronously();
-            check(handoffPicker->isVisible(),"Relay should keep the grid visible until a ball drag finishes");
+            check(gridCount->isVisible(),"Relay should keep the grid visible until a ball drag finishes");
             ed->mouseUp(MouseEvent(mouse,ball,ModifierKeys{},0.f,0.f,0.f,0.f,0.f,
                                    ed.get(),ed.get(),eventTime,ball,eventTime,1,false));
-            for(int pass=0;pass<20 && handoffPicker->isVisible();++pass) {
+            for(int pass=0;pass<20 && gridCount->isVisible();++pass) {
                 Thread::sleep(30);Timer::callPendingTimersSynchronously();
             }
-            check(!handoffPicker->isVisible(),"The grid controls must clear the physical table during handoff");
+            check(!gridCount->isVisible() && breakButton->isVisible(),
+                  "The grid should clear the physical table while the Break toggle remains available");
             auto* next=ed->findChildWithID("next-preset");
             check(next && next->isVisible(),"Preset controls should remain accessible during Relay");
             saveImage(*ed,out.getChildFile("Ricochet - Relay During Break.png"));
@@ -797,7 +798,7 @@ int main(int argc,char** argv) {
             for(int i=0;i<90;++i) p.processBlock(hostBlock,midi);
             Thread::sleep(40);Timer::callPendingTimersSynchronously();
             check(p.playedSamples.load()/48000.>=bounded->take.breakAt &&
-                  p.playedSamples.load()/48000.<bounded->take.breakUntil && handoffPicker->isVisible(),
+                  p.playedSamples.load()/48000.<bounded->take.breakUntil && gridCount->isVisible(),
                   "Playing a bounded Break must keep the Step Lane grid available");
             const auto x=[&](int edge){return rb::table::project(rb::laneSlot(edge-1,16)).x;};
             const auto drag=[&](Point<float> start,Point<float> finish,int expectFrom,int expectThrough) {
@@ -830,6 +831,26 @@ int main(int argc,char** argv) {
             check(edited && edited!=bounded && edited->take.left!=bounded->take.left &&
                   edited->take.lane.breakPlayback.in==25 && edited->take.lane.breakPlayback.reverse,
                   "Break source edits must reach the running loop");
+            const auto phase=p.playedSamples.load();
+            breakButton->onClick();
+            const auto muted=waitForLoopEdit(p,edited);
+            check(breakButton->getButtonText()=="BREAK MUTED" && !breakButton->getToggleState() &&
+                  from->isVisible() && from->getSelectedId()==6 && through->getSelectedId()==9 && in->isEnabled() &&
+                  muted && muted!=edited && muted->take.breakAt<0. && muted->take.lane.breakMuted &&
+                  muted->take.scene.hits.size()>edited->take.scene.hits.size() &&
+                  p.playedSamples.load()==phase && p.breakTakeSelection().first==capture.id,
+                  "The left button should mute Break while preserving the range, the source and the live loop phase");
+            p.getStateInformation(mem);recall.setStateInformation(mem.getData(),int(mem.getSize()));
+            check(recall.params().lane.breakMuted && recall.loadLanePreset(p.serialiseLanePreset()) &&
+                  recall.params().lane.breakMuted && recall.params().lane.handoff==5,
+                  "A muted Break should retain its configured range in projects and presets");
+            breakTab->onClick();
+            check(p.params().lane.breakMuted,"Opening the right Break tab should preserve the mute state");
+            breakButton->onClick();
+            const auto resumed=waitForLoopEdit(p,muted);
+            check(breakButton->getToggleState() && resumed && resumed!=muted &&
+                  resumed->take.left==edited->take.left && resumed->take.right==edited->take.right &&
+                  p.playedSamples.load()==phase,"Clicking again should restore the edited Break in place");
             saveImage(*ed,out.getChildFile("Fun Billiards - Break Window.png"));
             const auto preset=p.serialiseLanePreset();
             p.getStateInformation(mem);recall.setStateInformation(mem.getData(),int(mem.getSize()));
@@ -1360,6 +1381,13 @@ int main(int argc,char** argv) {
             menu->setSelectedItemIndex(0,sendNotificationSync);
             check(menu->getTextWhenNothingSelected()=="Init Preset" && !p.latest() && p.takeCount()==0,
                   "Loading Init while stopped must leave playback stopped");
+            auto* breakButton=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-button"));
+            check(rack && breakButton && breakButton->getButtonText()=="BREAK OFF","Init should have no configured Break");
+            breakButton->onClick();
+            check(p.params().lane.playsBreak() && p.params().lane.handoff==9 && p.params().lane.breakEnd==16 &&
+                  ed->findChildWithID("lane-handoff")->isVisible() && !p.latest(),
+                  "Pressing Break Off should place and enable a default range and open its controls");
+            rack->onClick(); // Restore the split sidebar for the FX layout checks below.
             next->onClick();
             check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0 && !p.latest() && p.takeCount()==0,
                   "Next preset should start at the first factory preset without starting playback");

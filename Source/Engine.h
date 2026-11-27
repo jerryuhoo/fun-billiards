@@ -80,6 +80,7 @@ struct LaneSettings {
     bool enabled=false;
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
     int breakEnd=0; // Inclusive one-based end. Zero retains the full shot for older projects.
+    bool breakMuted=false;
     BreakPlayback breakPlayback;
     double swing=50.;
     std::array<int,16> semitones{};
@@ -102,6 +103,7 @@ struct LaneSettings {
     std::array<int,16> steps{2,0,0,0,0,0,1,0,0,0,3,0,0,4,0,6};
     int count() const {return length==8?8:16;}
     bool hasBreak() const {return handoff>0 && handoff<=count();}
+    bool playsBreak() const {return hasBreak() && !breakMuted;}
     int breakLastStep() const {return breakEnd>0?std::clamp(breakEnd,std::min(handoff,count()),count()):count();}
     bool breakCovers(int step) const {return hasBreak() && step+1>=handoff && step<breakLastStep();}
     double gridIndex(int index) const {
@@ -1051,6 +1053,8 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
         return renderSingle(p,bank,custom,rate,locked,synth,texture);
     auto pattern=p;
     pattern.seed=0x51a7e244u;
+    if(p.lane.breakMuted)
+        return renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);
     const auto last=p.lane.breakLastStep();
     for(int i=p.lane.handoff-1;i<last;++i) pattern.lane.steps[size_t(i)]=0;
     auto out=renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);

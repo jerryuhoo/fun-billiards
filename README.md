@@ -48,6 +48,7 @@ Fun Billiards 是同一款插件的新名字。旧版的 VST3 标识、AU 标识
 - **Lock Tool** 打开后点击任意球或空格可锁定；也可直接 Alt／Option + 点击。小锁标示骰子跳过的格子。它仍可手动编辑。骰子可选 **Rhythm + Material / Material Only / Rhythm Only**；只换节奏时，未锁球的材质、音高和音量与球一起移动。**Undo Roll** 撤销最近一次实际生效的掷骰；切换模式不会丢失锁，锁和骰子范围随工程保存。
 - 点轨道上的 **Break** 或 **02 / Controls → Break**，选择 **Random rack** 或 Take Tray 里的一个 **Take**。用 **Start** 和 **Through** 设置包含首尾的区间。例如选 Step 04 到 Step 08，Break 会从第 4 步开始，在第 9 步前截断。粉色区间会替换其中的球，后面的球和 Drum Rack 继续走原图案。随机击球从第一声碰撞起播，Take 会跳过开头的静音。选中的 Take 音频会随工程和用户预设保存。
 - 拖粉色区间的中间可整段移动，拖两侧手柄可调整首尾，右侧步位菜单会同步更新。**Source Slice** 的波形手柄或 **In / Out** 百分比可裁剪素材。**Speed** 调节播放速率和音高，**Reverse** 倒放所选片段。骰子会随机裁剪、速度和方向，裁剪和播放设置随工程及用户预设保存。
+- 左侧 **Break** 按钮打开设置并切换启用或静音。静音时原来的球会接回图案，再点即可用原区间和素材恢复 Break。右侧 **Break** 标签可直接打开编辑页。
 - **After Hours Relay** 使用第 9–12 步，**Orbit Handoff** 使用第 10–13 步，两者都在 Break 后接回球的节奏。旧工程原有的完整随机击球显示为 **Full shot**，可用 **Through** 改为限定区间。
 - **Keep Grid Start** 留住网格起点和起始休止，适合对齐。**Trim to First Sound** 去掉前导静音，保留约 1 ms 起音余量和可听的 Reverse 前吸。Take Tray 试听和拖出的 WAV 使用所选起点。击球或运行 Step Lane 时仍按原起点播放。
 

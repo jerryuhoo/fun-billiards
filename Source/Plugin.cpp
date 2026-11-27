@@ -148,7 +148,7 @@ template<class F> void forEachLaneMixerId(F&& f) {
 }
 template<class F> void forEachLiveLaneParameter(F&& f) {
     f("sync");f("bpm");f(breakEndId);
-    for(auto* id:kBreakPlaybackIds) f(id);
+    for(auto* id:kBreakSettingIds) f(id);
     forEachLaneSoundId(f);
     forEachLanePresetDrumId(f);
     forEachLaneMixerId(f);
@@ -233,6 +233,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterFloat>(ParameterID{kBreakSpeed,5},"Break speed",
                                                NormalisableRange<float>(.25f,4.f,.01f,.5f),1.f));
     l.add(std::make_unique<B>(ParameterID{kBreakReverse,5},"Reverse break",false));
+    l.add(std::make_unique<B>(ParameterID{kBreakMute,6},"Mute Break",false));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"laneroll",1},"Dice scope",
         StringArray{"Rhythm + Material","Material Only","Rhythm Only"},0));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"exportstart",1},"Export start",
@@ -569,6 +570,7 @@ Params Processor::params() const {
     p.lane.tone=int(get("lanetone"));
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
     p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),get(kBreakSpeed),get(kBreakReverse)>.5};
+    p.lane.breakMuted=get(kBreakMute)>.5;
     p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
     p.lane.drumKit=int(get("drumkit"));p.lane.drumLevel=get("drumlevel");
     if(p.lane.enabled) {
@@ -613,6 +615,7 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     set(breakEndId,float(lane.breakEnd));
     set(kBreakIn,float(lane.breakPlayback.in));set(kBreakOut,float(lane.breakPlayback.out));
     set(kBreakSpeed,float(lane.breakPlayback.speed));set(kBreakReverse,float(lane.breakPlayback.reverse));
+    set(kBreakMute,lane.breakMuted?1.f:0.f);
     set("drumsenabled",patch.drums);set("lanemute",patch.laneMute);
     forEachLaneMixerId([&](const char* id){set(id,0.f);});
     set("drumkit",float(patch.kit));set("drumlevel",.82f);
@@ -646,7 +649,7 @@ String Processor::serialiseLanePreset() const {
     auto write=[&](const char* id){e.setAttribute(id,get(id));};
     forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
     write(breakEndId);
-    for(auto* id:kBreakPlaybackIds) write(id);
+    for(auto* id:kBreakSettingIds) write(id);
     for(auto* id:kLanePanIds) write(id);
     SampleAssignments samples;
     SampleAssignment take;
@@ -687,7 +690,7 @@ bool Processor::loadLanePreset(const String& xml) {
     };
     if(tree->hasAttribute(breakEndId)) parse(breakEndId);
     else useDefault(breakEndId);
-    for(auto* id:kBreakPlaybackIds) {
+    for(auto* id:kBreakSettingIds) {
         if(tree->hasAttribute(id)) parse(id);
         else useDefault(id);
     }
@@ -855,7 +858,7 @@ uint32_t laneSeed(const LaneSettings& lane,uint32_t seed) {
     return seed?seed:uint32_t(Random::getSystemRandom().nextInt());
 }
 bool hasProgrammedLane(const LaneSettings& lane) {
-    if(lane.hasBreak()) return true;
+    if(lane.playsBreak()) return true;
     if(std::any_of(lane.steps.begin(),lane.steps.begin()+lane.count(),[](int step){return step>0;})) return true;
     const auto visible=(1u<<lane.count())-1u;
     return lane.drumsEnabled && std::any_of(lane.drumMasks.begin(),lane.drumMasks.end(),
@@ -1211,7 +1214,7 @@ void Processor::setStateInformation(const void* b,int n) {
         restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
         restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
         restoreMissing(breakEndId);
-        for(auto* id:kBreakPlaybackIds) restoreMissing(id);
+        for(auto* id:kBreakSettingIds) restoreMissing(id);
         restoreMissing("laneroll");restoreMissing("exportstart");
         for(auto* id:kLaneStepIds) restoreMissing(id);
         for(auto* id:kLanePitchIds) restoreMissing(id);

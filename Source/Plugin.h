@@ -30,7 +30,8 @@ inline constexpr const char* kLaneMixIds[]={"lanemix01","lanemix02","lanemix03",
 inline constexpr const char* kLaneReverseIds[]={"lanerev01","lanerev02","lanerev03","lanerev04","lanerev05","lanerev06","lanerev07","lanerev08","lanerev09","lanerev10","lanerev11","lanerev12","lanerev13","lanerev14","lanerev15","lanerev16"};
 inline constexpr const char* kBreakIn="lanebreakin", *kBreakOut="lanebreakout",
                            *kBreakSpeed="lanebreakspeed", *kBreakReverse="lanebreakreverse";
-inline constexpr const char* kBreakPlaybackIds[]{kBreakIn,kBreakOut,kBreakSpeed,kBreakReverse};
+inline constexpr const char* kBreakMute="lanebreakmute";
+inline constexpr const char* kBreakSettingIds[]{kBreakIn,kBreakOut,kBreakSpeed,kBreakReverse,kBreakMute};
 inline constexpr const char* kDrumIds[]{"drumkick","drumsnare","drumhat","drumpercussion"};
 inline constexpr const char* kDrumLabels[]{"KICK","SNARE","HAT","PERC"};
 inline constexpr const char* kLaneGroupMixIds[]{"lanemute","lanesolo"};
