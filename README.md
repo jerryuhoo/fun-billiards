@@ -1,184 +1,95 @@
-# Fun Billiards 0.16.1 · Drum Rack + 54 Presets
+# Fun Billiards
 
-一个 JUCE 台球式采样乐器，把撞击轨迹变成可拖进 DAW 的加花。Ver. 0.16.1 是原型；云端在 Linux x86_64 编译和验证。没有预编译/签名的 Mac 版，也没有在 Ableton Live 中实测。
+[简体中文](README_CN.md)
 
-## 0.16：54 套预设和四排 Drum Rack
+**Early development · 0.16.1**
 
-- **Load Preset** 分类为 Original Fills / More Fills / Drum Grooves，总计 **30 套加花 + 24 套鼓组**。鼓组里有 10 套纯鼓和 14 套鼓加台球，分类选 Velvet 808、Dust Room 或 Chrome Lab。鼓组用内置的原创合成鼓。
-- **Step Lane → Drums** 打开四排 **Kick／Snare／Hat／Perc**，同一格可以叠多排，仍与球排共享 8／16 格、分拍、BPM 和 Swing。左键单击切换鼓点，左键拖动连续写入，右键拖动擦除。再次点顶部 **Step Lane** 回到球排编辑。
-- 台面顶部的 **Balls** 和 **Drums** 各有一对 **M / S**，分别静音或独奏整组。Drum Rack 的四排鼓、Step Lane 的五种材质也都有各自的 **M / S**。支持多轨独奏，静音优先。循环中切换会在当前拍点更新，原图案会保留。**SAVE TAKE** 保存听到的立体声混音。
-- 鼓组和局部 FX 一起随工程及 `.fbpreset` 保存。旧版 `.fbpreset` 可读，会恢复为无鼓组，不会混进之前的鼓。
+Fun Billiards is a JUCE instrument that turns billiard collisions into percussion, fills, and loops. Build a pattern in Step Lane, shoot a rack in Free Table, or play a six-ball round in Club Game. Production takes can be auditioned in the plug-in and dragged into a DAW as stereo WAV files.
 
-## 0.15：预设和逐格效果
+## Quick start
 
-- 在 **STEP LANE → LOAD PRESET** 选 Pocket Dust、Glass Pickup、Rust Ratchet、Neon Replies、Rubber Swing 或 After Hours Relay。预设写入图案、音色库、Swing 和效果，不改当前 BPM、同步选择或自定义采样文件。
-- 预设菜单顶部的 **Init Preset** 把球和鼓还原到空白 16 步，重置效果、混音和锁定，保留当前 BPM、Sync 和已加载的自定义采样。
-- 预设菜单右侧并排的箭头可循环浏览内置预设。循环中选预设时，声音会在当前拍点换成新图案。停止时只载入设置，点播放再试听。
-- 在 **02 / Controls → FX** 选择 **Global** 编辑全局效果，或选 **Step 01–16** 编辑某一格（包括空格）。**Use Global** 恢复跟随全局，**Dry** 让该格保持干声。每格可叠加 Stutter、Reverse、Bit Crush、Ring Mod，并单独设 Wet Mix 和 Reverse Timing。重复次数、分拍、碎化强度和 Ring 频率在 **Shared FX Settings** 共享。
-- FX 骰子按所选范围随机效果组合和 Wet Mix。选 **Global** 下方的 **All occupied steps** 可给有球的格子分别掷骰。这时点击 01 区的球，FX 菜单会切到那一步。点 **03 / Sample Rack** 展开采样架，紧凑的 FX 区可以滚动。点上方标签可再次展开控制区。
-- 每格 FX 绑定格子，掷骰只换节奏或材质时不会搬走它。Dry 不产生该格自己的效果，其他相邻格的尾音或反向前吸仍可能经过。手动指定的效果不受全局触发概率影响。
-- 点 **01** 区域预设菜单左侧的保存图标，可把图案、效果、混音和自定义采样打包为一个 `.fbpreset`。用菜单中的 **Open preset file** 载入。旧版预设仍可读取。
+1. Build the plug-in and load it on a MIDI track, or launch the standalone app. See [Build from source](#build-from-source).
+2. In **Step Lane**, choose a factory preset or select **Init Preset** to start with a blank 16-step grid. Click play to loop the pattern.
+3. Select a ball to edit its material, sound bank, pitch, volume, or pan. You can hear changes while the loop is playing.
+4. Click **Save Take** to put one pass in the **Take Tray**. Use the play icon to audition it, then drag **Drag WAV** to an audio track or clip slot.
 
-## 0.14.1：Club 入袋反馈
+## Step Lane
 
-球一进袋就叠一声短的落袋音，按袋口位置分左右。连击的亮音从 C5 往上走，与清台旋律同调；母球落袋用单独的低沉提示。普通碰撞和制作模式不受影响。
+Choose an 8- or 16-step grid with 1/8, 1/16, or 1/32 note divisions. A 16-step grid at 1/16 spans one bar in 4/4. **Swing** runs from 50% to 75% and delays the second step of each pair.
 
-## 0.14：Club Game 游玩模式
+- Click an empty step to place a ball or click an existing ball to select it. Shift-click applies the currently selected material. Right-click clears a step. **Clear** applies to the visible grid. Steps 9–16 are retained when you switch to 8 steps.
+- **Semitones** ranges from −48 to +48. **Volume** ranges from −36 to +6 dB. Drag a ball up or down to adjust its level. Ball size reflects volume.
+- **Pan** ranges from L100 to R100. Left-panned balls sit above the grid line and right-panned balls sit below it. Double-click the Pan slider to center it.
+- Use the selected ball’s **Bank** menu to pick **Rack**, **Material**, **Synth**, **Texture**, or **Hybrid**. **Rack** uses the Sample Rack’s current bank and any custom sample assigned to that material. An explicit bank uses its built-in voice for that ball. Two Glass steps can therefore use different sound banks in the same loop.
+- Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. **Lock Tool** and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
 
-- 顶部切换到 **CLUB GAME**。六颗目标球可以任意顺序、进任意一个袋。鼠标在台面移动时，球杆和瞄准线会跟着转向。按住向后拉，松开就击球，也可以用 **SHOOT** 按当前方向发射。球停在哪里，下一杆就从哪里继续。**STOP** 跳过当前杆的试听。母球进袋后会回到开球区的安全位置。
-- 第一颗 +100，保持连进时，每颗额外 +50（100、150、200…）。一杆没进会中断连击；母球落袋扣 50 分并断连击。扫清六颗后结算总分、用杆数和最高连击，并播放原创的短胜利音效。**NEW RACK** 重开但保留本实例最高清台分数。
-- 游戏仅驻留在当前插件实例，不写工程、不写 Take Tray，也不改制作模式图案；不需要启动宿主走带。实际 Mac／Ableton 停走带回放仍待实测。
+With **Sync** on and the host playing, the loop starts on the next quarter-note beat. With the host stopped, playback starts immediately. Turn Sync off to set **Manual BPM**. Changes to the pattern, mix, and manual tempo update the running loop at its current beat. Click a numeric field to type a value.
 
-## 0.13.1：控件细节
+### Drum Rack
 
-下拉框和展开菜单统一为黄铜箭头、选中勾和键盘焦点外框；主操作、工具、停止键有不同颜色和按压层次。标题用衬线字，参数用无衬线，旋钮数值用等宽字。拉球杆时显示力度，新的 Take 进托盘时亮一下。两种反馈都是短暂的，只在动作发生时出现。
+Open **02 / Controls → Drums** for **Kick**, **Snare**, **Hat**, and **Perc**. The drum rows share Step Lane’s grid, tempo, and swing, and multiple rows can play on the same step. Left-click toggles a hit, left-drag writes hits across the grid, and right-drag erases them.
 
-## 0.13：界面重做与交互修复
+Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or each ball material. Multiple solos can be active, and mute takes precedence. **Save Take** captures the resulting stereo mix.
 
-- 双模式入口同时显示，当前模式有高亮；顶部显示宿主／手动 BPM 或 Free Run。保留真实台球桌，节奏台改用缓存的绒布、木框和黄铜刻度。
-- Step Lane 的左键格子悬停更清楚，底部材质牌可直接选。8 格位置更好点，离开模式会退出 Lock Tool，但不会丢失格子的锁。右键仍用于单格清除；自由台的右键拖动不会发射。
-- 采样架拖入时高亮实际目标。Take Tray 显示当前播放和两种导出起点；接力进入物理桌时，格子控件同时隐藏。
-- 点击 STOP 在渲染阶段也会取消本条试听，但仍保留已经渲染的 WAV；之后的新杆仍可正常播放。
+### FX
 
-## 从 Ricochet Fill 升级
-Fun Billiards 是同一款插件的新名字。旧版的 VST3 标识、AU 标识和工程状态格式保留。请先退出 DAW，将旧的 Ricochet Fill 插件移到不扫描的备份目录，再安装和重新扫描；不要让两个同 ID 的版本同时留在扫描目录。Mac 上的 Live 工程重开仍需实测。
+Open **02 / Controls → FX**. Choose **Global** for the default effects or select a numbered step to override them. Each step can combine Stutter, Reverse, Bit Crush, and Ring Mod with its own Wet Mix and Reverse Timing. **Use Global** restores inheritance and **Dry** bypasses the step’s effects. Repeat count, division, crush depth, and ring frequency are shared.
 
-## 0.12：锁格骰子、接力和导出起点
+The FX dice can randomize Global settings, one step, or **All occupied steps**. In the last two scopes, clicking a ball selects its step in the FX menu. Open **03 / Sample Rack** to show the rack below the controls. The FX panel scrolls in this compact layout.
 
-- **Lock Tool** 打开后点击任意球或空格可锁定；也可直接 Alt／Option + 点击。小锁标示骰子跳过的格子。它仍可手动编辑。骰子可选 **Rhythm + Material / Material Only / Rhythm Only**；只换节奏时，未锁球的材质、音高和音量与球一起移动。**Undo Roll** 撤销最近一次实际生效的掷骰；切换模式不会丢失锁，锁和骰子范围随工程保存。
-- 点轨道上的 **Break** 或 **02 / Controls → Break**，选择 **Random rack** 或 Take Tray 里的一个 **Take**。用 **Start** 和 **Through** 设置包含首尾的区间。例如选 Step 04 到 Step 08，Break 会从第 4 步开始，在第 9 步前截断。粉色区间会替换其中的球，后面的球和 Drum Rack 继续走原图案。随机击球从第一声碰撞起播，Take 会跳过开头的静音。选中的 Take 音频会随工程和用户预设保存。
-- 拖粉色区间的中间可整段移动，拖两侧手柄可调整首尾，右侧步位菜单会同步更新。**Source Slice** 的波形手柄或 **In / Out** 百分比可裁剪素材。**Speed** 调节播放速率和音高，**Reverse** 倒放所选片段。骰子会随机裁剪、速度和方向，裁剪和播放设置随工程及用户预设保存。
-- 左侧 **Break** 按钮打开设置并切换启用或静音。静音时原来的球会接回图案，再点即可用原区间和素材恢复 Break。右侧 **Break** 标签可直接打开编辑页。
-- **After Hours Relay** 使用第 9–12 步，**Orbit Handoff** 使用第 10–13 步，两者都在 Break 后接回球的节奏。旧工程原有的完整随机击球显示为 **Full shot**，可用 **Through** 改为限定区间。
-- **Keep Grid Start** 留住网格起点和起始休止，适合对齐。**Trim to First Sound** 去掉前导静音，保留约 1 ms 起音余量和可听的 Reverse 前吸。Take Tray 试听和拖出的 WAV 使用所选起点。击球或运行 Step Lane 时仍按原起点播放。
+### Break clips
 
-## 0.11：Swing、每球音高和大小
+Open the right-hand **Break** tab and choose **Random rack** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
 
-- **Swing** 50–75%，50% 不变；增加时延后每对格子中的第二格，不改变第一格或片段总格长。Swing 使用当前选择的格子分拍；只作用于 Step Lane。白球动画、试听、临时 WAV 使用同样的时间映射。
-- 左键在空格放球，点已有球选中。**Semitones** 可设 −48 到 +48 个半音，不限音阶；音高用采样变速改变，尾音长度可能跟着变。原调不印数字。有偏移时用台球风格的白底圆号牌：正数不印加号（如 12），负数保留负号（如 −1）。白底和实际字形都对齐球心。
-- **Volume** 可设 −36 到 +6 dB（0.1 dB 步进），或直接上下拖动已有的球；越响球越大。颜色仍是材质，外圈只表示选中。默认音量 0 dB；旧工程的重音会保留成较大的球。
-- **Pan** 可单独设定每颗球的左右声像，范围 L100 到 R100。左声像让球往上，右声像让球往下，双击回到中线 C。部分内置预设使用轻度声像分配，球的 Pan 会随工程和用户预设保存。
-- Shift + 点击更换材质，右键清空该格；Clear 处理当前可见格。每球音高、音量和 Swing 都随工程保存。
+- Drag the middle of the pink range to move the whole clip. Drag either edge to resize it. The Start and Through menus update as you drag.
+- Drag the waveform handles or adjust **In / Out** to pick a portion of the source. **Speed** ranges from 0.25× to 4× and changes pitch with playback rate. **Reverse** plays the selected slice backward.
+- The Break dice randomize the source slice, speed, and direction. Click the left-hand **Break** button to open the controls and toggle the clip. While it is muted, the underlying balls play again. Enable it to restore the configured clip.
+- The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
 
-## 0.10：掷骰子
+### Presets
 
-- **Step Lane**：点底部的大骰子 **ROLL PATTERN**，有半秒翻滚动画，同时换一套节奏、材质和内置采样变体。六个骰面分别偏向稀疏、反拍、跳拍、抢拍、连击、和后半段加花。保留拍速、格子数量、分拍、音色库类别和 Glitch 设置；已导入的采样仍优先。8 格模式不会改后 8 格。
-- 循环中掷骰会当即换成新图案和音色变体，并继续当前的节拍位置。停止时掷骰只改图案。图案和骰出的采样变体随工程保存，重复播放同一套设置会使用相同变体。
-- **自由物理台**：骰子显示为 **RANDOM SHOT**，点一下直接随机发射并写入一条临时 WAV，和之前的 Random Shot 一样可从 Takes 拖走。移动台在摩擦力极高时会过滤完全打不到任何东西的弱杆。
-- 动画只重绘骰子小区域，无需持续渲染整张桌面。
+The preset menu contains **54 factory presets** across Original Fills, More Fills, and Drum Grooves. The drum grooves use three kits named Velvet 808, Dust Room, and Chrome Lab. Use the paired arrows next to the menu to browse factory presets. A preset can replace a running pattern at its current beat.
 
-## 0.9：Step Lane 节奏台
+Choose **Init Preset** for a blank 16-step ball and drum grid with reset effects and mix controls. It uses your current BPM, Sync setting, and imported samples. Click the save icon to the left of the preset menu to save a `.fbpreset` with the current pattern, effects, mixing, and custom audio. Choose **Open preset file** to load it again.
 
-1. 顶部点 **STEP LANE**，在节奏台与原物理台之间切换。节奏图案和物理参数分别保留，音色库和 Glitch 共享。
-2. 选择 **8 Steps** 或 **16 Steps**，以及每格 **1/8、1/16 或 1/32**。在 4/4 中，16 格 × 1/16 是一小节，8 格 × 1/16 是两拍。
-3. 用材质菜单或底部材质牌选一种材质，再点空格放球。点击已有球会选中它并显示当前材质，接着就能用同一组控件换材质。**Shift + 点击** 使用当前材质替换，右击清除单格。**CLEAR** 只清除当前可见格。切换到 8 格不会抹掉后 8 格。
-4. **▶** 或空格（插件有焦点）会循环播放，按 **■** 停止。前一轮的尾音可以接到下一轮，接力模式则会等完整开球播完再回到格点。**SYNC** 开启时从宿主读取速度，宿主走带时起播对齐下一条四分音符网格。宿主停止时立即起播。关闭 **SYNC** 后，可以在循环中调整 **Manual BPM**，播放会保留当前拍点。
-   循环中修改球的音量、音高、材质、逐格效果或鼓组设置，会在当前拍点换成更新后的声音。
-5. **Sound Bank**、自定义采样、Glitch 和可选撞击动画都适用。相同颜色选固定内置变体；效果概率也按格固定，同样的设置重复发射是相同的音频。物理参数、桌袋、Fill to Beat 与 Groove 不会挪动格点。空格仍可能听到上一击的尾音或 Stutter，以及下一击的 Suck-In。
-6. 点 **SAVE TAKE** 将一轮保存到 Take Tray。播放中保存正在听的图案，停止时保存格子里当前的图案。临时 24-bit 立体声 WAV 会保留采样和效果尾音，可选择保留开头的空拍或裁到起音。想长期留在 Live 工程里，导入 WAV 后用 **Collect All and Save**。
+## Free Table and Club Game
 
-## 先玩一球
+**Free Table** turns a pool shot into a take. In **Gameplay → Shot**, aim with the mouse, pull back for power, and release to shoot. You can also set Angle and Force on the right and use play. **Gameplay → Table** switches between **Moving Balls** and **Fixed Targets**. Fixed targets can be dragged and set to **Solid** or **Pass Through**. The latter triggers a sound as the cue ball enters the target.
 
-新实例默认打开左侧的 **Step Lane**。切到 **Free Table** 时，初始台面为左侧的 **Moving Balls**，右侧的 **Fixed Targets** 可切换为固定靶。工程会恢复上次保存的设定。
+Use **Power Break** to shoot a fresh rack. **Effects → Impact** controls the collision sound, with Mix, AM, Ring, and FM available for ball-to-ball hits. **Effects → Glitch** applies the four impact-triggered effects. **Effects → Fill** can shape a pickup into a downbeat, and **Gameplay → Pockets** lets you call a pocket for a Cut, Ring, or Suck ending.
 
-**Free Table** 右侧分为 **Gameplay** 和 **Effects**。在 **Gameplay → Shot** 调角度、力度和速度，在 **Table** 切换固定靶与活动球，在 **Pockets** 设置叫袋和台面机关。**Effects** 收纳撞击音色、Glitch 与 Fill。
+**Club Game** is a six-ball challenge. Aim by moving the mouse, pull back and release, or press **Shoot**. Consecutive pots increase the score, and a scratch costs 50 points. **New Rack** starts another round. Game audio plays in the plug-in rather than creating production takes.
 
-每个固定圆盘可直接拖动。点选圆盘或用 **Table → Target** 指定一个靶，选择 **Solid** 或 **Pass Through**。实体靶反弹母球。可穿透靶在母球进入时发声，保留原来的方向和速度，并用虚线轮廓区分。各靶位置和碰撞方式随工程保存。
+## Samples and WAV export
 
-1. 在 Ableton 的 MIDI 轨加载 **Fun Billiards** 插件，或先启动 Standalone。不必录制 DAW。
-2. 在 Free Table 单击台面空白处可以瞄准。按住向后拉时，右侧 **Angle / Force** 和左下力度条会同步更新，松开即击球。也可以在右侧直接设定角度和力度，再按 **▶** 或空格击球。鼠标滑过台面时会保留当前设置。按 Esc 可取消后拉或停止播放。固定靶的虚线会预示最初几次反弹。
-3. 球撞到台面边墙或彩色靶时触发一个材质采样。**SHUFFLE** 把每次碰撞随机映射到任意材质；关掉时，由碰到的位置决定材质，每次仍会随机取该材质的一种内置变体。
-4. **SPEED** 改初始速度；**ELASTICITY** 决定每次反弹保留多少速度；**PITCH FALL** 决定音高逐步变化的幅度，正值上升、负值下降；**VOLUME DECAY** 和 **HIGH DECAY** 分别控制后续撞击的响度与高频衰减。
-5. **SYNC** 用宿主 BPM 缩放球的运动。如果宿主在播放且提供 PPQ，试听的发射点对齐下一条 1/16 网格，撞击之间保留真实反弹间距，不逐次强制量化。无宿主 BPM 时用 **MANUAL BPM**；关闭 SYNC 则自由运行。每一球固定用发射时的 BPM，速度不会在飞行中跟随变速。
-6. **TAKE TRAY** 为每次有撞击的发射生成一份 24-bit stereo WAV，无需开启 DAW 录制。左/右小箭头查看更早或更新的录音。点每行的 **▶** 试听，播放中点 **■** 停止。按住 **DRAG WAV** 可拖到 Ableton 音频轨或 Clip 槽，单击可复制文件路径。保留网格起点时，第一次撞击前可能有短暂留白。宿主量化等待不会写入 WAV。
+The Sample Rack has five materials with original Material, Synth, and Texture voices. **Hybrid** preserves the material attack and blends in an electronic tail. Rows in the Sample Rack and Drum Rack have audition, load, and restore controls. You can drop WAV, AIFF, FLAC, OGG, or MP3 files onto a row, including from a DAW that provides the underlying file. Each row uses up to the first three seconds of mono or stereo audio. Imported samples are embedded in the project and user preset.
 
-## 0.8：袋口、撞击动画与 Reverse
+The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid Start** retains leading rests. **Trim to First Sound** removes the leading silence while retaining the start of the audible event. Use the arrows to page through recordings, the play icon to audition them, and **Drag WAV** to move one into your session. In Ableton Live, **Collect All and Save** can keep the imported WAV with the project.
 
-- 袋口画成约 34–38 px 的库边开口而不是厚圆环。角袋与中袋形状不同。母球和彩球统一约 20 px。物理球径和进袋半径没变；收球时用短动画把球送入袋口，音频仍以原接触位置为准。
-- 台面右上 **Impact FX** 可关。底图缓存，动画只按录好的撞击事件绘制；一次最多画 12 个同屏动画，闲置时不持续重绘。Stutter 是短条序列、Bit Crush 是蓝色碎像素、Reverse 是内收的粉色圆、Ring 是双环，FM/AM 是不同的波形，入袋会冒短的金色粒。
-- **Glitch → Reverse Timing** 有 **After Hit** 与 **Suck-In**。前者保留原本的倒放；后者把同一击的短反向片段加在撞击之前，不挪动落拍。只开 Reverse 时，原撞击和尾音不被 Suck-In 替换；可以继续叠加其它 Glitch 效果，后者仍独立控制干湿。如果撞击过于靠近 WAV 开头，预卷自动缩短或跳过，不塞负时间的音频。
+## Build from source
 
-## 0.7：音色库
+Use Git, CMake 3.22 or later, and a C++17 toolchain. The default build fetches JUCE 8.0.8. You can also point the build at a local JUCE checkout.
 
-右侧 **Sound Bank** 的菜单可以在不改轨迹的情况下改变每种材质的声音：
+### macOS
 
-- **Material**：原版 30 个材质拟声；旧工程默认保持这个选择。
-- **Synth**：30 个原创立体声电子音色，有 FM 结晶、脉宽短击、Acid 扫频、频谱和弦和下滑电压音。
-- **Texture**：30 个原创数字样本，有颗粒碎片、纸状噪声、数据信号、空气扫掠和磁带减速质感。全部由程序生成，不是第三方录音。
-- **Hybrid**：保留原材质最前约 9 ms 的起音，随后让 Synth 或 Texture 层渐入。**Electronic Layer** 控制电子层深度；设为 0 时与 Material 完全相同。不同碰撞抽到的电子尾巴可不同。
-- 材质行仍能替换为自己的 WAV、AIFF 等文件。自定义采样在该行优先，不会被切换 Palette 强制盖掉。切换 Palette 后点 **Fill → Reroll Tone** 可在同一轨迹上生成新音色。
-
-## 0.6：台球桌界面
-
-新版采用俯视绿绒布、木纹库边、菱形瞄点、六个带网纹的袋口、编号球和球杆。底图由 JUCE 程序绘制并缓存，不需要另外下载纹理。
-
-在 **Play → Call Your Pocket** 中，Cut 默认在左下、Ring 在右下、Suck 在上侧中袋。点击已分配的袋口会叫它；点一个还未分配的库边袋口，会把当前叫的音效袋移到那里。把袋口拖近库边洞口会自动吸附，仍可拖到台面中间做创意布局。 **只有高亮的叫袋会捕获球**，其余洞口是可选停靠位，不改变本次球的反弹。关闭 Call 后，旧的单袋玩法与普通 Break 不变。旧工程保存过的自定义袋位继续读取，不会强行清空。
-
-## Play 页：叫袋、Groove 与调性
-
-- **Call Your Pocket**：开关会启用多球台面。可在右侧选择 **Cut / Ring / Suck**，也可在台面上点袋口叫袋、拖袋口搬位置。每杆只有被叫的袋口参与捕获，只触发一次。没有打进也照常生成 take；极轻的杆连有效碰撞都没有时给一个轻触音。关闭叫袋会恢复通常的 Break 行为及旧的 Capture Pocket 开关。
-- 默认左下 **Cut**：一下短撞后迅速收掉，给下一拍留空；默认右下 **Ring**：把撞击接成会共鸣的金属颗粒尾音；默认上方中袋 **Suck**：把撞击反向推向落点，然后收掉。打进后，后续物理碰撞不再加入当前 take。如果启用 Fill to Beat，成功的袋口负责最后的结尾位置；仍由宿主小节线决定何时播。
-- **Groove**：在 Fill to Beat 模式用 **Natural / Syncopation / Triplet / Swing** 和力度滑杆控制。只移动最多三个最强的引子撞击，保留弱撞击、袋口事件及固定的落点。当格点和邻居冲突时保持原事件顺序，不硬挤进格。
-- **Key Mode**：选择 12 个根音之一；音阶可用根音+五度（含八度）、大调、自然小调、或小调五声音阶。量化 FM 载波基频和颗粒尾音的共振中心，而不全局移调任何干冲击采样。FM 的瞬时调制仍保留，所以不是把每个瞬态锁成固定音高。
-
-## Ear Candy / Fill 页
-
-- **Fill to Beat**：选半拍、1、2 或 4 拍。聚合相邻碰撞，保留指定数量的主撞击，按原先的错落重排在引子内，最后一个主撞击的起音落在引子终点。宿主播放且 SYNC 开启时，软件等到有足够提前量的小节线（读宿主拍号和小节 PPQ；缺失则按 4/4 网格推断）。无传输时立刻播放。渲染后改变 BPM 并不会实时拉伸已录的 WAV。
-- **Audio vs. visual**：画面把完整物理过程连续缩放到引子长度，不用零散声响事件跳动球的位置。音频 WAV 从引子开头开始，不包含等待小节的空白。将 WAV 放到目标小节前选定的拍数即可对齐，例如 120 BPM 的一拍引子在 0.500 秒落点，尾音可以继续。
-- **Accent Shaping**：为紧挨的碰撞选主角；轻撞保持短而干，中撞加短重复，重撞可以加倒放与金属调制。Glitch 页已有模块开启时，Accent 用力度调整原链路的处理概率。
-- **Reroll Tone**：冻结上一球的接触位置、时间、轨迹和装置触发；重新选工厂采样和效果随机值，使用当前音色和 Fill 设置。适合连续做几个 take，不用重新瞄准。如果所有相关材质都换成单一样本、且没有概率处理，重复可能听起来一样。
-- **Prism Gate**（Moving Table）：球首次穿过粉色门后，接下来最多 3 次有效碰撞变为玻璃侧材质，并启用 Ring 交叉处理。门不改变运动方向。
-- **Capture Pocket**（Moving Table）：球进入金色圆袋时离开物理模拟，并将上一段可用的撞击切成颗粒尾音。若没有前一次撞击，或 Fill 筛掉了那次撞击，就以可用的上一撞／球本身材质为来源。
-- **Glass Suck-In**：一键加载并发射一拍预设。前面几下的玻璃从两侧向中间汇合，反向吸气推到一声居中的玻璃重音。默认从原来的 21 球示例 92 次撞击挑到 7 次。
-
-## Break：把一整桌球打散
-
-在 **Gameplay → Table** 选 **Moving Balls**，台面会使用 3–21 个可移动材质球加一颗母球。点 **Power Break** 会切换台面、瞄准正前方，并以满力度和 1.55 倍速度开球。**Shot** 页可改角度、力度、速度和弹性。每次开球都会重新摆球，点 **Fixed Targets** 可切回固定靶。
-
-- 每颗球都有半径、材质和质量。二维连续圆体碰撞根据接触法线交换动量，会连锁碰撞，也会撞墙反弹。**Rolling drag** 控制滚动减速。模拟的是平面圆体，不包含旋转、侧旋或 3D 跳球。
-- 每次有效撞击激发两个材质（球与球，或球与墙）。音量受撞击强度影响，立体声位置取自碰撞所在的横坐标。极弱的接触仍参与物理计算，但不触发音符；每杆最长模拟 10 秒，最多记录 720 次可闻撞击。
-- **Collision** 只改变球与球的声音：**Mix** 叠加两种材质，**AM** 让双方的振幅包络影响彼此的音量，**Ring** 直接相乘，**FM** 则让双方的采样信号交叉调制各自材质共振器的瞬时频率。不是简单地给整段加一个 FM 插件。**Cross depth** 在 Mix 和所选交叉效果间混合；球撞墙仍是球与墙两种材质的叠加。
-- 交叉调制采用两种采样最初最多 480 ms；仍可给材质换样本，也能叠加 Glitch 页的处理。一球生成一个已经包含全部碰撞音的立体声 WAV，拖放及清理规则不变。
-
-回归测试会用同一杆比较 Mix、AM、Ring 和 FM。
-
-## Glitch：每次撞击触发效果
-
-在 **Effects → Glitch** 开效果。各模块可独立使用或叠加，默认关闭。可以先按 **Load Glitch**，再击球听切片、倒放与破碎的组合。点 **FX Off** 关闭所有模块。Step Lane 也有独立的 **Glitch** 标签。
-
-| 模块 | 听感与控制方式 |
-|---|---|
-| **Stutter** | 把一次撞击切成短片，按 1/8 到 1/128 的间隔循环触发 2–8 次，重复逐渐变轻并左右跳动。 |
-| **Reverse** | 倒放片段；单独使用取撞击开头最多 220ms，叠加 Stutter 时倒放短切片。 |
-| **Bit Crush** | 同时降位深和采样频率，力度越高颗粒和阶梯感越强。 |
-| **Ring Mod** | 用 30–3200 Hz 正弦载波调制，给木头、玻璃等音色加非谐波边带。 |
-
-**Hit chance** 决定每次撞击是否走已开启的效果链；没抽中的撞击保持原音。**Wet mix** 混合原音与效果音。处理顺序是截取/倒放 → 重触发 → Bit Crush → Ring Mod。重复间距按 BPM 计算，以每次碰撞本身为起点，不强制把碰撞量化到全局网格；关闭 SYNC 则由 Manual BPM 控制间距。参数在下一球生效，自动导出的 WAV 包含当前效果和可听尾音。
-
-0.2 的 Dry / Glitch 测试使用同一条轨迹和同一采样种子；该回归测试在源码 `Tests/ProcessorSmoke.cpp` 中保留。
-
-## 材质与用户采样
-
-- **Sample Rack** 的每行都有播放按钮，可以试听当前 Sound Bank 的内置材质或该行替换后的采样。再点一次停止。Step Lane 循环时也可以试听。
-- 在 Step Lane 选中一颗球后，用下方的 **Bank** 选择该步的音色库。**Rack** 使用 Sample Rack 的默认库和自定义采样。直接选择 **Material / Synth / Texture / Hybrid** 时，这一步会用所选内置库中对应材质的声音。可以让同一个 Glass 材质在不同步上使用不同音色库。选择会即时更新正在播放的循环，并随工程和用户预设保存。
-- **Drum Rack** 在右侧为 Kick、Snare、Hat、Perc 各提供试听、加载和恢复按钮。也可以把音频文件拖到鼓轨的格子或右侧采样行。
-- Material 库：玻璃、木头、铁、陶瓷、橡胶各 6 个原始合成敲击音，共 30 个。它们是模拟材质的合成音，不是现场录音，也没有引入第三方样本。
-- 点击对应行的**文件夹**图标，或直接拖入 WAV、AIFF、FLAC、OGG、MP3。DAW 拖拽需要宿主向插件提供底层音频文件。可直接拖到 Glass 等材质行。每行保留采样的前 3 秒，可用单声道或立体声。旁边的**回转箭头**恢复该行的内置音色。
-- DAW 工程会嵌入插件的自定义采样，重新打开时可以直接恢复。旧工程会先尝试读取旧路径，当采样成功加载后，再保存工程即可嵌入音频。Take Tray 生成的临时 WAV 可以拖进 DAW。要把拖入的 WAV 一起带走，在 Ableton 中使用 **Collect All and Save**。
-
-## macOS / Ableton Live
-
-准备 CMake 3.22+、Apple Xcode Command Line Tools 与 Git（第一次构建下载 JUCE 8.0.8）。进到解压目录，在终端运行：
+Install the Xcode Command Line Tools and run the build script from the repository root.
 
 ```sh
 bash ./build-macos.command
 ```
 
-也可以运行 `bash ./build-macos.command --install` 安装到当前用户的 VST3/AU 插件目录，不覆盖现有副本。如果已经装了旧版，请先退出 Live，把旧插件移到不扫描的备份目录，再安装 0.16.1；插件 ID 保持不变。默认按本机架构构建。Ableton 中打开相应插件系统目录并重新扫描；如只是试听，直接打开生成的 Standalone。若已经有 JUCE 8.0.8 源码，可设 `RICOCHET_JUCE_PATH=/path/to/JUCE`，避免网络下载。
+The script builds AU, VST3, and Standalone for the local architecture. To use a local JUCE checkout or install the plug-ins for the current user, run these commands as needed.
 
-## Linux / Windows
+```sh
+RICOCHET_JUCE_PATH=/path/to/JUCE bash ./build-macos.command
+bash ./build-macos.command --install
+```
 
-CMake 支持构建 Standalone 与 VST3。Linux 需要 ALSA、freetype/fontconfig 和 X11 的开发依赖；Windows 需要 Visual Studio 的 C++ 工作负载。生成路径为 `build/RicochetFill_artefacts/`。
+The installer checks the user and system plug-in folders for existing copies. If you are upgrading from Fun Billiards or the earlier **Ricochet Fill** name, close the DAW and move older copies outside its scan paths before installing. The plug-in identifiers are shared with Ricochet Fill. Rescan the AU or VST3 folder in your DAW after installation.
+
+### Linux and Windows
+
+CMake defines VST3 and Standalone targets on both platforms. Linux builds require the ALSA, FreeType, fontconfig, and X11 development libraries.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -186,4 +97,4 @@ cmake --build build --config Release --parallel 4
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-`-DRICOCHET_INTEGRATION_TESTS=ON` 会生成 `ricochet_smoke`，在有图形会话的主机运行。JUCE 是独立依赖，在单独分发基于 JUCE 的二进制前请核对其 [AGPLv3 / 商业授权](https://github.com/juce-framework/JUCE/blob/8.0.8/LICENSE.md) 条款。
+Add `-DRICOCHET_JUCE_PATH=/path/to/JUCE` when configuring to use a local checkout. Build products are under `RicochetFill_artefacts` in the build directory. Configure with `-DRICOCHET_INTEGRATION_TESTS=ON` and build the `ricochet_smoke` target to run the processor and editor checks in a graphical session.
