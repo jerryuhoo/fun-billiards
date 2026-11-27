@@ -861,10 +861,36 @@ int main(int argc,char** argv) {
             drag(wave(0),wave(25),5,8);
             speed->setValue(3.15,sendNotificationSync);
             reverse->setToggleState(true,dontSendNotification);reverse->onClick();
-            const auto edited=waitForLoopEdit(p,shifted);
-            check(edited && edited!=shifted && edited->take.left!=shifted->take.left &&
-                  edited->take.lane.breakPlayback.in==25 && edited->take.lane.breakPlayback.reverse,
+            const auto sliced=waitForLoopEdit(p,shifted);
+            check(sliced && sliced!=shifted && sliced->take.left!=shifted->take.left &&
+                  sliced->take.lane.breakPlayback.in==25 && sliced->take.lane.breakPlayback.reverse,
                   "Break source edits must reach the running loop");
+            auto* gain=dynamic_cast<Slider*>(ed->findChildWithID("lane-gain"));
+            auto* pan=dynamic_cast<Slider*>(ed->findChildWithID("lane-pan"));
+            auto* pitch=ed->findChildWithID("lane-pitch");
+            auto* bank=ed->findChildWithID("lane-sound-bank");
+            check(gain && pan && pitch && bank,"Missing shared mix controls");
+            const auto click=[&](Point<float> at) {
+                const auto now=Time::getCurrentTime();
+                ed->mouseDown(MouseEvent(mouse,at,ModifierKeys(ModifierKeys::leftButtonModifier),
+                    0.f,0.f,0.f,0.f,0.f,ed.get(),ed.get(),now,at,now,1,false));
+                ed->mouseUp(MouseEvent(mouse,at,ModifierKeys{},0.f,0.f,0.f,0.f,0.f,ed.get(),ed.get(),now,at,now,1,false));
+            };
+            const auto ballGain=p.params().lane.effectiveGain(1);
+            click(rb::table::project(rb::laneSlot(1,16)));
+            check(pitch->isVisible() && bank->isVisible() && std::abs(gain->getValue()-ballGain)<1.e-4,
+                  "Clicking a ball must focus its mixer and ball controls");
+            click({(x(5)+x(9))*.5f,299.f});
+            check(!pitch->isVisible() && !bank->isVisible() && gain->isEnabled() && pan->isEnabled() &&
+                  std::abs(gain->getValue())<1.e-4 && pan->getValue()==0.,
+                  "Clicking the Break must select it exclusively and show its mix");
+            const auto mixPhase=p.playedSamples.load();
+            gain->setValue(-9.,sendNotificationSync);pan->setValue(65.,sendNotificationSync);
+            const auto edited=waitForLoopEdit(p,sliced);
+            check(edited && edited!=sliced && edited->take.right!=sliced->take.right &&
+                  edited->take.lane.breakPan==65 && std::abs(edited->take.lane.breakGainDb+9.)<1.e-4 &&
+                  p.params().lane.effectiveGain(1)==ballGain && p.playedSamples.load()==mixPhase,
+                  "Break mixing should affect its audio at the current beat while keeping ball values");
             const auto phase=p.playedSamples.load();
             breakButton->onClick();
             const auto muted=waitForLoopEdit(p,edited);
@@ -897,7 +923,8 @@ int main(int argc,char** argv) {
             check(recall.loadLanePreset(preset) && recall.params().lane.breakEnd==8 &&
                   recall.params().lane.handoff==5 && recall.params().lane.breakPlayback.out==80 &&
                   std::abs(recall.params().lane.breakPlayback.speed-3.15)<1.e-4 &&
-                  recall.params().lane.breakPlayback.reverse && recall.breakTakeSelection().second=="Take 01",
+                  recall.params().lane.breakPlayback.reverse && recall.breakTakeSelection().second=="Take 01" &&
+                  recall.params().lane.breakPan==65 && std::abs(recall.params().lane.breakGainDb+9.)<1.e-4,
                   "The user preset must embed the Break source, interval and editing controls");
             dice->onClick();
             const auto rolledBreak=p.params().lane;

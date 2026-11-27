@@ -1005,7 +1005,8 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     laneClear.setTooltip("Clear the visible steps. Steps 9–16 are retained when using 8 steps.");
     laneClear.onClick=[this]{
         for(int i=0;i<proc.params().lane.count();++i) proc.clearLaneSlot(i);
-        selectedLane=-1;refreshLaneInspector(proc.params().lane);repaint();
+        if(selectedLane>=0) selectedLane=-1;
+        refreshLaneInspector(proc.params().lane);repaint();
     };
     auto makeLaneSlider=[this](Slider& s,const char* title,const char* id,double lo,double hi,double inc,const char* suffix,double reset) {
         s.setComponentID(id);s.setTitle(title);s.setName(title);
@@ -1019,10 +1020,10 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     laneSwingAttach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"laneswing",laneSwing);
     makeLaneSlider(lanePitch,"Selected ball pitch","lane-pitch",-48,48,1," st",0);
     lanePitch.setTooltip("Relative to this sample's original pitch. Double-click to reset.");
-    makeLaneSlider(laneGain,"Selected ball volume","lane-gain",-36,6,.1," dB",0);
-    laneGain.setTooltip("Relative gain of selected ball. Double-click to reset.");
-    makeLaneSlider(lanePan,"Selected ball pan","lane-pan",-100,100,1,"",0);
-    lanePan.setTooltip("Left moves the ball up, right moves it down. Double-click to center.");
+    makeLaneSlider(laneGain,"Selected volume","lane-gain",-36,6,.1," dB",0);
+    laneGain.setTooltip("Adjust the selected ball or Break volume. Double-click to reset.");
+    makeLaneSlider(lanePan,"Selected pan","lane-pan",-100,100,1,"",0);
+    lanePan.setTooltip("Adjust the stereo position of the selected ball or Break. Double-click to center.");
     lanePan.textFromValueFunction=[](double value) {
         const auto pan=roundToInt(value);
         return pan==0?String("C"):String(pan<0?"L":"R")+String(std::abs(pan));
@@ -1052,10 +1053,12 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
             proc.set(kLanePitchIds[selectedLane],float(lanePitch.getValue()));
     };
     laneGain.onValueChange=[this]{
-        if(selectedLane>=0) proc.setLaneGain(selectedLane,float(laneGain.getValue()));
+        if(selectedLane==breakSelection) proc.set(kBreakGain,float(laneGain.getValue()));
+        else if(selectedLane>=0) proc.setLaneGain(selectedLane,float(laneGain.getValue()));
     };
     lanePan.onValueChange=[this]{
-        if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0) {
+        if(selectedLane==breakSelection) proc.set(kBreakPan,float(lanePan.getValue()));
+        else if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0) {
             proc.set(kLanePanIds[selectedLane],float(lanePan.getValue()));
             repaint(laneGrid.toNearestInt());
         }
@@ -1088,7 +1091,9 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
             proc.set("lanebreakend",float(lane.breakEnd>0?std::max(start,lane.breakEnd):lane.count()));
         if(start==0) proc.set(kBreakMute,0.f);
         proc.set("lanehandoff",float(start));
-        updateBreakControls(proc.params().lane);
+        const auto updated=proc.params().lane;
+        updateBreakControls(updated);
+        refreshLaneInspector(updated);
         repaint();
     };
     breakEnd.setComponentID("lane-break-end");breakEnd.setTitle("Last step of Break");
@@ -1124,7 +1129,9 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
             proc.set("lanebreakend",float(lane.count()));
         }
         proc.set(kBreakMute,lane.playsBreak()?1.f:0.f);
+        selectedLane=breakSelection;
         showBreak();
+        refreshLaneInspector(proc.params().lane);
     };
     for(auto* c:std::array<Component*,8>{&diceScope,&handoff,&breakEnd,&breakSource,&breakTab,&breakButton,&lockTool,&undoDice})
         addChildComponent(*c);
@@ -1349,8 +1356,10 @@ void Editor::showLaneControls(bool on) {
     laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
     for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
     for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
-    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&lanePalette,&diceScope,&lockTool,&undoDice})
+    for(auto* c:std::array<Component*,7>{&laneBrush,&laneClear,&laneGain,&lanePan,&diceScope,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
+    lanePitch.setVisible(laneGain.isVisible() && selectedLane!=breakSelection);
+    lanePalette.setVisible(lanePitch.isVisible());
     breakButton.setBounds(relayShowing?Rectangle<int>{169,104,88,24}:Rectangle<int>{520,255,135,24});
     breakButton.setVisible(laneOn && !clubOn && (relayShowing || (on && panel!=Panel::drums)));
 }
@@ -1455,20 +1464,25 @@ void Editor::setLaneMaterial(int material) {
 }
 void Editor::refreshLaneInspector(const LaneSettings& p) {
     if(selectedLane>=p.count() || (selectedLane>=0 && !p.steps[size_t(selectedLane)])) selectedLane=-1;
-    const int material=selectedLane>=0?(p.steps[size_t(selectedLane)]-1)%types+1:0;
+    if(selectedLane==breakSelection && !p.hasBreak()) selectedLane=-1;
+    const bool ballSelected=selectedLane>=0, breakSelected=selectedLane==breakSelection;
+    const int material=ballSelected?(p.steps[size_t(selectedLane)]-1)%types+1:0;
     const auto selection=std::pair{selectedLane,material};
     if(selection!=inspectedLaneMaterial) {
         inspectedLaneMaterial=selection;
         if(material>0) laneBrush.setSelectedId(material,dontSendNotification);
     }
-    lanePitch.setEnabled(selectedLane>=0);
-    laneGain.setEnabled(selectedLane>=0);
-    lanePan.setEnabled(selectedLane>=0);
-    lanePalette.setEnabled(selectedLane>=0);
-    lanePalette.setSelectedId(selectedLane>=0?p.paletteOverrides[size_t(selectedLane)]+2:0,dontSendNotification);
-    lanePitch.setValue(selectedLane>=0?p.semitones[size_t(selectedLane)]:0,dontSendNotification);
-    laneGain.setValue(selectedLane>=0?p.effectiveGain(selectedLane):0,dontSendNotification);
-    lanePan.setValue(selectedLane>=0?p.pan[size_t(selectedLane)]:0,dontSendNotification);
+    const bool showBallControls=laneGain.isVisible() && !breakSelected;
+    lanePitch.setVisible(showBallControls);
+    lanePalette.setVisible(showBallControls);
+    lanePitch.setEnabled(ballSelected);
+    lanePalette.setEnabled(ballSelected);
+    laneGain.setEnabled(ballSelected||breakSelected);
+    lanePan.setEnabled(ballSelected||breakSelected);
+    lanePalette.setSelectedId(ballSelected?p.paletteOverrides[size_t(selectedLane)]+2:0,dontSendNotification);
+    lanePitch.setValue(ballSelected?p.semitones[size_t(selectedLane)]:0,dontSendNotification);
+    laneGain.setValue(breakSelected?p.breakGainDb:ballSelected?p.effectiveGain(selectedLane):0,dontSendNotification);
+    lanePan.setValue(breakSelected?p.breakPan:ballSelected?p.pan[size_t(selectedLane)]:0,dontSendNotification);
 }
 int Editor::selectedFxStep() const {
     const auto target=fxTarget.getSelectedId();
@@ -1892,7 +1906,8 @@ void Editor::timerCallback() {
     if(laneOn && !clubOn) {
         refreshLaneInspector(p.lane);
         if(panel==Panel::laneFx) refreshCellFx(p.lane);
-        const bool isBreak=!p.lane.breakMuted && laneDragSlot<0 && !drumStroke && !breakDrag && playingClip && playingClip->take.breakScene &&
+        const bool isBreak=selectedLane!=breakSelection && !p.lane.breakMuted &&
+                           laneDragSlot<0 && !drumStroke && !breakDrag && playingClip && playingClip->take.breakScene &&
                            cursor>=0 && double(cursor)/playingClip->take.rate>=playingClip->take.breakAt;
         if(isBreak!=relayShowing) {
             relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;dirty=true;
@@ -2174,10 +2189,13 @@ void Editor::mouseDown(const MouseEvent& e) {
         }
         if(left && !lockTool.getToggleState() && !e.mods.isShiftDown() && !e.mods.isAltDown()) {
             if(const auto handle=breakHandleAt(e.position,p.lane)) {
+                selectedLane=breakSelection;
+                laneDragSlot=-1;
+                refreshLaneInspector(p.lane);
                 breakDrag=BreakDrag{*handle,e.position.x,p.lane.handoff,p.lane.breakLastStep(),p.lane.count()};
                 hoverSlot=-1;
                 setMouseCursor(*handle==BreakHandle::move?MouseCursor::DraggingHandCursor:MouseCursor::LeftRightResizeCursor);
-                repaint(laneGrid.toNearestInt());
+                repaint();
                 return;
             }
         }
@@ -2441,6 +2459,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     const auto& lane=p.lane;
     const auto audible=laneAudibility(lane);
     const int count=lane.count(), perBeat=int(std::lround(1./lane.beatStep()));
+    const bool selectedBreak=selectedLane==breakSelection && lane.hasBreak();
     const bool sameGrid=showingTake && playingClip->take.lane.count()==count && playingClip->take.lane.division==lane.division;
     const double time=sameGrid&&cursor>=0?double(cursor)/playingClip->take.rate:-1.;
     const double bpm=showingTake?playingClip->take.laneBpm:std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
@@ -2475,8 +2494,9 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         const bool playingBreak=!lane.breakMuted && time>=0 && playingClip->take.breakUntil>time && playingClip->take.breakAt<=time;
         const auto tint=lane.breakMuted?dim:pink;
         const auto band=breakBand(lane);
-        g.setColour(tint.withAlpha(playingBreak?.20f:.085f));g.fillRoundedRectangle(band,4.f);
-        g.setColour(tint.withAlpha((playingBreak||breakDrag)?.88f:.46f));g.drawRoundedRectangle(band,4.f,1.f);
+        g.setColour(tint.withAlpha(playingBreak?.20f:selectedBreak?.15f:.085f));g.fillRoundedRectangle(band,4.f);
+        g.setColour(tint.withAlpha((selectedBreak||playingBreak||breakDrag)?.94f:.46f));
+        g.drawRoundedRectangle(band,4.f,selectedBreak?1.5f:1.f);
         const auto grip=band.withHeight(breakGripHeight);
         g.setColour(tint.withAlpha(.14f));g.fillRoundedRectangle(grip,3.f);
         g.setColour(tint.withAlpha(.83f));
@@ -2494,7 +2514,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         const bool replaced=!lane.breakMuted && lane.breakCovers(i);
         const auto mask=lane.fxMask[size_t(i)];
         if(locked) smallLock(g,q.x-(mask>0?7.f:0.f),laneBadgeY,gold);
-        if(panel==Panel::laneFx && i==selectedFxStep()) {
+        if(panel==Panel::laneFx && !selectedBreak && i==selectedFxStep()) {
             g.setColour(gold.withAlpha(.43f));g.drawRoundedRectangle(ballOutline,8,1);
         }
         if(mask>0) {
@@ -2563,15 +2583,22 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         word(g,names[size_t(i)],{x+22,materialChipY,78,materialChipHeight},12,selected?light:dim);
     }
     g.setColour(line);g.drawHorizontalLine(460,77,651);
-    const auto selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
-    word(g,selected?"STEP "+String(selectedLane+1).paddedLeft('0',2)+" / BANK":"SOUND BANK",
-         {79,466,105,15},9,selected?mint:dim,Justification::centredLeft,true);
-    word(g,"SEMITONES",{190,466,96,15},9,dim,Justification::centredLeft,true);
+    if(selectedBreak) {
+        const auto range=String(lane.handoff).paddedLeft('0',2)+String::fromUTF8("–")+
+                         String(lane.breakLastStep()).paddedLeft('0',2);
+        word(g,"BREAK "+range,{79,480,252,26},12,lane.breakMuted?dim:pink,Justification::centredLeft,true);
+    } else {
+        const bool selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
+        word(g,selected?"STEP "+String(selectedLane+1).paddedLeft('0',2)+" / BANK":"SOUND BANK",
+             {79,466,105,15},9,selected?mint:dim,Justification::centredLeft,true);
+        word(g,"SEMITONES",{190,466,96,15},9,dim,Justification::centredLeft,true);
+    }
     word(g,"VOLUME",{349,466,96,15},9,dim,Justification::centredLeft,true);
-    word(g,String::fromUTF8("PAN   L ↑   R ↓"),{508,466,143,15},9,dim,Justification::centredLeft,true);
-    word(g,showingTake?"EDITS UPDATE THE PLAYING LOOP":
-         "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
-         {79,514,570,15},9,dim);
+    word(g,selectedBreak?String("PAN"):String::fromUTF8("PAN   L ↑   R ↓"),{508,466,143,15},9,dim,Justification::centredLeft,true);
+    if(showingTake || !selectedBreak)
+        word(g,showingTake?"EDITS UPDATE THE PLAYING LOOP":
+             "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
+             {79,514,570,15},9,dim);
 }
 namespace {
 constexpr float drumX=160.f, drumWidth=490.f;

@@ -267,6 +267,7 @@ private:
     juce::Slider laneSwing,lanePitch,laneGain,lanePan;
     juce::ComboBox lanePalette;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;
+    static constexpr int breakSelection=-2;
     int selectedLane=-1, laneDragSlot=-1;
     std::pair<int,int> inspectedLaneMaterial{-1,0};
     float laneDragY=0.f, laneDragDb=0.f;

@@ -407,6 +407,12 @@ int main() {
         check(start==18225 && end==45000 && clipped.left.size()==end && clipped.left[start-1]==0.f &&
               clipped.left[start]==.5f && clipped.right[start]==.25f && clipped.left.back()==0.f &&
               clipped.audibleHits==1,"Take audio must resample in stereo and fade out inside the exact Break window");
+        p.lane.breakGainDb=-6.;p.lane.breakPan=100;
+        const auto panned=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        check(panned.breakAt==clipped.breakAt && panned.breakUntil==clipped.breakUntil &&
+              panned.left[start]==0.f && std::abs(panned.right[start]-.375*std::pow(10.,-6./20.))<1.e-6,
+              "Break volume and pan must move and scale its stereo source without changing timing");
+        p.lane.breakGainDb=0.;p.lane.breakPan=0;
         for(size_t i=0;i<recorded.left.size();++i)
             recorded.left[i]=float(i)/float(recorded.left.size());
         p.lane.breakPlayback={25,75,2.,false};

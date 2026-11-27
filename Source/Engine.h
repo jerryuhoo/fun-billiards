@@ -83,6 +83,8 @@ struct LaneSettings {
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
     int breakEnd=0; // Inclusive one-based end. Zero retains the full shot for older projects.
     bool breakMuted=false;
+    double breakGainDb=0.;
+    int breakPan=0;
     BreakPlayback breakPlayback;
     double swing=50.;
     std::array<int,16> semitones{};
@@ -1113,6 +1115,11 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     const auto ramp=std::min(frames,size_t(std::llround(.003*rate)));
     const auto fadeIn=bounded&&(playback.reverse || in>0)?ramp:0;
     const auto fadeOut=bounded&&(frames==window || stop<100 || playback.reverse)?ramp:0;
+    const auto level=float(std::pow(10.,std::clamp(p.lane.breakGainDb,-36.,6.)/20.));
+    const auto pan=std::clamp(p.lane.breakPan,-100,100);
+    const auto cross=float(std::sin(std::abs(pan)*pi/200.));
+    const auto farGain=std::sqrt(1.f-cross*cross);
+    const auto nearScale=1.f/(1.f+cross);
     for(size_t i=0;i<frames;++i) {
         const double travel=double(i)*increment;
         const double position=playback.reverse?std::max(double(sliceStart),double(sliceEnd-1)-travel):
@@ -1122,10 +1129,14 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
         const auto fraction=position-double(first);
         const float rise=i<fadeIn?float(i)/float(fadeIn):1.f;
         const float fall=frames-i<=fadeOut?float(frames-i-1)/float(fadeOut):1.f;
-        const auto gain=std::min(rise,fall);
-        const auto read=[&](const auto& channel){return gain*float(channel[first]+(channel[next]-channel[first])*fraction);};
-        out.left[offset+i]=mixSaturated(out.left[offset+i],read(left));
-        out.right[offset+i]=mixSaturated(out.right[offset+i],read(right.empty()?left:right));
+        const auto gain=level*std::min(rise,fall);
+        const auto read=[&](const auto& channel){return float(channel[first]+(channel[next]-channel[first])*fraction);};
+        auto l=read(left),r=read(right.empty()?left:right);
+        // Fold the opposite channel toward the pan target, retaining one-sided source material.
+        if(pan<0) {l=(l+r*cross)*nearScale;r*=farGain;}
+        if(pan>0) {r=(r+l*cross)*nearScale;l*=farGain;}
+        out.left[offset+i]=mixSaturated(out.left[offset+i],std::clamp(l*gain,-1.f,1.f));
+        out.right[offset+i]=mixSaturated(out.right[offset+i],std::clamp(r*gain,-1.f,1.f));
     }
     out.wave.fill(0.f);
     for(size_t i=0;i<end;++i) {

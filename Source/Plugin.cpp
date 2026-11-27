@@ -235,6 +235,9 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
                                                NormalisableRange<float>(.25f,4.f,.01f,.5f),1.f));
     l.add(std::make_unique<B>(ParameterID{kBreakReverse,5},"Reverse break",false));
     l.add(std::make_unique<B>(ParameterID{kBreakMute,6},"Mute Break",false));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{kBreakGain,8},"Break Volume",
+                                               NormalisableRange<float>(-36.f,6.f,.1f),0.f));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{kBreakPan,8},"Break Pan",-100,100,0));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"laneroll",1},"Dice scope",
         StringArray{"Rhythm + Material","Material Only","Rhythm Only"},0));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"exportstart",1},"Export start",
@@ -575,6 +578,7 @@ Params Processor::params() const {
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
     p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),get(kBreakSpeed),get(kBreakReverse)>.5};
     p.lane.breakMuted=get(kBreakMute)>.5;
+    p.lane.breakGainDb=std::round(get(kBreakGain)*10.)*.1;p.lane.breakPan=int(get(kBreakPan));
     p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
     p.lane.drumKit=int(get("drumkit"));p.lane.drumLevel=get("drumlevel");
     if(p.lane.enabled) {
@@ -621,6 +625,7 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     set(kBreakIn,float(lane.breakPlayback.in));set(kBreakOut,float(lane.breakPlayback.out));
     set(kBreakSpeed,float(lane.breakPlayback.speed));set(kBreakReverse,float(lane.breakPlayback.reverse));
     set(kBreakMute,lane.breakMuted?1.f:0.f);
+    set(kBreakGain,float(lane.breakGainDb));set(kBreakPan,float(lane.breakPan));
     set("drumsenabled",patch.drums);set("lanemute",patch.laneMute);
     forEachLaneMixerId([&](const char* id){set(id,0.f);});
     set("drumkit",float(patch.kit));set("drumlevel",.82f);
