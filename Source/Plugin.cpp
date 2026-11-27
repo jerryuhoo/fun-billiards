@@ -793,6 +793,29 @@ bool Processor::rollPattern(uint32_t seed,int face) {
     queueLanePlayback(seed,LaneRender::replace);
     return true;
 }
+bool Processor::rotateLanePattern(int direction) {
+    const auto lane=params().lane;
+    if(!lane.enabled || busy.load() || (direction!=-1 && direction!=1)) return false;
+    const auto shifted=rotateLane(lane,direction);
+    const int count=lane.count();
+    {
+        const ScopedLock lock(meta);
+        if(laneUndo && laneUndo->count()==count) *laneUndo=rotateLane(*laneUndo,direction);
+    }
+    applyLaneRoll(lane,shifted,count);
+    for(int i=0;i<count;++i) {
+        const auto slot=size_t(i);
+        if(lane.fxMask[slot]!=shifted.fxMask[slot]) set(kLaneFxIds[i],float(shifted.fxMask[slot]));
+        if(lane.fxMix[slot]!=shifted.fxMix[slot]) set(kLaneMixIds[i],float(shifted.fxMix[slot]));
+        if(lane.fxReverse[slot]!=shifted.fxReverse[slot]) set(kLaneReverseIds[i],float(shifted.fxReverse[slot]));
+    }
+    const auto locks=laneLocks(), shiftedLocks=rotateLaneMask(locks,count,direction);
+    if(shiftedLocks!=locks) set("lanelocks",float(shiftedLocks));
+    if(shifted.handoff!=lane.handoff) set("lanehandoff",float(shifted.handoff));
+    if(shifted.breakEnd!=lane.breakEnd) set(breakEndId,float(shifted.breakEnd));
+    // The live edit refresh keeps the current beat and the random rack's seed.
+    return true;
+}
 bool Processor::undoRoll() {
     auto p=params();
     if(!p.lane.enabled || busy.load()) return false;

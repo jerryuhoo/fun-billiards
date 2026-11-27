@@ -431,6 +431,18 @@ int main() {
         check(muted.breakAt<0. && muted.lane.breakMuted && muted.lane.handoff==4 && muted.lane.breakEnd==8 &&
               muted.scene.hits.size()==1 && muted.scene.hits[0].stepIndex==3,
               "Muting must bypass the Break source and bring back the ball in its range");
+        p.lane.breakMuted=false;p.lane.breakPlayback={};p.lane.steps.fill(0);
+        p.lane.handoff=16;p.lane.breakEnd=1;
+        p.lane.steps[0]=1;p.lane.steps[15]=2;
+        const auto wrapped=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        constexpr size_t loopFrames=90000, tailStart=85725, headEnd=6975;
+        const double heardAtHead=(loopFrames-tailStart)*.5/double(recorded.left.size());
+        check(wrapped.scene.hits.empty() && wrapped.left.size()==loopFrames &&
+              std::llround(wrapped.breakAt*48000)==tailStart &&
+              std::llround(wrapped.breakUntil*48000)==loopFrames+headEnd &&
+              std::abs(wrapped.left[0]-heardAtHead)<1.e-6 && wrapped.left[headEnd]==0.f &&
+              wrapped.left[tailStart-1]==0.f && wrapped.left.back()>0.f,
+              "A Break across Step 01 must continue its source and replace balls on both sides of the seam");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);

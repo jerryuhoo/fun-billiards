@@ -65,5 +65,18 @@ int main() {
     const auto rolled=selectiveRollLane(empty,1,4,0x007f,0);
     check(rolled.steps[7]>0 && unlockedHits(rolled,0).size()==1,"reroll should use the only unlocked empty slot");
     check(selectiveRollLane(empty,1,4,0xffff,0).steps==empty.steps,"all locked silence must stay silent");
+    empty.steps[7]=3;empty.steps[15]=5;
+    empty.semitones[7]=8;empty.gainDb[7]=-4.;empty.pan[7]=-55;empty.paletteOverrides[7]=2;
+    empty.fxMask[7]=LaneReverse;empty.fxMix[7]=45;empty.fxReverse[7]=1;
+    empty.handoff=7;empty.breakEnd=8;empty.drumMasks[0]=0x9181;
+    const auto shifted=rotateLane(empty,1);
+    check(slot(shifted,0)==slot(empty,7) && slot(shifted,15)==slot(empty,15) &&
+          shifted.fxMask[0]==LaneReverse && shifted.fxMix[0]==45 && shifted.fxReverse[0]==1 &&
+          shifted.handoff==8 && shifted.breakLastStep()==1 && shifted.breakWraps() &&
+          shifted.drumMasks==empty.drumMasks && rotateLaneMask(0x8080,8,1)==0x8001,
+          "Rotating 8 steps must wrap the visible payload, FX, Break and locks while retaining hidden steps and drums");
+    const auto restored=rotateLane(shifted,-1);
+    check(restored.steps==empty.steps && restored.fxMask==empty.fxMask && restored.drumMasks==empty.drumMasks &&
+          restored.handoff==empty.handoff && restored.breakEnd==empty.breakEnd,"The opposite shift must restore the pattern");
     std::cout << "Selective dice tests passed\n";
 }

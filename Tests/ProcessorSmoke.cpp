@@ -943,6 +943,37 @@ int main(int argc,char** argv) {
             check(rolledBreak.handoff==5 && rolledBreak.breakEnd==8 && p.breakTakeSelection().first==capture.id &&
                   rolledBreak.breakPlayback.in<rolledBreak.breakPlayback.out && rolledBreak.breakPlayback.speed<=2.,
                   "Break dice must randomize a valid source slice while keeping its grid placement and source");
+            auto* shiftRight=dynamic_cast<TextButton*>(ed->findChildWithID("shift-lane-right"));
+            auto* shiftLeft=dynamic_cast<TextButton*>(ed->findChildWithID("shift-lane-left"));
+            check(shiftRight && shiftLeft && shiftRight->isVisible() && shiftLeft->isVisible(),"Step Lane shift buttons missing");
+            p.set("lanehandoff",15);p.set("lanebreakend",16);
+            p.set(rb::kLaneStepIds[15],3);p.set(rb::kLanePitchIds[15],6);p.set(rb::kLaneGainIds[15],-6);
+            p.set(rb::kLanePanIds[15],25);p.set(rb::kLanePaletteIds[15],3);
+            p.set(rb::kLaneFxIds[15],rb::LaneReverse);p.set(rb::kLaneMixIds[15],45);p.set(rb::kLaneReverseIds[15],1);
+            p.set("drumsenabled",1);p.set(rb::kDrumIds[0],33025);p.set(rb::kDrumIds[2],17);
+            p.set("lanelocks",32768);
+            const auto rotatePhase=p.playedSamples.load();
+            const auto beforeRotate=p.params().lane;
+            shiftRight->onClick();
+            const auto rotated=p.params().lane;
+            check(rotated.steps[0]==3 && rotated.semitones[0]==6 && std::abs(rotated.gainDb[0]+6.)<1.e-4 &&
+                  rotated.pan[0]==25 && rotated.paletteOverrides[0]==2 && rotated.fxMask[0]==rb::LaneReverse &&
+                  rotated.fxMix[0]==45 && rotated.fxReverse[0]==1 && p.laneLocks()==1 &&
+                  rotated.handoff==16 && rotated.breakEnd==1 && from->getSelectedId()==17 &&
+                  through->getSelectedId()==2 && rotated.drumMasks==beforeRotate.drumMasks &&
+                  p.breakTakeSelection().first==capture.id,
+                  "Shifting right must move Step 16 to Step 01, wrap Break and keep the drum grid independent");
+            const auto rotatedLoop=waitForLoopEdit(p,resumed);
+            check(rotatedLoop && rotatedLoop!=resumed && rotatedLoop->loopSamples==90000 &&
+                  rotatedLoop->take.breakUntil>rotatedLoop->take.scene.stop &&
+                  rotatedLoop->take.lane.drumMasks==beforeRotate.drumMasks && p.playedSamples.load()==rotatePhase,
+                  "Live rotation must keep its transport phase and the original drum triggers");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Wrapped Break.png"));
+            shiftLeft->onClick();
+            const auto unshifted=p.params().lane;
+            check(unshifted.steps==beforeRotate.steps && unshifted.fxMask==beforeRotate.fxMask &&
+                  unshifted.handoff==15 && unshifted.breakEnd==16 && p.laneLocks()==32768 &&
+                  unshifted.drumMasks==beforeRotate.drumMasks,"Shifting left must reverse the rotation");
         }
         {
             Host host;

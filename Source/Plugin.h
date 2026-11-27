@@ -101,6 +101,7 @@ public:
     std::shared_ptr<const ClubReplay> latestClub() const {juce::ScopedLock l(meta);return clubReplay;}
 
     bool rollPattern(uint32_t seed,int face);
+    bool rotateLanePattern(int direction);
     bool saveLane();
     bool loadFactoryLane(int index);
     bool loadInitLane();

@@ -3,6 +3,32 @@
 
 namespace rb {
 
+inline int shiftLaneStep(int step,int count,int offset) {
+    const auto wrapped=(step-1+offset)%count;
+    return (wrapped<0?wrapped+count:wrapped)+1;
+}
+inline uint16_t rotateLaneMask(uint16_t bits,int count,int direction) {
+    const auto visible=(1u<<count)-1u;
+    const auto pattern=unsigned(bits)&visible;
+    const auto rotated=direction<0?(pattern>>1)|((pattern&1u)<<(count-1)):
+                                     ((pattern<<1)&visible)|(pattern>>(count-1));
+    return uint16_t((bits&~visible)|rotated);
+}
+inline LaneSettings rotateLane(LaneSettings lane,int direction) {
+    const int count=lane.count();
+    const auto rotate=[count,direction](auto& values) {
+        std::rotate(values.begin(),values.begin()+(direction<0?1:count-1),values.begin()+count);
+    };
+    rotate(lane.steps);rotate(lane.semitones);rotate(lane.gainDb);rotate(lane.pan);
+    rotate(lane.paletteOverrides);rotate(lane.fxMask);rotate(lane.fxMix);rotate(lane.fxReverse);
+    if(lane.hasBreak()) {
+        const auto end=lane.breakLastStep();
+        lane.handoff=shiftLaneStep(lane.handoff,count,direction);
+        lane.breakEnd=shiftLaneStep(end,count,direction);
+    }
+    return lane;
+}
+
 // Bits 0–15 represent slots, including rests. Modes are Both, Material, and Rhythm.
 inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int face,
                                       uint16_t locks, int mode) {

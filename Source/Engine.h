@@ -81,7 +81,7 @@ struct BreakPlayback {
 struct LaneSettings {
     bool enabled=false;
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
-    int breakEnd=0; // Inclusive one-based end. Zero retains the full shot for older projects.
+    int breakEnd=0; // Inclusive one-based end. An earlier end wraps. Zero retains the legacy full shot.
     bool breakMuted=false;
     double breakGainDb=0.;
     int breakPan=0;
@@ -109,8 +109,13 @@ struct LaneSettings {
     int count() const {return length==8?8:16;}
     bool hasBreak() const {return handoff>0 && handoff<=count();}
     bool playsBreak() const {return hasBreak() && !breakMuted;}
-    int breakLastStep() const {return breakEnd>0?std::clamp(breakEnd,std::min(handoff,count()),count()):count();}
-    bool breakCovers(int step) const {return hasBreak() && step+1>=handoff && step<breakLastStep();}
+    int breakLastStep() const {return breakEnd>0?std::min(breakEnd,count()):count();}
+    bool breakWraps() const {return hasBreak() && breakLastStep()<handoff;}
+    bool breakCovers(int step) const {
+        if(!hasBreak()) return false;
+        const bool afterStart=step+1>=handoff, throughEnd=step<breakLastStep();
+        return breakWraps()?afterStart||throughEnd:afterStart&&throughEnd;
+    }
     double gridIndex(int index) const {
         return index+(index%2?(std::clamp(swing,50.,75.)-50.)*.02:0.);
     }
@@ -1068,16 +1073,19 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     if(p.lane.breakMuted)
         return renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);
     const auto last=p.lane.breakLastStep();
-    for(int i=p.lane.handoff-1;i<last;++i) pattern.lane.steps[size_t(i)]=0;
+    for(int i=0;i<p.lane.count();++i)
+        if(p.lane.breakCovers(i)) pattern.lane.steps[size_t(i)]=0;
     auto out=renderSingle(pattern,bank,custom,rate,nullptr,synth,texture);
     const double stepSeconds=p.lane.beatStep()*60./out.laneBpm;
     const auto offset=size_t(std::llround(p.lane.gridIndex(p.lane.handoff-1)*stepSeconds*rate));
     out.breakAt=double(offset)/rate;
     const auto& playback=p.lane.breakPlayback;
     const bool bounded=p.lane.breakEnd>0 || breakTake || !playback.isDefault();
+    const bool wraps=p.lane.breakWraps();
+    const auto gridFrames=size_t(std::llround(out.scene.stop*rate));
     size_t window=0;
     if(bounded) {
-        const auto end=size_t(std::llround(p.lane.gridIndex(last)*stepSeconds*rate));
+        const auto end=size_t(std::llround(p.lane.gridIndex(last)*stepSeconds*rate))+(wraps?gridFrames:0);
         window=end-offset;
         out.breakUntil=double(end)/rate;
     }
@@ -1110,7 +1118,7 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     }
     out.lane=p.lane;
     if(frames==0) return out;
-    const auto end=std::max(out.left.size(),offset+frames);
+    const auto end=std::max(out.left.size(),wraps?gridFrames:offset+frames);
     out.left.resize(end);out.right.resize(end);
     const auto ramp=std::min(frames,size_t(std::llround(.003*rate)));
     const auto fadeIn=bounded&&(playback.reverse || in>0)?ramp:0;
@@ -1135,8 +1143,9 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
         // Fold the opposite channel toward the pan target, retaining one-sided source material.
         if(pan<0) {l=(l+r*cross)*nearScale;r*=farGain;}
         if(pan>0) {r=(r+l*cross)*nearScale;l*=farGain;}
-        out.left[offset+i]=mixSaturated(out.left[offset+i],std::clamp(l*gain,-1.f,1.f));
-        out.right[offset+i]=mixSaturated(out.right[offset+i],std::clamp(r*gain,-1.f,1.f));
+        const auto target=wraps?(offset+i)%gridFrames:offset+i;
+        out.left[target]=mixSaturated(out.left[target],std::clamp(l*gain,-1.f,1.f));
+        out.right[target]=mixSaturated(out.right[target],std::clamp(r*gain,-1.f,1.f));
     }
     out.wave.fill(0.f);
     for(size_t i=0;i<end;++i) {
