@@ -2092,8 +2092,7 @@ void Editor::dragBreak(float x) {
     if(start==lane.handoff && end==lane.breakLastStep()) return;
     if(start!=lane.handoff) proc.set("lanehandoff",float(start));
     if(end!=lane.breakEnd) proc.set("lanebreakend",float(end));
-    if(panel!=Panel::laneBreak) tab(Panel::laneBreak);
-    else updateBreakControls(proc.params().lane);
+    updateBreakControls(proc.params().lane);
     repaint();
 }
 Editor::BreakHandle Editor::breakSliceHandleAt(float x) const {
@@ -2191,6 +2190,7 @@ void Editor::mouseDown(const MouseEvent& e) {
             if(const auto handle=breakHandleAt(e.position,p.lane)) {
                 selectedLane=breakSelection;
                 laneDragSlot=-1;
+                if(panel!=Panel::laneBreak) tab(Panel::laneBreak);
                 refreshLaneInspector(p.lane);
                 breakDrag=BreakDrag{*handle,e.position.x,p.lane.handoff,p.lane.breakLastStep(),p.lane.count()};
                 hoverSlot=-1;

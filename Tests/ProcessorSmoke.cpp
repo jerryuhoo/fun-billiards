@@ -880,10 +880,17 @@ int main(int argc,char** argv) {
             click(rb::table::project(rb::laneSlot(1,16)));
             check(pitch->isVisible() && bank->isVisible() && std::abs(gain->getValue()-ballGain)<1.e-4,
                   "Clicking a ball must focus its mixer and ball controls");
-            click({(x(5)+x(9))*.5f,299.f});
-            check(!pitch->isVisible() && !bank->isVisible() && gain->isEnabled() && pan->isEnabled() &&
+            auto* tempoTab=dynamic_cast<TextButton*>(ed->findChildWithID("shot-tab"));
+            check(tempoTab,"Missing Tempo tab");
+            tempoTab->onClick();
+            check(!from->isVisible(),"Tempo should hide the Break controls");
+            const Point<float> breakGrip{(x(5)+x(9))*.5f,299.f};
+            click(breakGrip);
+            check(breakTab->getToggleState() && from->isVisible() && p.params().lane.playsBreak() &&
+                  p.params().lane.handoff==5 && p.params().lane.breakEnd==8 &&
+                  !pitch->isVisible() && !bank->isVisible() && gain->isEnabled() && pan->isEnabled() &&
                   std::abs(gain->getValue())<1.e-4 && pan->getValue()==0.,
-                  "Clicking the Break must select it exclusively and show its mix");
+                  "Clicking an enabled Break should select it and open its controls without changing playback");
             const auto mixPhase=p.playedSamples.load();
             gain->setValue(-9.,sendNotificationSync);pan->setValue(65.,sendNotificationSync);
             const auto edited=waitForLoopEdit(p,sliced);
@@ -906,6 +913,11 @@ int main(int argc,char** argv) {
                   "A muted Break should retain its configured range in projects and presets");
             breakTab->onClick();
             check(p.params().lane.breakMuted,"Opening the right Break tab should preserve the mute state");
+            tempoTab->onClick();
+            click(breakGrip);
+            check(breakTab->getToggleState() && from->isVisible() && p.params().lane.breakMuted &&
+                  breakButton->getButtonText()=="BREAK MUTED",
+                  "Clicking a muted Break range should open its controls and keep it muted");
             breakButton->onClick();
             const auto resumed=waitForLoopEdit(p,muted);
             check(breakButton->getToggleState() && resumed && resumed!=muted &&

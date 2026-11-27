@@ -42,7 +42,7 @@ The FX dice can randomize Global settings, one step, or **All occupied steps**. 
 Open the right-hand **Break** tab and choose **Random rack** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
 
 - Drag the middle of the pink range to move the whole clip. Drag either edge to resize it. The Start and Through menus update as you drag.
-- Click the pink range to select the Break and edit its **Volume** and **Pan** below the grid in section **01**. Click a ball to switch the controls back to that ball.
+- Click the pink range to select the Break and open its settings in **02**. Edit its **Volume** and **Pan** below the grid in section **01**. Click a ball to switch the mixer back to that ball.
 - Drag inside the **Source Slice** selection to move it along the waveform at the same length. Drag its handles or adjust **In / Out** to trim it. **Speed** ranges from 0.25× to 4× and changes pitch with playback rate. **Reverse** plays the selected slice backward.
 - The Break dice randomize the source slice, speed, and direction. Click the left-hand **Break** button to open the controls and toggle the clip. While it is muted, the underlying balls play again. Enable it to restore the configured clip.
 - The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
