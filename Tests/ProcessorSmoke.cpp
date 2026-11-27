@@ -1245,12 +1245,17 @@ int main(int argc,char** argv) {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
             std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
             auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
-            auto* cell=dynamic_cast<ComboBox*>(ed->findChildWithID("step-fx-picker"));
+            auto* viewport=dynamic_cast<Viewport*>(ed->findChildWithID("fx-viewport"));
+            auto* controls=dynamic_cast<TextButton*>(ed->findChildWithID("lane-controls-heading"));
+            auto* rack=dynamic_cast<TextButton*>(ed->findChildWithID("sample-rack-heading"));
+            auto* rackPreview=ed->findChildWithID("sample-preview-0");
+            auto* savePreset=ed->findChildWithID("save-lane-preset");
             auto* previous=dynamic_cast<TextButton*>(ed->findChildWithID("previous-preset"));
             auto* next=dynamic_cast<TextButton*>(ed->findChildWithID("next-preset"));
-            check(menu && cell && previous && next && previous->isVisible() && next->isVisible() &&
+            check(menu && savePreset && savePreset->isVisible() && savePreset->getRight()<menu->getX() &&
+                previous && next && previous->isVisible() && next->isVisible() &&
                 menu->getNumItems()==56 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
-                "Preset arrows should be paired to the right of the selector");
+                "Preset save and navigation controls must flank the selector in section 01");
             next->onClick();
             check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0 && !p.latest() && p.takeCount()==0,
                   "Next preset should start at the first factory preset without starting playback");
@@ -1261,12 +1266,29 @@ int main(int argc,char** argv) {
             menu->setSelectedId(3,sendNotificationSync);
             check(p.params().lane.count()==8 && p.get("bpm")==128 && p.params().lane.fxMask[4]==
                  (rb::LaneStutter|rb::LaneCrush),"Loading Rust preset did not install pattern or preserve tempo");
-            TextButton* edit=nullptr;
-            for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<TextButton*>(c);b&&b->getButtonText()=="STEP FX") edit=b;
-            check(edit && bool(edit->onClick),"Missing step FX tab");
-            edit->onClick();cell->setSelectedId(5,sendNotificationSync);
+            auto* edit=dynamic_cast<TextButton*>(ed->findChildWithID("lane-fx-tab"));
+            check(edit && edit->getButtonText()=="FX" && viewport && controls && rack && rackPreview && rackPreview->isVisible(),
+                  "Missing unified FX tab or sidebar headings");
+            auto* fxPanel=viewport->getViewedComponent();
+            auto* cell=dynamic_cast<ComboBox*>(fxPanel->findChildWithID("step-fx-picker"));
+            auto* fxDice=dynamic_cast<TextButton*>(fxPanel->findChildWithID("fx-dice"));
+            check(cell && cell->getText()=="Global" && fxDice,"FX should start with the Global target");
+            edit->onClick();
+            check(viewport->isVisible() && !rackPreview->isVisible() &&
+                  !viewport->getVerticalScrollBar().isVisible(),"Opening FX should expand controls and collapse Sample Rack");
+            const auto fullHeight=viewport->getHeight();
+            rack->onClick();
+            check(rackPreview->isVisible() && viewport->getHeight()<fullHeight && viewport->getVerticalScrollBar().isVisible(),
+                  "Opening Sample Rack must make compact FX scrollable");
+            viewport->setViewPosition(0,fxPanel->getHeight());
+            check(viewport->getViewPositionY()>0 && viewport->getViewArea().getBottom()==fxPanel->getHeight(),
+                  "The compact FX viewport must scroll down through the last controls");
+            controls->onClick();
+            check(!rackPreview->isVisible() && viewport->getHeight()==fullHeight && viewport->getViewPositionY()==0,
+                  "Expanding controls must reveal the full FX form");
+            cell->setSelectedId(6,sendNotificationSync);
             ToggleButton* ring=nullptr;
-            for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<ToggleButton*>(c);b&&b->isVisible()&&b->getButtonText()=="RING MOD") ring=b;
+            for(auto* c:fxPanel->getChildren()) if(auto* b=dynamic_cast<ToggleButton*>(c);b&&b->isVisible()&&b->getButtonText()=="RING MOD") ring=b;
             check(ring && bool(ring->onClick),"Missing per-cell Ring toggle");
             ring->setToggleState(true,dontSendNotification);ring->onClick();
             check(p.params().lane.fxMask[4]==(rb::LaneStutter|rb::LaneCrush|rb::LaneRing) &&
@@ -1277,6 +1299,7 @@ int main(int argc,char** argv) {
                 fresh.params().lane.fxMix==p.params().lane.fxMix && fresh.params().lane.steps==p.params().lane.steps,"User preset round trip failed");
             check(!fresh.loadLanePreset("<FUN_BILLIARDS_LANE schema=\"1\"/>") &&
                 fresh.params().lane.fxMask==p.params().lane.fxMask,"Invalid preset partially changed the pattern");
+            rack->onClick();
             saveImage(*ed,out.getChildFile("Fun Billiards - Step FX.png"));
             check(p.fire(false),"Preset shot not playable");ready(p);
             auto clip=p.latest();
@@ -1321,6 +1344,36 @@ int main(int argc,char** argv) {
             check(panEdit && panEdit->id!=gainEdit->id && panEdit->take.lane.pan[4]==38 &&
                   panEdit->take.right!=gainEdit->take.right && p.playedSamples.load()==filePhase &&
                   p.takeCount()==takes+1,"Changing Pan should update the running loop at the current beat");
+            const auto unrolled=p.params();
+            fxDice->onClick();
+            const auto stepRoll=waitForLoopEdit(p,panEdit);
+            const auto stepFx=p.params();
+            check(stepRoll && stepRoll!=panEdit && stepRoll->take.left!=panEdit->take.left &&
+                  stepFx.lane.fxMask[4]>0 && stepFx.lane.fxMask[4]!=unrolled.lane.fxMask[4] &&
+                  stepFx.lane.fxMix[4]>=30 && stepFx.lane.fxMix[4]<=80 &&
+                  stepFx.lane.fxMask[2]==unrolled.lane.fxMask[2] && stepFx.glitch.mix==unrolled.glitch.mix &&
+                  p.playedSamples.load()==filePhase && p.takeCount()==takes+1,
+                  "Rolling a single step should change its live FX without touching other steps or saving a take");
+            Thread::sleep(500);Timer::callPendingTimersSynchronously();
+            cell->setSelectedId(1,sendNotificationSync);
+            fxDice->onClick();
+            const auto globalFx=p.params();
+            check(globalFx.glitch.enabled() && globalFx.glitch.mix>=.299 && globalFx.glitch.mix<=.801 &&
+                  globalFx.lane.fxMask==stepFx.lane.fxMask && globalFx.lane.fxMix==stepFx.lane.fxMix,
+                  "Rolling Global must leave all per-step overrides in place");
+            Thread::sleep(500);Timer::callPendingTimersSynchronously();
+            cell->setSelectedId(18,sendNotificationSync);
+            fxDice->onClick();
+            const auto allFx=p.params();
+            for(size_t i=0;i<allFx.lane.steps.size();++i) {
+                const bool occupied=i<size_t(allFx.lane.count()) && allFx.lane.steps[i]>0;
+                check(occupied?(allFx.lane.fxMask[i]>0 && allFx.lane.fxMask[i]!=globalFx.lane.fxMask[i] &&
+                                allFx.lane.fxMix[i]>=30 && allFx.lane.fxMix[i]<=80):
+                               (allFx.lane.fxMask[i]==globalFx.lane.fxMask[i] && allFx.lane.fxMix[i]==globalFx.lane.fxMix[i]),
+                      "Rolling all occupied steps must skip empty and hidden steps");
+            }
+            check(allFx.lane.steps==unrolled.lane.steps && allFx.glitch.mix==globalFx.glitch.mix,
+                  "Step FX dice must preserve the pattern and Global mix");
             check(p.loadFactoryLane(30),"Layered drum preset could not load while playing");ready(p);
             const auto layers=p.latest();
             check(layers && layers->take.lane.drumsEnabled && !layers->take.lane.laneMute &&

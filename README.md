@@ -13,9 +13,10 @@
 
 - 在 **STEP LANE → LOAD PRESET** 选 Pocket Dust、Glass Pickup、Rust Ratchet、Neon Replies、Rubber Swing 或 After Hours Relay。预设写入图案、音色库、Swing 和效果，不改当前 BPM、同步选择或自定义采样文件。
 - 预设菜单右侧并排的箭头可循环浏览内置预设。循环中选预设时，声音会在当前拍点换成新图案。停止时只载入设置，点播放再试听。
-- 点一颗球，然后到 **STEP FX**；也可用右侧 Step 菜单直接选任意格（包括空格）。**GLOBAL FX** 跟随 Glitch，**DRY** 不触发效果；也可给该格任意叠加 Stutter／Reverse／Bit Crush／Ring Mod，单独设 Wet Mix、After Hit／Suck-In。重复次数、分拍、碎化强度和 Ring 频率在 **GLITCH** 统一设置。格上彩点标示独立效果。
+- 在 **02 / Controls → FX** 选择 **Global** 编辑全局效果，或选 **Step 01–16** 编辑某一格（包括空格）。**Use Global** 恢复跟随全局，**Dry** 让该格保持干声。每格可叠加 Stutter、Reverse、Bit Crush、Ring Mod，并单独设 Wet Mix 和 Reverse Timing。重复次数、分拍、碎化强度和 Ring 频率在 **Shared FX Settings** 共享。
+- FX 骰子按所选范围随机效果组合和 Wet Mix。选 **All occupied steps** 可给有球的格子分别掷骰。点 **03 / Sample Rack** 展开采样架，紧凑的 FX 区可以滚动。点上方标签可再次展开控制区。
 - 每格 FX 绑定格子，掷骰只换节奏或材质时不会搬走它。Dry 不产生该格自己的效果，其他相邻格的尾音或反向前吸仍可能经过。手动指定的效果不受全局触发概率影响。
-- 在 Step Lane 或 Drum Rack 的预设菜单选择 **Save preset file**，可以把图案、效果、混音和所有自定义采样打包为一个 `.fbpreset`。用 **Open preset file** 载入。旧版预设仍可读取。
+- 点 **01** 区域预设菜单左侧的保存图标，可把图案、效果、混音和自定义采样打包为一个 `.fbpreset`。用菜单中的 **Open preset file** 载入。旧版预设仍可读取。
 
 ## 0.14.1：Club 入袋反馈
 
