@@ -204,7 +204,16 @@ private:
     std::unique_ptr<CAttach> drumKitAttach;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> drumVolumeAttach;
     void drawDrums(juce::Graphics&,const Params&);
-    bool editDrumGrid(juce::Point<float>,const LaneSettings&);
+    enum class DrumEdit { toggle, write, erase };
+    struct DrumStroke {
+        juce::Point<float> last;
+        int steps;
+        bool erase,dragging=false;
+    };
+    std::optional<DrumStroke> drumStroke;
+    void beginDrumStroke(juce::Point<float>,int steps,bool erase);
+    void dragDrumStroke(juce::Point<float>);
+    void editDrumGrid(juce::Line<float>,int steps,DrumEdit);
     juce::TextButton fxCellGlobal{"GLOBAL FX"}, fxCellDry{"DRY"}, saveLanePreset{"SAVE PRESET"};
     std::array<juce::ToggleButton,4> fxCellChips;
     juce::Slider fxCellMix;

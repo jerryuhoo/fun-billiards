@@ -1068,6 +1068,7 @@ void Editor::setClubMode(bool on) {
 }
 void Editor::modeChanged(bool on) {
     laneOn=on;
+    drumStroke.reset();
     tableMode.setToggleState(!on,dontSendNotification);laneMode.setToggleState(on,dontSendNotification);
     lockTool.setToggleState(false,dontSendNotification);
     relayShowing=false;hoverSlot=-1;
@@ -1176,6 +1177,7 @@ void Editor::chooseLanePresetFile(bool save) {
 }
 void Editor::tab(Panel next) {
     panel=next;
+    if(next!=Panel::drums || clubOn) drumStroke.reset();
     const bool free=!clubOn&&!laneOn, lane=!clubOn&&laneOn;
     const bool glitch=!clubOn&&next==Panel::glitch, motion=!clubOn&&next==Panel::motion;
     const bool fill=free&&next==Panel::fill, play=free&&next==Panel::play, impact=free&&next==Panel::impact;
@@ -1428,7 +1430,7 @@ void Editor::timerCallback() {
     if(laneOn && !clubOn) {
         refreshLaneInspector(p.lane);
         if(panel==Panel::cell) refreshCellFx(p.lane);
-        const bool isBreak=laneDragSlot<0 && playingClip && playingClip->take.breakScene &&
+        const bool isBreak=laneDragSlot<0 && !drumStroke && playingClip && playingClip->take.breakScene &&
                            cursor>=0 && double(cursor)/playingClip->take.rate>=playingClip->take.breakAt;
         if(isBreak!=relayShowing) {
             relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;dirty=true;
@@ -1612,7 +1614,8 @@ void Editor::mouseDown(const MouseEvent& e) {
     if(p.lane.enabled) {
         if(relayShowing) return;
         if(panel==Panel::drums) {
-            if(e.mods.isLeftButtonDown() && !e.mods.isPopupMenu()) editDrumGrid(e.position,p.lane);
+            const bool erase=e.mods.isRightButtonDown() || e.mods.isPopupMenu();
+            if(erase || e.mods.isLeftButtonDown()) beginDrumStroke(e.position,p.lane.count(),erase);
             return;
         }
         if(e.mods.isLeftButtonDown() && e.position.y>=materialChipY && e.position.y<materialChipY+materialChipHeight) {
@@ -1672,6 +1675,7 @@ void Editor::mouseDown(const MouseEvent& e) {
     if(board.contains(e.position) && !tableShotPlaying()) beginAim(e.position);
 }
 void Editor::mouseDrag(const MouseEvent& e) {
+    if(drumStroke) {dragDrumStroke(e.position);return;}
     if(draggingTarget>=0) {
         if(proc.get("breaktable")<.5)
             proc.moveTarget(size_t(draggingTarget),table::unproject(e.position)+targetDragOffset);
@@ -1697,6 +1701,16 @@ void Editor::mouseDrag(const MouseEvent& e) {
     }
 }
 void Editor::mouseUp(const MouseEvent& e) {
+    if(drumStroke) {
+        dragDrumStroke(e.position);
+        if(drumStroke && !drumStroke->dragging) {
+            const auto& stroke=*drumStroke;
+            editDrumGrid({stroke.last,stroke.last},stroke.steps,stroke.erase?DrumEdit::erase:DrumEdit::toggle);
+        }
+        drumStroke.reset();
+        timerCallback();
+        return;
+    }
     if(draggingTarget>=0) {
         draggingTarget=-1;setMouseCursor(MouseCursor::NormalCursor);repaint();return;
     }
@@ -1971,13 +1985,38 @@ Rectangle<float> drumCell(int row,int slot,int count) {
     return {drumX+w*slot, drumY+drumRowH*row,w-3.f,40.f};
 }
 }
-bool Editor::editDrumGrid(Point<float> q,const LaneSettings& lane) {
-    for(int r=0;r<4;++r) for(int i=0;i<lane.count();++i) if(drumCell(r,i,lane.count()).contains(q)) {
-        proc.set(kDrumIds[r],float(lane.drumMasks[size_t(r)]^(uint16_t(1)<<i)));
-        if(!lane.drumsEnabled) proc.set("drumsenabled",1);
-        repaint();return true;
+void Editor::beginDrumStroke(Point<float> point,int steps,bool erase) {
+    for(int row=0;row<drumRows;++row) for(int step=0;step<steps;++step)
+        if(drumCell(row,step,steps).contains(point)) {
+            drumStroke=DrumStroke{point,steps,erase};
+            return;
+        }
+}
+void Editor::dragDrumStroke(Point<float> point) {
+    auto& stroke=*drumStroke;
+    const int visibleSteps=proc.get("lanecount")>.5?16:8;
+    if(stroke.steps!=visibleSteps || proc.get("steplane")<.5) {drumStroke.reset();return;}
+    if(stroke.last==point || (!stroke.dragging && stroke.last.getDistanceFrom(point)<2.f)) return;
+    editDrumGrid({stroke.last,point},stroke.steps,stroke.erase?DrumEdit::erase:DrumEdit::write);
+    stroke.last=point;
+    stroke.dragging=true;
+}
+void Editor::editDrumGrid(Line<float> path,int steps,DrumEdit edit) {
+    bool changed=false, added=false;
+    for(int row=0;row<drumRows;++row) {
+        unsigned touched=0;
+        for(int step=0;step<steps;++step)
+            if(drumCell(row,step,steps).intersects(path)) touched|=1u<<step;
+        if(!touched) continue;
+        const auto before=unsigned(proc.get(kDrumIds[row]));
+        const auto after=edit==DrumEdit::write?before|touched:edit==DrumEdit::erase?before&~touched:before^touched;
+        if(after==before) continue;
+        proc.set(kDrumIds[row],float(after));
+        changed=true;
+        added|=(after&~before)!=0;
     }
-    return false;
+    if(added && proc.get("drumsenabled")<.5) proc.set("drumsenabled",1);
+    if(changed) repaint(76,258,574,226);
 }
 void Editor::drawDrums(Graphics& g,const Params& p) {
     const auto& lane=p.lane;const auto count=lane.count();
@@ -1991,7 +2030,7 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
     word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"DIVISION",{183,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"SWING",{415,178,66,16},10,dim,Justification::centredLeft,true);
-    word(g,lane.drumsEnabled?"CLICK A PAD TO TOGGLE EACH HIT":"DRUM LAYER OFF / CLICK A PAD TO ENABLE",{77,226,565,20},10,lane.drumsEnabled?dim:gold);
+    word(g,"CLICK TO TOGGLE  /  DRAG TO WRITE  /  RIGHT-DRAG TO ERASE",{77,226,565,20},10,lane.drumsEnabled?dim:gold);
     int play=-1;
     if(playingLane && playingClip->take.lane.drumsEnabled && lastUiCursor>=0 &&
         playingClip->take.lane.count()==count && playingClip->take.lane.division==lane.division) {

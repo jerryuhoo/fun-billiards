@@ -1348,6 +1348,41 @@ int main(int argc,char** argv) {
             check(recall.loadLanePreset(legacy->toString()) && recall.get("drumsenabled")==0 && recall.get(rb::kDrumIds[1])==0,
                 "Legacy lane preset should clear the drum layer");
 
+            const auto hatPoint=[](int step,int count) {
+                return Point<float>{160.f+(step+.5f)*490.f/count,402.f};
+            };
+            const auto paintHat=[&](int from,int to,int count,int modifier,bool retrace) {
+                const auto start=hatPoint(from,count),end=hatPoint(to,count);
+                const auto event=[&](Point<float> point,int flags,bool dragged) {
+                    return MouseEvent(mouse,point,ModifierKeys(flags),0.f,0.f,0.f,0.f,0.f,
+                                      ed.get(),ed.get(),time,start,time,1,dragged);
+                };
+                ed->mouseDown(event(start,modifier,false));
+                ed->mouseDrag(event(end,modifier,true));
+                if(retrace) ed->mouseDrag(event(start,modifier,true));
+                ed->mouseUp(event(retrace?start:end,0,true));
+            };
+            AudioBuffer<float> brushBlock(2,512);MidiBuffer brushMidi;p.processBlock(brushBlock,brushMidi);
+            const auto beforeBrush=p.latest();
+            const auto brushPhase=p.playedSamples.load();
+            const auto brushTakes=p.takeCount();
+            p.set(rb::kDrumIds[2],1);
+            paintHat(0,15,16,ModifierKeys::leftButtonModifier,true);
+            check(unsigned(p.get(rb::kDrumIds[2]))==0xffffu && p.get(rb::kDrumIds[0])==updated[0] &&
+                  p.get(rb::kDrumIds[1])==updated[1] && p.get(rb::kDrumIds[3])==updated[3],
+                  "A fast left drag should write every crossed pad without toggling them on the way back");
+            const auto paintedLoop=waitForLoopEdit(p,beforeBrush);
+            check(paintedLoop!=beforeBrush && paintedLoop->take.lane.drumMasks[2]==0xffffu &&
+                  p.playedSamples.load()==brushPhase && p.takeCount()==brushTakes,
+                  "Painted drums should update the running loop without restarting or saving");
+            paintHat(15,8,16,ModifierKeys::rightButtonModifier,true);
+            check(unsigned(p.get(rb::kDrumIds[2]))==0x00ffu,"A reverse right drag should erase every crossed pad");
+            p.set("lanecount",0);p.set(rb::kDrumIds[2],0xa500);
+            paintHat(0,7,8,ModifierKeys::leftButtonModifier,false);
+            check(unsigned(p.get(rb::kDrumIds[2]))==0xa5ffu,"8-step paint changed hidden hits or skipped visible pads");
+            paintHat(7,0,8,ModifierKeys::rightButtonModifier,false);
+            check(unsigned(p.get(rb::kDrumIds[2]))==0xa500u,"8-step erase changed hidden hits");
+
             p.stop();menu->setSelectedId(31,sendNotificationSync);
             auto mixButton=[&](const char* id) {return dynamic_cast<TextButton*>(ed->findChildWithID(id));};
             auto* ballsMute=mixButton("lane-group-mute");auto* drumsMute=mixButton("drum-group-mute");
