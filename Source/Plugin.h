@@ -71,6 +71,11 @@ struct Capture {
     int sourceClip=0;
     juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
 };
+struct SampleAssignment {
+    Ref audio;
+    juce::String name, encoded;
+};
+using SampleAssignments=std::array<SampleAssignment,types+drumRows>;
 class Processor final : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
     Processor();
@@ -91,6 +96,7 @@ public:
     bool loadFactoryLane(int index);
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
+    static constexpr int maxPresetBytes=128*1024*1024;
     bool undoRoll();
     bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
     void toggleLaneLock(int i);
@@ -102,9 +108,13 @@ public:
     bool toggleTakePreview(int id);
     int previewingTake() const {return previewTake.load();}
     void toggleMaterialPreview(int material);
-    int previewingMaterial() const {return previewMaterial.load();}
+    void toggleDrumPreview(int row);
+    int previewingMaterial() const;
+    int previewingDrum() const;
     void loadSample(int material, juce::File);
+    void loadDrumSample(int row, juce::File);
     juce::String materialLabel(int m) const;
+    juce::String drumSampleLabel(int row) const;
     juce::String errorText() const { juce::ScopedLock l(meta); return error; }
     std::shared_ptr<const Clip> latest() const;
     std::optional<PlaybackSnapshot> playbackSnapshot();
@@ -138,9 +148,8 @@ public:
 private:
     const std::atomic<float>* const stepLaneEnabled;
     Bank bank{}, synthBank{}, textureBank{};
-    Custom imported{};
+    SampleAssignments imported{};
     mutable juce::CriticalSection meta;
-    std::array<juce::File,types> paths{};
     juce::String error;
     std::shared_ptr<const Clip> lastClip;
     std::vector<Capture> captures;
@@ -167,11 +176,14 @@ private:
     std::atomic<uint64_t> laneEditRevision{0};
     std::atomic<bool> laneRefreshPending{false};
     std::atomic<int> previewTake{0};
-    std::atomic<uint64_t> materialPreviewGeneration{0};
-    std::atomic<int> previewMaterial{-1};
-    Ref materialPreview; // retained off the audio thread under audioGate
-    double materialCursor=0.;
-    void mixMaterialPreview(juce::AudioBuffer<float>&,double);
+    std::atomic<uint64_t> samplePreviewGeneration{0};
+    std::atomic<int> previewSample{-1};
+    Ref samplePreview; // retained off the audio thread under audioGate
+    double samplePreviewCursor=0.;
+    void mixSamplePreview(juce::AudioBuffer<float>&,double);
+    void toggleSamplePreview(int slot);
+    void setSample(int slot,const juce::File&);
+    Take renderTake(Params,double rate,const Scene* locked=nullptr) const;
     bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();
     enum class LaneRender { start, replace, refresh };

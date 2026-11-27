@@ -17,6 +17,18 @@ constexpr std::array<const char*,4> switchNames{"STUTTER","REVERSE","BIT CRUSH",
 const Colour pink{0xfff194c4};
 constexpr float materialChipY=418.f, materialChipHeight=23.f;
 constexpr float drumY=258.f, drumRowH=62.f;
+Rectangle<int> sampleRackRow(int row) {return {736,517+41*row,284,36};}
+Rectangle<int> drumSampleRow(int row) {return {741,273+32*row,275,29};}
+Rectangle<int> drumGridRow(int row) {return {76,int(drumY+drumRowH*row),574,40};}
+bool isSampleFile(const File& file) {return file.hasFileExtension("wav;aif;aiff;flac;ogg;mp3");}
+File sampleFromDragText(const String& text) {
+    const auto value=text.trim();
+    if(value.startsWithIgnoreCase("file:")) {
+        const URL url(value);
+        if(url.isLocalFile()) return url.getLocalFile();
+    }
+    return File::isAbsolutePath(value)?File(value):File{};
+}
 constexpr std::array<const char*,8> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay","Manual BPM"};
 String fmt(double v,int d=0){return String(v,d);}
 float shotAngle(Point<float> direction) {return float(std::atan2(direction.y,direction.x)*180./pi);}
@@ -811,18 +823,32 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     addAndMakeVisible(visualsToggle);
     visualsToggle.setTooltip("Enable event-based impact art; this does not affect audio");
     visualsAttach=std::make_unique<BAttach>(proc.state,"impactui",visualsToggle);
+    auto addSampleButtons=[this](TextButton& preview,TextButton& load,TextButton& restore,int slot,
+                                const String& suffix,const String& name) {
+        preview.setComponentID("sample-preview-"+suffix);
+        load.setComponentID("sample-load-"+suffix);
+        restore.setComponentID("sample-restore-"+suffix);
+        preview.setTitle("Preview "+name+" sample");load.setTitle("Load custom "+name+" sample");
+        restore.setTitle("Restore factory "+name+" sounds");
+        for(auto* button:{&preview,&load,&restore}) {
+            button->setTooltip(button->getTitle());
+            addChildComponent(*button);
+        }
+        preview.onClick=[this,slot] {
+            if(slot<types) proc.toggleMaterialPreview(slot);
+            else proc.toggleDrumPreview(slot-types);
+            timerCallback();
+        };
+        load.onClick=[this,slot]{import(slot);};
+        restore.onClick=[this,slot]{loadSampleIntoSlot(slot,{});};
+    };
     for(int i=0;i<types;++i) {
-        const auto material=String(names[size_t(i)]);
-        auto& preview=samplePreviews[size_t(i)];preview.setComponentID("sample-preview-"+String(i));
-        preview.setTitle("Preview "+material+" sample");preview.setTooltip(preview.getTitle());
-        addAndMakeVisible(preview);
-        preview.onClick=[this,i]{proc.toggleMaterialPreview(i);timerCallback();};
-        auto& q=imports[size_t(i)];q.setComponentID("sample-load-"+String(i));
-        q.setTitle("Load custom "+material+" sample");q.setTooltip(q.getTitle());
-        addAndMakeVisible(q); q.onClick=[this,i]{import(i);};
-        auto& b=reset[size_t(i)];b.setComponentID("sample-restore-"+String(i));
-        b.setTitle("Restore factory "+material+" sounds");b.setTooltip(b.getTitle());
-        addAndMakeVisible(b); b.onClick=[this,i]{proc.loadSample(i,{});};
+        addSampleButtons(samplePreviews[size_t(i)],imports[size_t(i)],reset[size_t(i)],i,String(i),names[i]);
+        for(auto* button:{&samplePreviews[size_t(i)],&imports[size_t(i)],&reset[size_t(i)]}) button->setVisible(true);
+    }
+    for(int row=0;row<drumRows;++row) {
+        auto& buttons=drumSampleButtons[size_t(row)];
+        addSampleButtons(buttons.preview,buttons.load,buttons.restore,types+row,"drum-"+String(row),kDrumLabels[row]);
     }
     for(int i=0;i<3;++i) {
         auto& preview=previews[size_t(i)];
@@ -936,11 +962,11 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     rootMenu->addSubMenu("Original fills",classics);
     rootMenu->addSubMenu("More fills",fills);
     rootMenu->addSubMenu("Drum grooves",drumPatterns);
-    lanePresets.addSeparator();lanePresets.addItem("Open preset file...",99);
+    lanePresets.addSeparator();lanePresets.addItem("Open preset file...",99);lanePresets.addItem("Save preset file...",100);
     addChildComponent(lanePresets);
     lanePresets.onChange=[this] {
         const int id=lanePresets.getSelectedId();lanePresets.setSelectedId(0,dontSendNotification);
-        if(id==99) {chooseLanePresetFile(false);return;}
+        if(id==99 || id==100) {chooseLanePresetFile(id==100);return;}
         selectFactoryPreset(id-1);
     };
     fxCellPicker.setComponentID("step-fx-picker");
@@ -1020,7 +1046,7 @@ bool Editor::launch() {
 }
 void Editor::setClubMode(bool on) {
     if(clubOn==on) return;
-    cancelAim();proc.stop();clubOn=on;draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;dropMaterial=-1;
+    cancelAim();proc.stop();clubOn=on;draggingTarget=-1;draggingBag=-1;laneDragSlot=-1;dropSample=-1;
     setMouseCursor(MouseCursor::NormalCursor);
     clubMode.setToggleState(on,dontSendNotification);
     for(auto* c:std::array<Component*,5>{&palette,&exportStart,&older,&newer,&dice}) c->setVisible(!on);
@@ -1131,19 +1157,18 @@ void Editor::refreshCellFx(const LaneSettings& lane) {
 }
 void Editor::chooseLanePresetFile(bool save) {
     chooser=std::make_unique<FileChooser>(save?"Save a Step Lane preset":"Open a Step Lane preset",save?File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("My Fill.fbpreset"):File{},"*.fbpreset");
-    const auto snapshot=save?proc.serialiseLanePreset():String{};
     const auto safe=Component::SafePointer<Editor>(this);
     const int flags=FileBrowserComponent::canSelectFiles |
         (save?(FileBrowserComponent::saveMode|FileBrowserComponent::warnAboutOverwriting):FileBrowserComponent::openMode);
-    chooser->launchAsync(flags,[safe,save,snapshot](const FileChooser& c) {
+    chooser->launchAsync(flags,[safe,save](const FileChooser& c) {
         if(!safe || c.getResult()==File{}) return;
         auto path=c.getResult();
         bool ok=false;
         if(save) {
             const auto target=path.withFileExtension("fbpreset");
-            if(target==path || !target.existsAsFile()) ok=target.replaceWithText(snapshot);
+            if(target==path || !target.existsAsFile()) ok=target.replaceWithText(safe->proc.serialiseLanePreset());
         }
-        else if(path.existsAsFile() && path.getSize()<=65536) ok=safe->proc.loadLanePreset(path.loadFileAsString());
+        else if(path.existsAsFile() && path.getSize()<=Processor::maxPresetBytes) ok=safe->proc.loadLanePreset(path.loadFileAsString());
         safe->presetStatus=ok?(save?"SAVED  /  ":"LOADED  /  ")+path.getFileNameWithoutExtension():"PRESET FILE COULD NOT BE "+String(save?"SAVED":"LOADED");
         if(ok && !save) safe->showLoadedPreset(path.getFileNameWithoutExtension(),-1);
         safe->repaint();
@@ -1177,6 +1202,8 @@ void Editor::tab(Panel next) {
                                           "Roll a new rhythm and samples. Switch the sound immediately while looping.");
     }
     for(auto* c:std::array<Component*,4>{&drumKitMenu,&drumMaster,&drumVolume,&clearDrumGrid}) c->setVisible(drums);
+    for(auto& buttons:drumSampleButtons)
+        for(auto* button:{&buttons.preview,&buttons.load,&buttons.restore}) button->setVisible(drums);
     if(!clubOn && laneOn) showLaneControls(!relayShowing);
     playTab.setToggleState(play||cell,dontSendNotification);
     for(auto* c:std::array<Component*,6>{&fxCellPicker,&fxCellDry,&fxCellGlobal,&fxCellMix,&fxCellReverse,&saveLanePreset}) c->setVisible(cell);
@@ -1236,11 +1263,18 @@ void Editor::resized() {
     newRack.setBounds(220,562,173,43);
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
-    drumMaster.setBounds(742,186,274,28);
+    drumMaster.setBounds(742,173,274,26);
     laneGroupMix.setBounds(282,154,24,24);drumGroupMix.setBounds(391,154,24,24);
     for(size_t i=0;i<materialMixer.size();++i) materialMixer[i].setBounds(101+115*int(i),443,24,17);
     for(size_t i=0;i<drumRowMixer.size();++i) drumRowMixer[i].setBounds(77,int(drumY+drumRowH*i)+19,24,21);
-    drumKitMenu.setBounds(844,236,172,28);drumVolume.setBounds(835,283,181,26);
+    drumKitMenu.setBounds(844,206,172,25);drumVolume.setBounds(835,239,181,26);
+    for(int row=0;row<drumRows;++row) {
+        auto& buttons=drumSampleButtons[size_t(row)];
+        const auto y=drumSampleRow(row).getY()+3;
+        buttons.preview.setBounds(913,y,29,23);
+        buttons.load.setBounds(948,y,29,23);
+        buttons.restore.setBounds(983,y,29,23);
+    }
     clearDrumGrid.setBounds(742,416,274,30);
     fxCellPicker.setBounds(892,144,124,25);
     fxCellGlobal.setBounds(742,185,129,26);fxCellDry.setBounds(887,185,129,26);
@@ -1362,17 +1396,23 @@ void Editor::timerCallback() {
             preview.setTitle(String(auditioning?"Stop preview of take ":"Preview take ")+String(capture->id));
         }
     }
+    auto updatePreview=[](TextButton& preview,bool playing,const String& label) {
+        if(playing==preview.getToggleState()) return;
+        preview.setToggleState(playing,dontSendNotification);
+        preview.setTitle(String(playing?"Stop preview of ":"Preview ")+label+" sample");
+        preview.setTooltip(preview.getTitle());
+    };
     const auto materialAudition=proc.previewingMaterial();
     for(int i=0;i<types;++i) {
-        auto& preview=samplePreviews[size_t(i)];
-        const bool playing=materialAudition==i;
-        if(playing!=preview.getToggleState()) {
-            preview.setToggleState(playing,dontSendNotification);
-            preview.setTitle(String(playing?"Stop preview of ":"Preview ")+names[size_t(i)]+" sample");
-            preview.setTooltip(preview.getTitle());
-        }
+        updatePreview(samplePreviews[size_t(i)],materialAudition==i,names[i]);
         auto value=proc.materialLabel(i);
         if(value!=captions[size_t(i)]) {captions[size_t(i)]=std::move(value);dirty=true;}
+    }
+    const auto drumAudition=proc.previewingDrum();
+    for(int row=0;row<drumRows;++row) {
+        updatePreview(drumSampleButtons[size_t(row)].preview,drumAudition==row,kDrumLabels[row]);
+        auto value=proc.drumSampleLabel(row);
+        if(value!=drumCaptions[size_t(row)]) {drumCaptions[size_t(row)]=std::move(value);dirty=true;}
     }
     reverseTiming.setEnabled(proc.get("reverse")>.5);
     paletteLayer.slide.setVisible(!clubOn && proc.get("palette")==3);
@@ -1413,33 +1453,60 @@ void Editor::timerCallback() {
     }
     if(dirty||status!=preceding) repaint();
 }
-void Editor::import(int m) {
-    chooser=std::make_unique<FileChooser>(String("Load a ")+names[size_t(m)]+" sample",File{},"*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+void Editor::import(int slot) {
+    const auto* name=slot<types?names[slot]:kDrumLabels[slot-types];
+    chooser=std::make_unique<FileChooser>(String("Load a ")+name+" sample",File{},"*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
     auto safe=Component::SafePointer<Editor>(this);
-    chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,m](const FileChooser& fc) {
-        if(safe!=nullptr && fc.getResult()!=File{}) safe->proc.loadSample(m,fc.getResult());
+    chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,slot](const FileChooser& fc) {
+        if(safe!=nullptr && fc.getResult()!=File{}) safe->loadSampleIntoSlot(slot,fc.getResult());
     });
 }
+void Editor::loadSampleIntoSlot(int slot,const File& file) {
+    if(slot<types) proc.loadSample(slot,file);
+    else proc.loadDrumSample(slot-types,file);
+    timerCallback();
+}
 bool Editor::isInterestedInFileDrag(const StringArray& paths) {
-    for(const auto& p:paths) if(File(p).hasFileExtension("wav;aif;aiff;flac;ogg;mp3")) return true;
+    if(clubOn) return false;
+    for(const auto& p:paths) if(isSampleFile(File(p))) return true;
     return false;
 }
-int Editor::materialRowAt(int x,int y) {
-    return x>=736 && x<1021 && y>=516 && y<721?(y-516)/41:-1;
+int Editor::sampleSlotAt(int x,int y) const {
+    if(clubOn) return -1;
+    for(int i=0;i<types;++i) if(sampleRackRow(i).contains(x,y)) return i;
+    if(laneOn && panel==Panel::drums)
+        for(int row=0;row<drumRows;++row)
+            if(drumSampleRow(row).contains(x,y) || (!relayShowing && drumGridRow(row).contains(x,y))) return types+row;
+    return -1;
 }
 void Editor::fileDragEnter(const StringArray& files,int x,int y) {fileDragMove(files,x,y);}
 void Editor::fileDragMove(const StringArray& files,int x,int y) {
-    const int row=!clubOn&&isInterestedInFileDrag(files)?materialRowAt(x,y):-1;
-    if(row!=dropMaterial) {dropMaterial=row;repaint(732,513,291,209);}
+    const int slot=isInterestedInFileDrag(files)?sampleSlotAt(x,y):-1;
+    if(slot!=dropSample) {dropSample=slot;repaint();}
 }
 void Editor::fileDragExit(const StringArray&) {
-    if(dropMaterial!=-1) {dropMaterial=-1;repaint(732,513,291,209);}
+    if(dropSample!=-1) {dropSample=-1;repaint();}
 }
 void Editor::filesDropped(const StringArray& files,int x,int y) {
     fileDragExit(files);
-    const int m=clubOn?-1:materialRowAt(x,y);
-    if(m<0) return;
-    for(const auto& f:files) if(File(f).hasFileExtension("wav;aif;aiff;flac;ogg;mp3")) {proc.loadSample(m,File(f));break;}
+    const int slot=sampleSlotAt(x,y);
+    if(slot<0) return;
+    for(const auto& path:files) {
+        const auto file=File(path);
+        if(isSampleFile(file)) {loadSampleIntoSlot(slot,file);return;}
+    }
+}
+bool Editor::isInterestedInTextDrag(const String& text) {
+    const auto file=sampleFromDragText(text);
+    return !clubOn && isSampleFile(file) && file.existsAsFile();
+}
+void Editor::textDragEnter(const String& text,int x,int y) {textDragMove(text,x,y);}
+void Editor::textDragMove(const String& text,int x,int y) {
+    fileDragMove({sampleFromDragText(text).getFullPathName()},x,y);
+}
+void Editor::textDragExit(const String&) {fileDragExit({});}
+void Editor::textDropped(const String& text,int x,int y) {
+    filesDropped({sampleFromDragText(text).getFullPathName()},x,y);
 }
 void Editor::drag(int index) {
     auto* c=row(index);
@@ -1936,6 +2003,11 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
     const Colour accents[]{gold,pink,mint,ink[0]};
     for(int row=0;row<4;++row) {
         const auto c=accents[row];const auto r=drumCell(row,0,count);
+        if(dropSample==types+row) {
+            const auto highlight=drumGridRow(row).expanded(3).toFloat();
+            g.setColour(c.withAlpha(.23f));g.fillRoundedRectangle(highlight,7.f);
+            g.setColour(c.withAlpha(.7f));g.drawRoundedRectangle(highlight,7.f,1.f);
+        }
         const bool plays=audible.drums&(1u<<row);
         word(g,kDrumLabels[row],{77,r.getY(),74,17},12,plays?c:dim,Justification::centredLeft,true);
         for(int i=0;i<count;++i) {
@@ -2099,11 +2171,18 @@ void Editor::paint(Graphics& g) {
     }
     if(panel==Panel::drums && p.lane.enabled) {
         word(g,"DRUM RACK / FOUR LANES",{742,141,272,27},12,gold,Justification::centredLeft,true);
-        word(g,"KIT",{742,236,89,28},11,dim,Justification::centredLeft,true);
-        word(g,"KIT LEVEL",{742,283,89,26},11,dim,Justification::centredLeft,true);
-        word(g,"LAYER WITH THE BALLS OR PLAY DRUMS ALONE.",{742,329,272,20},9,dim);
-        word(g,"SHARED BPM, DIVISION AND SWING.",{742,358,272,20},10,mint);
-        word(g,"SAVE TAKE EXPORTS ONE STEREO WAV.",{742,383,272,20},10,dim);
+        word(g,"KIT",{742,206,89,25},11,dim,Justification::centredLeft,true);
+        word(g,"KIT LEVEL",{742,239,89,26},11,dim,Justification::centredLeft,true);
+        const Colour accents[]{gold,pink,mint,ink[0]};
+        for(int i=0;i<drumRows;++i) {
+            const auto row=drumSampleRow(i).toFloat();
+            const auto colour=accents[i];
+            const bool hot=dropSample==types+i;
+            g.setColour(colour.withAlpha(hot?.2f:.055f));g.fillRoundedRectangle(row,6.f);
+            g.setColour(colour.withAlpha(hot?.82f:.16f));g.drawRoundedRectangle(row,6.f,1.f);
+            word(g,kDrumLabels[i],{748,row.getY()+1,160,13},10.5f,light,Justification::centredLeft,true);
+            word(g,hot?"Release to load sample":drumCaptions[size_t(i)],{748,row.getY()+14,160,13},9.5f,dim);
+        }
     } else if(panel==Panel::cell && p.lane.enabled) {
         const int current=std::clamp(stepFxIndex,0,p.lane.count()-1);
         const String prefix=p.lane.steps[size_t(current)]>0?"BALL FX":"EMPTY SLOT FX";
@@ -2160,12 +2239,12 @@ void Editor::paint(Graphics& g) {
     for(int i=0;i<types;++i) {
         const int y=527+i*41;
         const auto colour=ink[size_t(i)];
-        auto row=Rectangle<float>(736,float(y)-10,284,36);
-        g.setColour(colour.withAlpha(dropMaterial==i?.20f:.055f));g.fillRoundedRectangle(row,7);
-        g.setColour(colour.withAlpha(dropMaterial==i?.82f:.16f));g.drawRoundedRectangle(row,7,1);
+        const auto row=sampleRackRow(i).toFloat();
+        g.setColour(colour.withAlpha(dropSample==i?.20f:.055f));g.fillRoundedRectangle(row,7);
+        g.setColour(colour.withAlpha(dropSample==i?.82f:.16f));g.drawRoundedRectangle(row,7,1);
         g.setColour(colour);g.fillRoundedRectangle(740.f,float(y)-4,2.4f,24,1.2f);
         word(g,names[size_t(i)],{755.f,float(y)-3,128,15},12,light,Justification::centredLeft,true);
-        word(g,dropMaterial==i?"Release to replace sample":captions[size_t(i)],{755.f,float(y)+11,128,16},10,dim);
+        word(g,dropSample==i?"Release to replace sample":captions[size_t(i)],{755.f,float(y)+11,128,16},10,dim);
     }
     if(p.palette==3) word(g,"ELECTRONIC LAYER",{741,727,147,16},10,dim);
     else word(g,"90 FACTORY VOICES  /  DROP FILE ON A ROW",{741,728,277,15},10,dim);

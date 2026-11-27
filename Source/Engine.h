@@ -177,8 +177,6 @@ inline double laneLaunch(double ppq) {
     return std::ceil(ppq-1.e-8);
 }
 struct Params { int palette=0; double paletteMix=.62; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; };
-struct Sample { double rate=48000; std::vector<float> left, right; };
-using Ref = std::shared_ptr<const Sample>;
 using Bank = std::array<std::array<Ref,6>, types>;
 using Custom = std::array<Ref,types>;
 inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* texture,size_t material,size_t variant,int palette) {
@@ -1042,7 +1040,7 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
     return out;
 }
 
-inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr) {
+inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,const DrumSamples& drumSamples={}) {
     if(!p.lane.enabled) return renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
     const auto audible=laneAudibility(p.lane);
     auto musical=p;
@@ -1057,7 +1055,7 @@ inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,co
     for(int i=0;i<16;++i) positions[size_t(i)]=p.lane.gridIndex(i)*step;
     auto masks=p.lane.drumMasks;
     for(size_t row=0;row<masks.size();++row) if(!(audible.drums&(1u<<row))) masks[row]=0;
-    auto drum=renderDrums(masks,p.lane.drumKit,p.lane.count(),positions,rate);
+    auto drum=renderDrums(masks,p.lane.drumKit,p.lane.count(),positions,rate,drumSamples);
     if(!drum.hits || drum.left.empty()) return out;
     out.drumHits=drum.hits;out.audibleHits+=drum.hits;
     const size_t end=std::max({out.left.size(),drum.left.size(),size_t(std::ceil(p.lane.count()*step*rate))});

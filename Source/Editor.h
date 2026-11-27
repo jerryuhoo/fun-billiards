@@ -4,7 +4,7 @@
 
 namespace rb {
 class Editor final : public juce::AudioProcessorEditor, private juce::Timer,
-                     private juce::DragAndDropContainer, public juce::FileDragAndDropTarget {
+                     private juce::DragAndDropContainer, public juce::FileDragAndDropTarget, public juce::TextDragAndDropTarget {
 public:
     explicit Editor(Processor&);
     ~Editor() override;
@@ -20,6 +20,11 @@ public:
     void filesDropped(const juce::StringArray&,int,int) override;
     void fileDragEnter(const juce::StringArray&,int,int) override;
     void fileDragMove(const juce::StringArray&,int,int) override;
+    bool isInterestedInTextDrag(const juce::String&) override;
+    void textDragEnter(const juce::String&,int,int) override;
+    void textDragMove(const juce::String&,int,int) override;
+    void textDragExit(const juce::String&) override;
+    void textDropped(const juce::String&,int,int) override;
     void fileDragExit(const juce::StringArray&) override;
 private:
     struct Theme final : juce::LookAndFeel_V4 {
@@ -108,6 +113,8 @@ private:
     juce::TextButton shot{"FIRE"}, halt{"STOP"}, saveTake{"SAVE TAKE"}, older, newer;
     bool savingTake=false;
     std::array<juce::TextButton,types> samplePreviews, imports, reset;
+    struct DrumSampleButtons {juce::TextButton preview,load,restore;};
+    std::array<DrumSampleButtons,drumRows> drumSampleButtons;
     struct EditorTooltips final : juce::TooltipWindow {
         explicit EditorTooltips(juce::Component& owner):juce::TooltipWindow(&owner,650) {}
         juce::String getTipFor(juce::Component& target) override {
@@ -145,6 +152,7 @@ private:
     double takeArrival=-1.;
     const Capture* row(int i) const;
     std::array<juce::String,types> captions;
+    std::array<juce::String,drumRows> drumCaptions;
     juce::String status;
     bool aiming=false;
     juce::Point<float> aimOrigin{}, aimPosition{};
@@ -159,6 +167,7 @@ private:
     void cancelAim();
     void timerCallback() override;
     void import(int);
+    void loadSampleIntoSlot(int,const juce::File&);
     void drag(int);
     bool tableShotPlaying() const;
     juce::Point<float> view(V) const;
@@ -207,8 +216,8 @@ private:
     std::unique_ptr<CAttach> diceScopeAttach, exportStartAttach;
     void showLaneControls(bool);
     bool relayShowing=false;
-    int hoverSlot=-1, dropMaterial=-1;
-    static int materialRowAt(int,int);
+    int hoverSlot=-1, dropSample=-1;
+    int sampleSlotAt(int,int) const;
     int laneSlotAt(juce::Point<float>,int) const;
     juce::Slider laneSwing,lanePitch,laneGain;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;

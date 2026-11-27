@@ -7,10 +7,13 @@
 #include <cstdint>
 #include <limits>
 #include <vector>
+#include "Sample.h"
 
 namespace rb
 {
 inline constexpr const char* drumKitNames[] = { "Velvet 808", "Dust Room", "Chrome Lab" };
+inline constexpr int drumRows = 4;
+using DrumSamples = std::array<Ref, drumRows>;
 
 struct DrumLayer
 {
@@ -114,8 +117,29 @@ inline DrumLayer oneShot (int kit, int role, double rate)
 
 // seconds and mask bits share the same zero-based step index. The arranger owns
 // tempo, swing and offsets; all four voices share its exact step times.
+inline DrumLayer renderDrumVoice (int kit, int role, double rate, const Ref& sample = {})
+{
+    if (!sample || sample->left.empty() || !(sample->rate > 0.0))
+        return drum_detail::oneShot (kit, role, rate);
+
+    const auto sourceFrames = sample->left.size();
+    const auto frames = static_cast<std::size_t> (std::ceil (sourceFrames * rate / sample->rate));
+    DrumLayer voice { std::vector<float> (frames), std::vector<float> (frames), 1 };
+    const auto& right = sample->right.size() == sourceFrames ? sample->right : sample->left;
+    for (std::size_t i = 0; i < frames; ++i)
+    {
+        const auto position = i * sample->rate / rate;
+        const auto index = std::min (static_cast<std::size_t> (position), sourceFrames - 1);
+        const auto next = std::min (index + 1, sourceFrames - 1);
+        const auto fraction = static_cast<float> (position - index);
+        voice.left[i] = sample->left[index] + (sample->left[next] - sample->left[index]) * fraction;
+        voice.right[i] = right[index] + (right[next] - right[index]) * fraction;
+    }
+    return voice;
+}
+
 inline DrumLayer renderDrums (const std::array<std::uint16_t, 4>& masks, int kit, int count,
-                              const std::array<double, 16>& seconds, double rate)
+                              const std::array<double, 16>& seconds, double rate, const DrumSamples& samples = {})
 {
     DrumLayer result;
     if (kit < 0 || kit >= static_cast<int> (sizeof (drumKitNames) / sizeof (drumKitNames[0]))
@@ -134,7 +158,7 @@ inline DrumLayer renderDrums (const std::array<std::uint16_t, 4>& masks, int kit
             if (!std::isfinite (seconds[i]) || seconds[i] < 0.0 || seconds[i] > 120.0)
                 continue;
             if (voice.left.empty())
-                voice = drum_detail::oneShot (kit, role, rate);
+                voice = renderDrumVoice (kit, role, rate, samples[role]);
             const auto start = static_cast<std::size_t> (std::llround (seconds[i] * rate));
             const auto end = start + voice.left.size();
             if (end > result.left.size())

@@ -862,29 +862,100 @@ int main(int argc,char** argv) {
                   "Stopping the preview changed production playback or capture history");
         }
         {
-            auto custom=out.getChildFile("Custom material fixture.wav");custom.deleteFile();
-            auto f=custom.createOutputStream();
-            WavAudioFormat wav;
-            std::unique_ptr<AudioFormatWriter> w(wav.createWriterFor(f.get(),48000,1,24,{},0));
-            check(w!=nullptr,"Custom fixture writer");f.release();
-            AudioBuffer<float> audio(1,3200);
-            for(int i=0;i<audio.getNumSamples();++i) audio.setSample(0,i,.2f*std::sin(float(i)*.074f));
-            check(w->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples()),"Custom fixture data");
-            w.reset();
-            MemoryBlock state;std::vector<float> first;
+            const auto makeFixture=[&](const char* name,int channels,int rate,int frames) {
+                const auto file=out.getNonexistentChildFile(name,".wav");
+                auto stream=file.createOutputStream();
+                WavAudioFormat format;
+                std::unique_ptr<AudioFormatWriter> writer(format.createWriterFor(stream.get(),rate,unsigned(channels),24,{},0));
+                check(writer!=nullptr,"Custom sample fixture writer");stream.release();
+                AudioBuffer<float> audio(channels,frames);
+                for(int channel=0;channel<channels;++channel)
+                    for(int i=0;i<frames;++i)
+                        audio.setSample(channel,i,.26f*std::sin(float(i)*(.074f+.053f*channel)));
+                check(writer->writeFromAudioSampleBuffer(audio,0,frames),"Custom sample fixture data");
+                return file;
+            };
+            const auto glass=makeFixture("Custom glass fixture",1,48000,3200);
+            const auto kick=makeFixture("Custom kick stereo fixture",2,44100,32768);
+            const auto presetFile=out.getNonexistentChildFile("Portable kit",".fbpreset");
+            MemoryBlock saved;
+            std::vector<float> left,right;
             {
-                rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);
+                struct SampleChanges final:AudioProcessorListener {
+                    int count=0;
+                    void audioProcessorParameterChanged(AudioProcessor*,int,float) override {}
+                    void audioProcessorChanged(AudioProcessor*,const ChangeDetails& details) override {
+                        if(details.nonParameterStateChanged) ++count;
+                    }
+                } changes;
+                rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("drumsenabled",1);
+                p.addListener(&changes);
                 for(int i=0;i<16;++i) p.clearLaneSlot(i);
-                p.set(rb::kLaneStepIds[1],1);p.loadSample(0,custom);
-                check(p.fire(false),"Custom sample initial launch failed");ready(p);
-                check(p.materialLabel(0)==custom.getFileName(),"Wrong custom source");
-                first=p.latest()->take.left;p.getStateInformation(state);
+                p.set(rb::kLaneStepIds[1],1);p.set(rb::kDrumIds[0],4);
+                std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+                auto* files=dynamic_cast<FileDragAndDropTarget*>(ed.get());
+                auto* text=dynamic_cast<TextDragAndDropTarget*>(ed.get());
+                auto* restore=dynamic_cast<TextButton*>(ed->findChildWithID("sample-restore-drum-1"));
+                auto* load=ed->findChildWithID("sample-load-drum-0");
+                auto* preview=dynamic_cast<TextButton*>(ed->findChildWithID("sample-preview-drum-0"));
+                check(files && text && restore && load && preview && load->isVisible(),"Drum sample controls not available");
+                files->filesDropped({glass.getFullPathName()},780,529);
+                check(p.materialLabel(0)==glass.getFileName() && p.materialLabel(1)=="6 factory material hits",
+                      "A drop on Glass must only replace Glass");
+                auto legacy=p.state.copyState();
+                legacy.setProperty("sample0",glass.getFullPathName(),nullptr);
+                MemoryBlock old;AudioProcessor::copyXmlToBinary(*legacy.createXml(),old);
+                rb::Processor migration;migration.setStateInformation(old.getData(),int(old.getSize()));
+                check(migration.materialLabel(0)==glass.getFileName(),"A legacy project must still read its stored sample path");
+                check(p.fire(false),"Factory drum fixture could not play");ready(p);
+                const auto factory=p.latest();
+                files->filesDropped({kick.getFullPathName()},215,274);
+                const auto path=URL(kick).toString(false);
+                check(text->isInterestedInTextDrag(path),"A local audio file URL should be accepted as a drag");
+                text->textDropped(path,759,318);
+                check(p.drumSampleLabel(0)==kick.getFileName() && p.drumSampleLabel(1)==kick.getFileName() &&
+                      p.drumSampleLabel(2)=="Factory kit","Each drum drop must load its targeted lane");
+                restore->onClick();
+                check(p.drumSampleLabel(1)=="Factory kit" && p.drumSampleLabel(0)==kick.getFileName(),
+                      "Restoring one drum should keep the other samples assigned");
+                check(changes.count==4,"Import and restore must tell the host that sample state changed");
+                p.removeListener(&changes);
+                preview->onClick();
+                check(p.previewingDrum()==0,"Selected drum sample did not start previewing");
+                preview->onClick();
+                check(p.previewingDrum()==-1,"Drum sample preview did not stop");
+                check(p.fire(false),"Custom material and drum loop could not play");ready(p);
+                const auto custom=p.latest();
+                check(custom && custom->take.drumHits==1 && custom->take.left!=factory->take.left &&
+                      custom->take.left!=custom->take.right,"Custom stereo drum should replace the factory kick");
+                left=custom->take.left;right=custom->take.right;
+                p.getStateInformation(saved);
+                const auto preset=p.serialiseLanePreset();
+                check(preset.getNumBytesAsUTF8()>65536 && presetFile.replaceWithText(preset),
+                      "Preset should support embedded samples larger than the legacy XML limit");
+                saveImage(*ed,out.getChildFile("Fun Billiards - Custom Drum Samples.png"));
             }
-            rb::Processor fresh;fresh.prepareToPlay(48000.,256);
-            fresh.setStateInformation(state.getData(),int(state.getSize()));
-            check(fresh.history().empty() && fresh.fire(false),"New instance did not start a fresh take");ready(fresh);
-            check(fresh.materialLabel(0)==custom.getFileName() && fresh.latest()->take.left==first,
-                "Original custom material did not regenerate after state restore");
+            check(glass.moveFileTo(out.getNonexistentChildFile("Moved glass fixture",".wav")) &&
+                  kick.moveFileTo(out.getNonexistentChildFile("Moved kick fixture",".wav")),
+                  "Could not move the source files for the portability check");
+            rb::Processor project;project.prepareToPlay(48000.,256);
+            project.setStateInformation(saved.getData(),int(saved.getSize()));
+            check(project.materialLabel(0)==glass.getFileName() && project.drumSampleLabel(0)==kick.getFileName() &&
+                  project.history().empty() && project.fire(false),"Project could not restore both embedded samples");
+            ready(project);
+            check(project.latest()->take.left==left && project.latest()->take.right==right,
+                  "Project playback changed after moving the sample files");
+            rb::Processor preset;preset.prepareToPlay(48000.,256);preset.set("sync",0);
+            check(preset.loadLanePreset(presetFile.loadFileAsString()) && preset.drumSampleLabel(0)==kick.getFileName() &&
+                  preset.materialLabel(0)==glass.getFileName() && preset.fire(false),"User preset did not restore the sample assignments");
+            ready(preset);
+            check(preset.latest()->take.left==left && preset.latest()->take.right==right,
+                  "Reloaded preset should reproduce the saved stereo samples");
+            auto damaged=parseXML(presetFile.loadFileAsString());
+            auto* assets=damaged->getChildByName("SAMPLE_ASSETS");
+            assets->getFirstChildElement()->setAttribute("data","invalid");
+            check(!preset.loadLanePreset(damaged->toString()) && preset.materialLabel(0)==glass.getFileName() &&
+                  preset.drumSampleLabel(0)==kick.getFileName(),"A damaged preset must preserve the current assignments");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("lanecount",0);
@@ -1165,7 +1236,7 @@ int main(int argc,char** argv) {
             auto* previous=dynamic_cast<TextButton*>(ed->findChildWithID("previous-preset"));
             auto* next=dynamic_cast<TextButton*>(ed->findChildWithID("next-preset"));
             check(menu && cell && previous && next && previous->isVisible() && next->isVisible() &&
-                menu->getNumItems()==55 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
+                menu->getNumItems()==56 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
                 "Preset arrows should be paired to the right of the selector");
             next->onClick();
             check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0 && !p.latest() && p.takeCount()==0,

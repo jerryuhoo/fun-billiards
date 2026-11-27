@@ -10,6 +10,103 @@
 namespace rb {
 using namespace juce;
 namespace {
+constexpr double maxSampleRate=384000.;
+constexpr int sampleSeconds=3;
+constexpr int sampleHeaderBytes=16;
+constexpr int maxSampleBytes=sampleHeaderBytes+sampleSeconds*int(maxSampleRate)*2*int(sizeof(float));
+constexpr int maxEncodedSampleBytes=13*1024*1024;
+constexpr auto sampleAssetsTag="SAMPLE_ASSETS";
+
+String encodeSample(const Sample& sample) {
+    MemoryOutputStream raw;
+    raw.writeDouble(sample.rate);
+    raw.writeInt(int(sample.left.size()));
+    raw.writeInt(sample.right.empty()?1:2);
+    for(float value:sample.left) raw.writeFloat(value);
+    for(float value:sample.right) raw.writeFloat(value);
+    MemoryOutputStream packed;
+    {
+        GZIPCompressorOutputStream compressor(packed,1);
+        if(!compressor.write(raw.getData(),raw.getDataSize())) return {};
+    }
+    return Base64::toBase64(packed.getData(),packed.getDataSize());
+}
+Ref decodeSample(const String& encoded) {
+    if(encoded.isEmpty() || encoded.length()>maxEncodedSampleBytes) return {};
+    MemoryOutputStream packed;
+    if(!Base64::convertFromBase64(packed,encoded)) return {};
+    MemoryInputStream input(packed.getData(),packed.getDataSize(),false);
+    GZIPDecompressorInputStream inflater(input);
+    MemoryOutputStream raw;
+    const auto bytes=raw.writeFromInputStream(inflater,maxSampleBytes+1);
+    if(bytes<sampleHeaderBytes || bytes>maxSampleBytes) return {};
+    MemoryInputStream data(raw.getData(),raw.getDataSize(),false);
+    const auto rate=data.readDouble();
+    const auto frames=data.readInt(), channels=data.readInt();
+    if(!std::isfinite(rate) || rate<8000. || rate>maxSampleRate || frames<2 || frames>rate*sampleSeconds ||
+       (channels!=1 && channels!=2) || bytes!=sampleHeaderBytes+int64(frames)*channels*int(sizeof(float))) return {};
+    auto sample=std::make_shared<Sample>();
+    sample->rate=rate;
+    auto readChannel=[&](std::vector<float>& channel) {
+        channel.resize(size_t(frames));
+        for(auto& value:channel) {
+            value=data.readFloat();
+            if(!std::isfinite(value) || std::abs(value)>1.f) return false;
+        }
+        return true;
+    };
+    if(!readChannel(sample->left) || (channels==2 && !readChannel(sample->right))) return {};
+    return sample;
+}
+std::optional<SampleAssignment> readSampleFile(const File& file) {
+    if(file==File{}) return SampleAssignment{};
+    AudioFormatManager formats;formats.registerBasicFormats();
+    std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
+    if(!reader || !std::isfinite(reader->sampleRate) || reader->sampleRate<8000. ||
+       reader->sampleRate>maxSampleRate || reader->lengthInSamples<2 || reader->numChannels==0) return std::nullopt;
+    const auto frames=int(std::min<int64>(reader->lengthInSamples,int64(reader->sampleRate*sampleSeconds)));
+    const auto channels=int(std::min(2u,reader->numChannels));
+    AudioBuffer<float> buffer(channels,frames);
+    buffer.clear();
+    if(!reader->read(&buffer,0,frames,0,true,channels==2)) return std::nullopt;
+    auto sample=std::make_shared<Sample>();
+    sample->rate=reader->sampleRate;
+    auto copyChannel=[&](int index,std::vector<float>& channel) {
+        const auto* source=buffer.getReadPointer(index);
+        channel.assign(source,source+frames);
+        for(auto& value:channel) value=std::isfinite(value)?std::clamp(value,-1.f,1.f):0.f;
+    };
+    copyChannel(0,sample->left);
+    if(channels==2) copyChannel(1,sample->right);
+    auto encoded=encodeSample(*sample);
+    if(encoded.isEmpty()) return std::nullopt;
+    return SampleAssignment{std::move(sample),file.getFileName(),std::move(encoded)};
+}
+void appendSamples(XmlElement& root,const SampleAssignments& samples) {
+    auto* assets=root.createNewChildElement(sampleAssetsTag);
+    assets->setAttribute("version",1);
+    for(size_t i=0;i<samples.size();++i) {
+        if(!samples[i].audio) continue;
+        auto* slot=assets->createNewChildElement("SAMPLE");
+        slot->setAttribute("slot",int(i));
+        slot->setAttribute("name",samples[i].name);
+        slot->setAttribute("data",samples[i].encoded);
+    }
+}
+std::optional<SampleAssignments> readSamples(const XmlElement& assets) {
+    if(assets.getIntAttribute("version")!=1) return std::nullopt;
+    SampleAssignments samples;
+    for(const auto* slot:assets.getChildIterator()) {
+        const int index=slot->getIntAttribute("slot",-1);
+        if(!slot->hasTagName("SAMPLE") || index<0 || index>=int(samples.size()) || samples[size_t(index)].audio)
+            return std::nullopt;
+        auto encoded=slot->getStringAttribute("data");
+        auto audio=decodeSample(encoded);
+        if(!audio) return std::nullopt;
+        samples[size_t(index)]={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),std::move(encoded)};
+    }
+    return samples;
+}
 template<class F> void forEachLanePresetDrumId(F&& f) {
     for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
     for(auto* id:kDrumIds) f(id);
@@ -186,8 +283,8 @@ void Processor::stop() {
     playGeneration.fetch_add(1);
     fadeRemaining=0;
     previewTake.store(0);
-    materialPreviewGeneration.fetch_add(1);
-    previewMaterial.store(-1);
+    samplePreviewGeneration.fetch_add(1);
+    previewSample.store(-1);
 }
 bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,bool replaceLane) {
     std::shared_ptr<const Clip> retired;
@@ -288,51 +385,89 @@ bool Processor::toggleTakePreview(int id) {
     return true;
 }
 void Processor::toggleMaterialPreview(int material) {
-    if(material<0 || material>=types) return;
+    if(material>=0 && material<types) toggleSamplePreview(material);
+}
+void Processor::toggleDrumPreview(int row) {
+    if(row>=0 && row<drumRows) toggleSamplePreview(types+row);
+}
+int Processor::previewingMaterial() const {
+    const auto slot=previewSample.load();
+    return slot<types?slot:-1;
+}
+int Processor::previewingDrum() const {
+    const auto slot=previewSample.load();
+    return slot>=types?slot-types:-1;
+}
+void Processor::toggleSamplePreview(int slot) {
     uint64_t generation;
     Ref previous;
     {
         const SpinLock::ScopedLockType lock(audioGate);
-        const bool stopping=previewMaterial.load()==material;
-        generation=materialPreviewGeneration.fetch_add(1)+1;
-        previewMaterial.store(stopping?-1:material);
-        previous.swap(materialPreview);
-        materialCursor=0.;
+        const bool stopping=previewSample.load()==slot;
+        generation=samplePreviewGeneration.fetch_add(1)+1;
+        previewSample.store(stopping?-1:slot);
+        previous.swap(samplePreview);
+        samplePreviewCursor=0.;
         if(stopping) return;
     }
     const int palette=int(get("palette"));
     const int tone=get("steplane")>.5?int(get("lanetone")):0;
     const auto blend=get("palblend");
-    pool.addJob([this,material,generation,palette,tone,blend] {
-        if(generation!=materialPreviewGeneration.load()) return;
-        const auto m=size_t(material);
-        auto sample=imported[m];
-        if(!sample) {
-            const auto variant=size_t(laneVariant(tone,material));
-            sample=factoryVoice(bank,&synthBank,&textureBank,m,variant,palette);
+    const int kit=int(get("drumkit"));
+    const auto rate=std::clamp(hostRate.load(),8000.,192000.);
+    pool.addJob([this,slot,generation,palette,tone,blend,kit,rate] {
+        if(generation!=samplePreviewGeneration.load()) return;
+        Ref sample;
+        {
+            const ScopedLock lock(meta);
+            sample=imported[size_t(slot)].audio;
+        }
+        if(!sample && slot>=types) {
+            auto voice=renderDrumVoice(kit,slot-types,rate);
+            sample=std::make_shared<Sample>(Sample{rate,std::move(voice.left),std::move(voice.right)});
+        } else if(!sample) {
+            const auto material=size_t(slot);
+            const auto variant=size_t(laneVariant(tone,slot));
+            sample=factoryVoice(bank,&synthBank,&textureBank,material,variant,palette);
             if(palette==3 && blend>0. && sample) {
-                const auto& layer=(laneUsesSynthLayer(tone,m)?synthBank:textureBank)[m][variant];
+                const auto& layer=(laneUsesSynthLayer(tone,material)?synthBank:textureBank)[material][variant];
                 if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
             }
         }
         const SpinLock::ScopedLockType lock(audioGate);
-        if(generation!=materialPreviewGeneration.load()) return;
+        if(generation!=samplePreviewGeneration.load()) return;
         if(!sample || sample->left.empty()) {
-            previewMaterial.store(-1);
+            previewSample.store(-1);
             return;
         }
-        materialPreview=std::move(sample);
+        samplePreview=std::move(sample);
     });
 }
 String Processor::materialLabel(int m) const {
-    ScopedLock l(meta);
-    if(paths[size_t(m)]!=File{}) return paths[size_t(m)].getFileName();
+    const ScopedLock lock(meta);
+    const auto& sample=imported[size_t(m)];
+    if(sample.audio) return sample.name;
     switch(int(get("palette"))) {
         case 1:return synthNames[size_t(m)];
         case 2:return textureNames[size_t(m)];
         case 3:return "Material + electronic layer";
         default:return "6 factory material hits";
     }
+}
+String Processor::drumSampleLabel(int row) const {
+    const ScopedLock lock(meta);
+    const auto& sample=imported[size_t(types+row)];
+    return sample.audio?sample.name:"Factory kit";
+}
+Take Processor::renderTake(Params p,double rate,const Scene* locked) const {
+    Custom materials;
+    DrumSamples drums;
+    {
+        const ScopedLock lock(meta);
+        for(size_t i=0;i<materials.size();++i) materials[i]=imported[i].audio;
+        for(size_t i=0;i<drums.size();++i) drums[i]=imported[materials.size()+i].audio;
+    }
+    return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums);
 }
 void Processor::set(const char* id,float v) {
     if(auto* param=state.getParameter(id)) {
@@ -422,18 +557,25 @@ bool Processor::loadFactoryLane(int index) {
 }
 String Processor::serialiseLanePreset() const {
     XmlElement e("FUN_BILLIARDS_LANE");
-    e.setAttribute("schema",2);
-    // No sample paths, transport state or temporary takes leave the session as part of a preset.
+    e.setAttribute("schema",3);
     auto write=[&](const char* id){e.setAttribute(id,get(id));};
     forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
+    SampleAssignments samples;
+    {ScopedLock lock(meta);samples=imported;}
+    appendSamples(e,samples);
     return e.toString();
 }
 bool Processor::loadLanePreset(const String& xml) {
-    if(xml.length()>65536 || busy.load()) return false;
+    if(xml.getNumBytesAsUTF8()>maxPresetBytes || busy.load()) return false;
     const auto tree=parseXML(xml);
     if(!tree || !tree->hasTagName("FUN_BILLIARDS_LANE")) return false;
     const int schema=tree->getIntAttribute("schema");
-    if(schema!=1 && schema!=2) return false;
+    if(schema<1 || schema>3 || (schema<3 && xml.length()>65536)) return false;
+    std::optional<SampleAssignments> samples;
+    if(schema==3) {
+        const auto* assets=tree->getChildByName(sampleAssetsTag);
+        if(!assets || !(samples=readSamples(*assets))) return false;
+    }
     std::vector<std::pair<const char*,float>> edits;
     bool valid=true;
     auto parse=[&](const char* id){
@@ -451,15 +593,23 @@ bool Processor::loadLanePreset(const String& xml) {
         auto* param=state.getParameter(id);
         edits.emplace_back(id,param->convertFrom0to1(param->getDefaultValue()));
     };
-    if(schema==2) forEachLanePresetDrumId(parse);
+    if(schema>=2) forEachLanePresetDrumId(parse);
     else forEachLanePresetDrumId(useDefault);
     forEachLaneMixerId([&](const char* id) {
-        if(schema==2 && tree->hasAttribute(id)) parse(id);
+        if(schema>=2 && tree->hasAttribute(id)) parse(id);
         else useDefault(id);
     });
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
-    {ScopedLock guard(meta);laneUndo.reset();}
+    {
+        const ScopedLock lock(meta);
+        laneUndo.reset();
+        if(samples) {
+            imported=std::move(*samples);
+            laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+        }
+    }
+    if(samples) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     queueLanePlayback(0,LaneRender::replace);
     return true;
 }
@@ -628,7 +778,7 @@ bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
     pool.addJob([this,p,sr,generation,revision,replace,refresh] {
         if(generation==playGeneration.load() && (!refresh || !busy.load())) {
             auto clip=std::make_shared<Clip>();
-            clip->take=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
+            clip->take=renderTake(p,sr);
             clip->id=++serial;clip->sync=p.sync;clip->playGeneration=generation;
             clip->laneRevision=revision;clip->laneRenderSeed=p.seed;
             prepareLaneLoop(*clip);
@@ -677,7 +827,7 @@ bool Processor::saveLane() {
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
     pool.addJob([this,p,sr,source] {
         Take rendered;
-        if(!source) rendered=render(p,bank,imported,sr,nullptr,&synthBank,&textureBank);
+        if(!source) rendered=renderTake(p,sr);
         const auto& take=source?source->take:rendered;
         const auto capture=take.left.empty()?Capture{}:writeCapture(take,source?source->id:0);
         {
@@ -721,7 +871,7 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
     }
     pool.addJob([this,p,sr,locked,rolledScene,requestedGeneration] {
         auto c=std::make_shared<Clip>();
-        c->take=render(p,bank,imported,sr,locked?&locked->take.scene:rolledScene.get(),&synthBank,&textureBank);
+        c->take=renderTake(p,sr,locked?&locked->take.scene:rolledScene.get());
         c->id=++serial;c->sync=p.sync;c->playGeneration=requestedGeneration;
         auto capture=c->take.left.empty()?Capture{}:writeCapture(c->take,c->id);
         c->file=capture.file;
@@ -740,36 +890,25 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
     });
     return true;
 }
-void Processor::loadSample(int m, File f) {
-    if(m<0 || m>=types) return;
-    pool.addJob([this,m,f] {
-        Ref item;
-        String problem;
-        if(f!=File{}) {
-            AudioFormatManager af; af.registerBasicFormats();
-            std::unique_ptr<AudioFormatReader> reader(af.createReaderFor(f));
-            if(reader && reader->sampleRate>=8000 && reader->sampleRate<=384000 && reader->lengthInSamples>1 && reader->numChannels>0) {
-                const auto n=int(std::min<int64>(reader->lengthInSamples,int64(reader->sampleRate*3)));
-                AudioBuffer<float> buf(int(std::min(2u,reader->numChannels)),n);
-                buf.clear();
-                if(reader->read(&buf,0,n,0,true,buf.getNumChannels()>1)) {
-                    auto s=std::make_shared<Sample>(); s->rate=reader->sampleRate;
-                    auto channel=[&](int ch) {
-                        auto* ptr=buf.getReadPointer(ch); std::vector<float> dest(ptr,ptr+n);
-                        for(auto& x:dest) x=std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;
-                        return dest;
-                    };
-                    s->left=channel(0); if(buf.getNumChannels()==2) s->right=channel(1);
-                    item=std::move(s);
-                }
-            }
-            if(!item) {ScopedLock l(meta); error="Could not read "+f.getFileName()+". Factory/user assignment unchanged."; return;}
-        }
-        imported[size_t(m)]=std::move(item);
+void Processor::loadSample(int material,File file) {
+    if(material>=0 && material<types) setSample(material,file);
+}
+void Processor::loadDrumSample(int row,File file) {
+    if(row>=0 && row<drumRows) setSample(types+row,file);
+}
+void Processor::setSample(int slot,const File& file) {
+    auto sample=readSampleFile(file);
+    {
         const ScopedLock lock(meta);
-        paths[size_t(m)]=f;error=problem;
+        if(!sample) {
+            error="Could not read "+file.getFileName()+".";
+            return;
+        }
+        imported[size_t(slot)]=std::move(*sample);
+        error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
-    });
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 void Processor::prepareToPlay(double sr,int) {
     hostRate.store(sr);
@@ -778,7 +917,7 @@ void Processor::prepareToPlay(double sr,int) {
 void Processor::releaseResources() {
     const SpinLock::ScopedLockType l(audioGate);
     if(previewTake.exchange(0)!=0) playGeneration.fetch_add(1);
-    if(previewMaterial.exchange(-1)>=0) materialPreviewGeneration.fetch_add(1);
+    if(previewSample.exchange(-1)>=0) samplePreviewGeneration.fetch_add(1);
     active=nullptr;playPending=false;queued=false;fadeRemaining=0;playedSamples.store(-1);
 }
 bool Processor::isBusesLayoutSupported(const BusesLayout& l) const {
@@ -813,24 +952,24 @@ struct PlaybackAudio {
     const double increment;
 };
 }
-void Processor::mixMaterialPreview(AudioBuffer<float>& buffer,double rate) {
-    if(previewMaterial.load()<0 || !materialPreview) return;
-    const auto& sample=*materialPreview;
+void Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
+    if(previewSample.load()<0 || !samplePreview) return;
+    const auto& sample=*samplePreview;
     const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
     const auto frames=sample.left.size();
     const double increment=sample.rate/rate;
     auto* left=buffer.getWritePointer(0);
     auto* right=buffer.getNumChannels()>1?buffer.getWritePointer(1):nullptr;
-    for(int i=0;i<buffer.getNumSamples() && materialCursor<double(frames);++i,materialCursor+=increment) {
-        const auto frame=size_t(materialCursor);
-        const auto fraction=float(materialCursor-double(frame));
+    for(int i=0;i<buffer.getNumSamples() && samplePreviewCursor<double(frames);++i,samplePreviewCursor+=increment) {
+        const auto frame=size_t(samplePreviewCursor);
+        const auto fraction=float(samplePreviewCursor-double(frame));
         const auto following=std::min(frame+1,frames-1);
         const auto x=interpolateFrame(sample.left,frame,following,fraction);
         const auto y=interpolateFrame(sourceRight,frame,following,fraction);
         left[i]=right?x:(x+y)*.5f;
         if(right) right[i]=y;
     }
-    if(materialCursor>=double(frames)) previewMaterial.store(-1);
+    if(samplePreviewCursor>=double(frames)) previewSample.store(-1);
 }
 void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     ScopedNoDenormals denormals;
@@ -852,7 +991,7 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     const SpinLock::ScopedTryLockType l(audioGate);
     if(!l.isLocked()) return;
     const auto rate=hostRate.load();
-    mixMaterialPreview(b,rate);
+    mixSamplePreview(b,rate);
     const auto generation=playGeneration.load();
     const auto canPlay=[&](const Clip& clip) {
         return clip.playGeneration==generation && (!clip.loopSamples || stepLaneEnabled->load()>.5f);
@@ -909,12 +1048,34 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     } else playedSamples.store(audio.loop?int(size_t(cursor)%audio.loop):int(cursor));
 }
 void Processor::getStateInformation(MemoryBlock& m) {
-    auto copy=state.copyState();
-    {ScopedLock l(meta); for(int i=0;i<types;++i) copy.setProperty("sample"+String(i),paths[size_t(i)].getFullPathName(),nullptr);}
-    if(auto xml=copy.createXml()) copyXmlToBinary(*xml,m);
+    SampleAssignments samples;
+    {ScopedLock lock(meta);samples=imported;}
+    if(auto xml=state.copyState().createXml()) {
+        appendSamples(*xml,samples);
+        copyXmlToBinary(*xml,m);
+    }
 }
 void Processor::setStateInformation(const void* b,int n) {
+    if(n<=0 || n>maxPresetBytes) return;
     if(auto xml=getXmlFromBinary(b,n)) if(xml->hasTagName(state.state.getType())) {
+        SampleAssignments samples;
+        String sampleError;
+        if(auto* assets=xml->getChildByName(sampleAssetsTag)) {
+            auto restored=readSamples(*assets);
+            if(!restored) {
+                const ScopedLock lock(meta);error="Could not restore the embedded samples.";
+                return;
+            }
+            samples=std::move(*restored);
+            xml->removeChildElement(assets,true);
+        } else for(int i=0;i<types;++i) {
+            const auto path=xml->getStringAttribute("sample"+String(i));
+            if(path.isEmpty() || !File::isAbsolutePath(path)) continue;
+            const auto file=File(path);
+            if(auto sample=readSampleFile(file)) samples[size_t(i)]=std::move(*sample);
+            else sampleError="Could not find or read "+file.getFileName()+".";
+        }
+        for(int i=0;i<types;++i) xml->removeAttribute("sample"+String(i));
         auto saved=ValueTree::fromXml(*xml);
         auto restoreMissing=[&](const char* id) { if(!saved.getChildWithProperty("id",id).isValid()) {
             if(auto* param=state.getParameter(id)) {
@@ -937,7 +1098,6 @@ void Processor::setStateInformation(const void* b,int n) {
         restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
         restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
         restoreMissing("laneroll");restoreMissing("exportstart");
-        {ScopedLock l(meta);laneUndo.reset();}
         for(auto* id:kLaneStepIds) restoreMissing(id);
         for(auto* id:kLanePitchIds) restoreMissing(id);
         for(auto* id:kLaneGainIds) restoreMissing(id);
@@ -947,9 +1107,12 @@ void Processor::setStateInformation(const void* b,int n) {
         forEachLanePresetDrumId(restoreMissing);
         forEachLaneMixerId(restoreMissing);
         state.replaceState(saved);
-        for(int i=0;i<types;++i) {
-            auto f=saved.getProperty("sample"+String(i)).toString();
-            loadSample(i,f.isNotEmpty() && File::isAbsolutePath(f)?File(f):File{});
+        {
+            const ScopedLock lock(meta);
+            imported=std::move(samples);
+            laneUndo.reset();
+            error=std::move(sampleError);
+            laneEditRevision.fetch_add(1,std::memory_order_relaxed);
         }
     }
 }
