@@ -1,0 +1,62 @@
+#include "../Source/SelectiveDice.h"
+#include <cstdlib>
+#include <iostream>
+#include <tuple>
+
+using namespace rb;
+static void check(bool ok, const char* message) {
+    if(!ok) { std::cerr << message << '\n'; std::exit(1); }
+}
+using Payload=std::tuple<int,int,double>;
+static Payload slot(const LaneSettings& lane,int i) {
+    return {lane.steps[size_t(i)],lane.semitones[size_t(i)],lane.gainDb[size_t(i)]};
+}
+static std::vector<Payload> unlockedHits(const LaneSettings& lane,uint16_t locks) {
+    std::vector<Payload> hits;
+    for(int i=0;i<lane.count();++i)
+        if(!(locks&(1u<<i)) && lane.steps[size_t(i)]>0) hits.push_back(slot(lane,i));
+    return hits;
+}
+int main() {
+    for(int length:{8,16}) for(int face=1;face<=6;++face) for(int mode=0;mode<3;++mode) {
+        LaneSettings a;
+        a.length=length;a.tone=23532;a.swing=63.;
+        for(int i=0;i<16;++i) {
+            a.steps[size_t(i)]=i%3==0?0:1+(i%(2*types));
+            a.semitones[size_t(i)]=i-8;a.gainDb[size_t(i)]=-.5*i;
+        }
+        for(uint16_t locks:{0,1,2,3,0x55aa,0x7fff,0xffff}) for(uint32_t seed=1;seed<100;++seed) {
+            const auto b=selectiveRollLane(a,seed,face,locks,mode);
+            const auto deterministic=selectiveRollLane(a,seed,face,locks,mode);
+            check(b.tone==a.tone && b.length==a.length && b.swing==a.swing && b.division==a.division,"global settings changed");
+            check(b.steps==deterministic.steps && b.gainDb==deterministic.gainDb && b.semitones==deterministic.semitones,"not deterministic");
+            bool occupancyChanged=false;
+            int open=0;
+            for(int i=0;i<16;++i) {
+                if(i>=a.count() || (locks&(1u<<i))) {
+                    check(slot(a,i)==slot(b,i),"locked or hidden step changed");
+                    continue;
+                }
+                ++open;
+                const auto old=a.steps[size_t(i)], value=b.steps[size_t(i)];
+                occupancyChanged|=(old>0)!=(value>0);
+                if(mode==1) {
+                    check((old==0)==(value==0) && (old>types)==(value>types),"material roll changed occupancy or accent");
+                    check(a.gainDb[size_t(i)]==b.gainDb[size_t(i)] && a.semitones[size_t(i)]==b.semitones[size_t(i)],"material roll changed gain or pitch");
+                    if(old>0) check(old!=value,"material was not rerolled");
+                }
+            }
+            if(mode==2) {
+                const auto payload=unlockedHits(a,locks);
+                check(payload==unlockedHits(b,locks),"rhythm roll separated payload or changed order");
+                if(!payload.empty() && int(payload.size())<open) check(occupancyChanged,"rhythm roll did not change occupancy");
+            }
+            if(mode==0) check(std::any_of(b.steps.begin(),b.steps.begin()+b.count(),[](int x){return x>0;}),"Both roll silenced a playable lane");
+        }
+    }
+    LaneSettings empty;empty.steps.fill(0);empty.length=8;
+    const auto rolled=selectiveRollLane(empty,1,4,0x007f,0);
+    check(rolled.steps[7]>0 && unlockedHits(rolled,0).size()==1,"reroll should use the only unlocked empty slot");
+    check(selectiveRollLane(empty,1,4,0xffff,0).steps==empty.steps,"all locked silence must stay silent");
+    std::cout << "Selective dice tests passed\n";
+}

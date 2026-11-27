@@ -1,0 +1,992 @@
+#include "../Source/Plugin.h"
+#include "../Source/TableGeometry.h"
+#include <cstdlib>
+#include <iostream>
+#include <stdexcept>
+
+using namespace juce;
+void check(bool p, const char* msg){if(!p) throw std::runtime_error(msg);}
+void ready(rb::Processor& p) {
+    for(int i=0;i<500 && p.busy.load();++i) Thread::sleep(10);
+    check(!p.busy.load(),"Worker timeout");
+}
+struct Host final : AudioPlayHead {
+    double ppq=.22;
+    Optional<PositionInfo> getPosition() const override {
+        PositionInfo info;
+        info.setIsPlaying(true); info.setBpm(120.);info.setPpqPosition(ppq);return info;
+    }
+};
+void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=1.f) {
+    auto stream=f.createOutputStream();
+    if(stream) {
+        auto screenshot=ed.createComponentSnapshot(area.isEmpty()?ed.getLocalBounds():area,true,scale);
+        PNGImageFormat format; check(format.writeImageToStream(screenshot,*stream),"Could not save screenshot");
+    }
+}
+int main(int argc,char** argv) {
+    try {
+        ScopedJuceInitialiser_GUI setup;
+        const auto out=argc>1?File::getCurrentWorkingDirectory().getChildFile(argv[1]):File::getSpecialLocation(File::tempDirectory);
+        out.createDirectory();
+        File clipFile;
+        {
+            rb::Processor p; Host h; p.setPlayHead(&h);p.prepareToPlay(48000.,256);
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;
+            p.processBlock(buffer,midi);
+            check(p.tempo()==120,"Host didn't read BPM");
+            check(p.getName()=="Fun Billiards" && p.state.state.hasType("Ricochet"),"Product rename broke the legacy state root");
+            check(p.fire(false,85635),"Could not launch");ready(p);
+            auto clip=p.latest();
+            check(clip && clip->file.existsAsFile() && clip->file.getFileName().startsWith("Fun Billiards Take "),
+                "Take WAV missing or not using the new product name");
+            clipFile=clip->file;
+            check(p.history().size()==1,"No history row");
+            AudioFormatManager fm;fm.registerBasicFormats();
+            std::unique_ptr<AudioFormatReader> reader(fm.createReaderFor(clipFile));
+            check(reader && reader->bitsPerSample==24 && reader->numChannels==2 &&
+                  reader->sampleRate==48000 && reader->lengthInSamples==int64(clip->take.left.size()),"Capture format mismatch");
+            AudioBuffer<float> captured(2,int(reader->lengthInSamples));
+            check(reader->read(&captured,0,captured.getNumSamples(),0,true,true),"WAV decode failed");
+            for(int i=0;i<captured.getNumSamples();++i)
+                check(std::abs(captured.getSample(0,i)-clip->take.left[size_t(i)])<=2e-7f,"WAV differs from preview source");
+            p.processBlock(buffer,midi);
+            check(p.playedSamples.load()==-2,"Shot should wait for grid");
+            h.ppq=.245;p.processBlock(buffer,midi);
+            check(p.playedSamples.load()==136,"Shot missed sample-accurate grid (120 samples into block)");
+            double peak=0;
+            size_t nextSample=136;
+            for(int i=0;i<captured.getNumSamples()/256+3;++i) {
+                h.ppq+=256./24000.;
+                p.processBlock(buffer,midi);
+                peak=std::max(peak,double(buffer.getMagnitude(0,0,256)));
+                for(int j=0;j<256;++j,++nextSample) {
+                    const float wantL=nextSample<clip->take.left.size()?clip->take.left[nextSample]:0.f;
+                    const float wantR=nextSample<clip->take.right.size()?clip->take.right[nextSample]:0.f;
+                    check(std::abs(wantL-buffer.getSample(0,j))<1e-7f &&
+                          std::abs(wantR-buffer.getSample(1,j))<1e-7f,"Stereo playback differs from rendered samples");
+                }
+            }
+            check(peak>.02,"No audible preview");
+            check(p.playedSamples.load()==-1,"Preview didn't finish");
+            check(clipFile.copyFileTo(out.getChildFile("Ricochet - Dry.wav")),"Dry demo copy failed");
+            p.set("stutter",1);p.set("reverse",1);p.set("crush",1);p.set("ring",1);
+            p.set("fxmix",.82f);p.set("chance",1);p.set("repeats",5);p.set("fxstep",2);p.set("ringhz",245);
+            check(p.fire(false,85635),"Glitch shot blocked");ready(p);
+            auto wet=p.latest();
+            check(wet && wet->file.existsAsFile() && wet->take.left!=clip->take.left,"No distinct glitch take");
+            check(wet->take.scene.hits.size()==clip->take.scene.hits.size(),"Glitch altered collision count");
+            check(wet->take.scene.hits.front().glitched,"Hit did not trigger glitch modules");
+            std::unique_ptr<AudioFormatReader> wetReader(fm.createReaderFor(wet->file));
+            check(wetReader && wetReader->lengthInSamples==int64(wet->take.left.size()),"Glitch capture length mismatch");
+            AudioBuffer<float> wetWav(2,int(wetReader->lengthInSamples));
+            check(wetReader->read(&wetWav,0,wetWav.getNumSamples(),0,true,true),"Cannot read glitch WAV");
+            for(int i=0;i<wetWav.getNumSamples();++i)
+                check(std::abs(wetWav.getSample(0,i)-wet->take.left[size_t(i)])<=2e-7f &&
+                      std::abs(wetWav.getSample(1,i)-wet->take.right[size_t(i)])<=2e-7f,"Glitch WAV differs from playback source");
+            check(wet->file.copyFileTo(out.getChildFile("Ricochet - Glitch.wav")),"Glitch demo copy failed");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            ed->setVisible(true);
+            saveImage(*ed,out.getChildFile("Ricochet Fill.png"));
+            p.loadSample(0,clipFile);
+            p.set("sync",0); p.set("angle",120);
+            check(p.fire(false),"Second shot blocked"); ready(p);
+            check(p.materialLabel(0)==clipFile.getFileName(),"Asset assignment failed");
+            check(p.history().size()==3,"Missing third take");
+            p.processBlock(buffer,midi);check(p.playedSamples.load()==256,"Free mode should play immediately");
+            p.stop();p.processBlock(buffer,midi);
+            check(p.playedSamples.load()==-1 && buffer.getMagnitude(0,0,256)==0,"Stop didn't mute");
+            MemoryBlock state;p.getStateInformation(state);
+            {
+                rb::Processor rebuilt;
+                rebuilt.setStateInformation(state.getData(),int(state.getSize()));
+                check(rebuilt.get("stutter")==1 && rebuilt.get("ring")==1 && rebuilt.get("fxstep")==2,"Glitch parameters not restored");
+                check(rebuilt.history().empty(),"Temporary history must not be stored in project state");
+                check(rebuilt.get("sync")==0 && rebuilt.get("angle")==120,"Parameters not restored");
+                check(rebuilt.fire(false),"Could not verify restored imports");ready(rebuilt);
+                check(rebuilt.materialLabel(0)==clipFile.getFileName(),"Asset path not restored");
+                auto legacy=rebuilt.state.copyState();
+                for(auto* id:rb::kGlitchIds) {
+                    auto child=legacy.getChildWithProperty("id",id);
+                    if(child.isValid()) legacy.removeChild(child,nullptr);
+                }
+                MemoryBlock old; AudioProcessor::copyXmlToBinary(*legacy.createXml(),old);
+                rebuilt.setStateInformation(old.getData(),int(old.getSize()));
+                check(!rebuilt.params().glitch.enabled() && rebuilt.get("angle")==120,
+                      "Migrating older state must bypass glitch and preserve motion");
+            }
+            for(int i=0;i<rb::types;++i) {
+                auto* preview=dynamic_cast<TextButton*>(ed->findChildWithID("sample-preview-"+String(i)));
+                auto* load=dynamic_cast<TextButton*>(ed->findChildWithID("sample-load-"+String(i)));
+                auto* restore=dynamic_cast<TextButton*>(ed->findChildWithID("sample-restore-"+String(i)));
+                check(preview && load && restore && preview->isVisible() && load->isVisible() && restore->isVisible() &&
+                      preview->getTitle()=="Preview "+String(rb::names[size_t(i)])+" sample" &&
+                      preview->getTitle()==preview->getTooltip() && !preview->getBounds().intersects(load->getBounds()) &&
+                      load->getButtonText().isEmpty() && restore->getButtonText().isEmpty() &&
+                      load->getTooltip().startsWith("Load custom ") &&
+                      restore->getTooltip().startsWith("Restore factory ") &&
+                      load->getTitle()==load->getTooltip() && restore->getTitle()==restore->getTooltip() &&
+                      !load->getBounds().intersects(restore->getBounds()),"Sample Rack icons or labels missing");
+            }
+            p.loadSample(1,clipFile);
+            for(int i=0;i<250 && p.materialLabel(1)!=clipFile.getFileName();++i) Thread::sleep(4);
+            check(p.materialLabel(1)==clipFile.getFileName(),"Second material test import did not finish");
+            auto* restore=static_cast<TextButton*>(ed->findChildWithID("sample-restore-0"));
+            restore->onClick();
+            for(int i=0;i<250 && p.materialLabel(0)==clipFile.getFileName();++i) Thread::sleep(4);
+            check(p.materialLabel(0)=="6 factory material hits" && p.materialLabel(1)==clipFile.getFileName() &&
+                  clipFile.existsAsFile(),"Restore must change only the selected material, without deleting audio");
+            const auto previewBlock=[&](TextButton& button,int material) {
+                button.onClick();
+                check(button.getToggleState() && p.previewingMaterial()==material,"Material preview did not show its stop state");
+                for(int i=0;i<250;++i) {
+                    p.processBlock(buffer,midi);
+                    if(buffer.getMagnitude(0,256)>0.f) return;
+                    Thread::sleep(4);
+                }
+                check(false,"Material preview did not reach the audio output");
+            };
+            auto& glassPreview=*static_cast<TextButton*>(ed->findChildWithID("sample-preview-0"));
+            previewBlock(glassPreview,0);
+            AudioBuffer<float> materialSound;materialSound.makeCopyOf(buffer);
+            glassPreview.onClick();p.processBlock(buffer,midi);
+            check(p.previewingMaterial()==-1 && !glassPreview.getToggleState() && buffer.getMagnitude(0,256)==0.f,
+                  "Clicking the material preview again did not stop it");
+            p.set("palette",1);previewBlock(glassPreview,0);
+            check(!std::equal(materialSound.getReadPointer(0),materialSound.getReadPointer(0)+256,buffer.getReadPointer(0)),
+                  "Factory preview ignored the selected Sound Bank");
+
+            const auto sampleFile=out.getNonexistentChildFile("Replacement preview fixture",".wav");
+            auto sampleStream=sampleFile.createOutputStream();
+            WavAudioFormat wav;
+            std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(sampleStream.get(),48000,2,24,{},0));
+            check(writer!=nullptr,"Replacement preview fixture writer could not be created");
+            sampleStream.release();
+            AudioBuffer<float> fixture(2,512);
+            for(int i=0;i<fixture.getNumSamples();++i) {
+                fixture.setSample(0,i,.25f);fixture.setSample(1,i,-.375f);
+            }
+            check(writer->writeFromAudioSampleBuffer(fixture,0,512),"Replacement preview fixture could not be written");
+            writer.reset();
+            const auto takeCount=p.history().size();
+            p.loadSample(1,sampleFile);
+            auto& woodPreview=*static_cast<TextButton*>(ed->findChildWithID("sample-preview-1"));
+            previewBlock(woodPreview,1);
+            check(!glassPreview.getToggleState() && std::abs(buffer.getSample(0,0)-.25f)<2.e-7f &&
+                  std::abs(buffer.getSample(1,0)+.375f)<2.e-7f,"Custom stereo preview did not replace the factory sample");
+            p.processBlock(buffer,midi);
+            check(p.previewingMaterial()==-1 && p.history().size()==takeCount,"Sample preview did not finish or created a Take");
+            Timer::callPendingTimersSynchronously();
+            saveImage(*ed,out.getChildFile("Fun Billiards - Sample Rack.png"),{721,474,314,280},2.f);
+        }
+        {
+            rb::Processor rack;
+            rack.prepareToPlay(48000.,256);
+            rack.set("sync",0);rack.set("balls",21);rack.set("coupleamt",.86f);
+            check(rack.powerBreak(),"Power Break control did not launch");ready(rack);
+            check(rack.get("breaktable")==1 && rack.get("angle")==0 && rack.get("power")==1,"Power Break settings wrong");
+            std::shared_ptr<const rb::Clip> ref;
+            constexpr const char* names[]{"01 Mix", "02 AM", "03 Ring", "04 FM"};
+            for(int i=0;i<4;++i) {
+                rack.set("couple",float(i));
+                check(rack.fire(false,831429),"Deterministic rack shot blocked");ready(rack);
+                auto take=rack.latest();
+                check(take && take->file.existsAsFile() && take->take.scene.bodies.size()==22,"Rack audio capture missing");
+                if(!ref) ref=take;
+                else check(take->take.left!=ref->take.left && take->take.scene.hits.size()==ref->take.scene.hits.size(),"Coupling did not change sound alone");
+                check(take->file.copyFileTo(out.getChildFile(String("Break - ")+names[i]+".wav")),"Break export copy failed");
+                if(i==3) {
+                    AudioFormatManager fm;fm.registerBasicFormats();
+                    std::unique_ptr<AudioFormatReader> file(fm.createReaderFor(take->file));
+                    check(file && file->bitsPerSample==24 && file->lengthInSamples==int64(take->take.left.size()),"FM take format mismatch");
+                    AudioBuffer<float> stored(2,int(file->lengthInSamples));
+                    check(file->read(&stored,0,stored.getNumSamples(),0,true,true),"FM take read failed");
+                    for(int sample=0;sample<stored.getNumSamples();++sample)
+                        check(std::abs(stored.getSample(0,sample)-take->take.left[size_t(sample)])<2e-7f,"FM wet WAV parity failed");
+                    AudioBuffer<float> b(2,256); MidiBuffer midi;
+                    for(int j=0;j<105;++j) rack.processBlock(b,midi);
+                    std::unique_ptr<AudioProcessorEditor> ui(rack.createEditor());
+                    ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Break.png"));
+                    MemoryBlock blob;rack.getStateInformation(blob);
+                    rb::Processor recall;recall.setStateInformation(blob.getData(),int(blob.getSize()));
+                    check(recall.get("breaktable")==1 && recall.get("balls")==21 && recall.get("couple")==3,"Break project recall failed");
+                    auto legacy=recall.state.copyState();
+                    for(auto* id:rb::kBreakIds) legacy.removeChild(legacy.getChildWithProperty("id",id),nullptr);
+                    MemoryBlock old;AudioProcessor::copyXmlToBinary(*legacy.createXml(),old);
+                    recall.setStateInformation(old.getData(),int(old.getSize()));
+                    check(recall.get("breaktable")==0,"Older projects must default to fixed pads");
+                }
+            }
+            auto& hits=ref->take.scene.hits;
+            auto pairs=std::count_if(hits.begin(),hits.end(),[](const rb::Hit& h){return h.pair;});
+            std::cout<<"Break demo: "<<pairs<<" pair hits, "<<hits.size()-size_t(pairs)<<" wall hits\n";
+        }
+        {
+            rb::Processor p;Host h;p.setPlayHead(&h);p.prepareToPlay(48000.,256);
+            AudioBuffer<float> block(2,256);MidiBuffer midi;p.processBlock(block,midi);
+            p.set("breaktable",1);p.set("balls",21);p.set("angle",0);p.set("power",1);p.set("speed",1.55f);
+            check(p.fire(false,661529),"Raw demo did not launch");ready(p);
+            auto raw=p.latest();
+            check(raw && raw->file.copyFileTo(out.getChildFile("Ear Candy - Raw Break.wav")),"Raw capture missing");
+            p.set("fill",1);p.set("accent",1);p.set("glass",1);
+            check(p.fire(false,661529,true),"Locked Fill did not render");ready(p);
+            auto shaped=p.latest();
+            check(shaped && shaped->take.anchor==.5 && shaped->take.audibleHits==7 &&
+                shaped->take.scene.frames.size()==raw->take.scene.frames.size(),"Fill timing or geometry mismatch");
+            check(shaped->file.copyFileTo(out.getChildFile("Ear Candy - Glass Suck-In.wav")),"Glass capture missing");
+            h.ppq=2.90;p.processBlock(block,midi);check(p.playedSamples.load()==-2,"Fill must wait until beat 3");
+            h.ppq=2.995;p.processBlock(block,midi);
+            check(p.playedSamples.load()==136,"Fill did not launch at the sample for a downbeat landing");
+            check(p.fire(false,901255,true),"Reroll failed");ready(p);
+            auto varied=p.latest();
+            check(varied->take.left!=shaped->take.left &&
+                 varied->take.scene.hits.front().t==shaped->take.scene.hits.front().t,"Tone reroll mismatch");
+            p.set("fill",0);p.set("accent",0);p.set("prism",1);p.set("pocket",1);p.set("sync",0);
+            check(p.fire(false,661529),"Toys demo did not launch");ready(p);
+            auto toys=p.latest();
+            check(toys->take.scene.hasPocket && toys->take.scene.hasPrism &&
+                toys->file.copyFileTo(out.getChildFile("Ear Candy - Prism and Pocket.wav")),"Toys capture missing");
+            p.set("fill",1);p.set("accent",1);p.set("sync",1);
+            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());
+            ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Ear Candy.png"));
+            MemoryBlock blob;p.getStateInformation(blob);
+            rb::Processor saved;saved.setStateInformation(blob.getData(),int(blob.getSize()));
+            check(saved.params().fill.enabled && saved.params().fill.prism && saved.params().fill.pocket,"Fill project recall failed");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("breaktable",1);p.set("balls",21);p.set("angle",0);p.set("power",1);p.set("speed",1.55f);
+            p.set("sync",0);p.set("callpocket",1);p.set("fill",1);p.set("fillbeats",2);
+            p.set("groove",3);p.set("groovemix",.87f);p.set("keymode",1);p.set("keyroot",2);
+            p.set("couple",3);
+            for(int i=0;i<3;++i) {
+                p.set("target",float(i));
+                p.set(rb::kBagAxes[i][0],float(rb::pocketCenter.x));p.set(rb::kBagAxes[i][1],float(rb::pocketCenter.y));
+                check(p.fire(false,64120),"Called shot didn't launch");ready(p);
+                auto c=p.latest();
+                check(c && c->take.scene.sunk && c->take.scene.called==i && c->take.anchor==1.,
+                    "Called take failed");
+                check(c->file.copyFileTo(out.getChildFile(String("Called Pocket - ")+String(i+1)+" "+rb::kBagLabels[i]+".wav")),"Call WAV copy failed");
+            }
+            p.set("target",1);
+            p.set(rb::kBagAxes[0][0],float(rb::pocketDefaults[0].x));p.set(rb::kBagAxes[0][1],float(rb::pocketDefaults[0].y));
+            p.set(rb::kBagAxes[2][0],float(rb::pocketDefaults[2].x));p.set(rb::kBagAxes[2][1],float(rb::pocketDefaults[2].y));
+            check(p.fire(false,64120),"Ring take didn't launch");ready(p);
+            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());
+            ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Play.png"));
+            const auto now=Time::getCurrentTime();
+            const auto a=rb::table::project({1.465,.79});
+            const auto b=rb::table::project({1.332,.695});
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            auto event=[&](Point<float> at,bool dragged,int mods){
+                return MouseEvent(mouse,at,ModifierKeys(mods),0.f,0.f,0.f,0.f,0.f,ui.get(),ui.get(),now,a,now,1,dragged);};
+            const auto count=p.history().size();
+            ui->mouseDown(event(a,false,ModifierKeys::leftButtonModifier));
+            ui->mouseDrag(event(b,true,ModifierKeys::leftButtonModifier));ui->mouseUp(event(b,true,0));
+            check(std::abs(p.params().play.pockets[1].y-.695)<.001 && p.history().size()==count,
+               "Dragging a pocket must move it without firing a shot");
+            MemoryBlock blob;p.getStateInformation(blob);
+            rb::Processor recall;recall.setStateInformation(blob.getData(),int(blob.getSize()));
+            check(recall.params().play.key&&recall.params().play.call&&recall.params().play.groove==3 &&
+              std::abs(recall.params().play.pockets[1].x-1.332)<.001,"Play settings and bag positions not recalled");
+            const auto slot=rb::table::project(rb::pocketSlots[2]);
+            ui->mouseDown(event(slot,false,ModifierKeys::leftButtonModifier));ui->mouseUp(event(slot,false,0));
+            check(std::abs(p.params().play.pockets[1].x-rb::pocketSlots[2].x)<.001 &&
+                  std::abs(p.params().play.pockets[1].y-rb::pocketSlots[2].y)<.001 && p.history().size()==count,
+                  "An unused rail hole should dock the called payoff without firing");
+            {
+                rb::Processor pool;
+                pool.set("breaktable",1);pool.set("balls",15);pool.set("angle",0);pool.set("power",1);
+                pool.set("callpocket",1);pool.set("groove",3);pool.set("fill",1);pool.set("keymode",1);
+                pool.set("keyroot",2);pool.set("target",1);
+                std::unique_ptr<AudioProcessorEditor> table(pool.createEditor());
+                table->setVisible(true);saveImage(*table,out.getChildFile("Ricochet - Billiard Table.png"));
+            }
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("breaktable",1);p.set("balls",21);p.set("angle",-3);p.set("power",1);p.set("speed",1.55f);
+            p.set("sync",0);p.set("bpm",128);p.set("fill",1);p.set("fillbeats",2);p.set("density",9);
+            p.set("pitch",-2);p.set("volume",.30f);p.set("dark",.23f);p.set("palblend",.73f);
+            std::shared_ptr<const rb::Clip> base;
+            for(int i=0;i<4;++i) {
+                p.set("palette",float(i));
+                check(p.fire(false,511228,i!=0),"Palette take did not start");ready(p);
+                auto t=p.latest();
+                if(i==0) base=t;
+                else check(t->take.left!=base->take.left && t->take.scene.frames.size()==base->take.scene.frames.size(),
+                           "Palette recording mismatched or inactive");
+                check(t->file.copyFileTo(out.getChildFile(String("Palette - ")+String(i+1)+" "+rb::paletteNames[i]+".wav")),
+                      "Palette WAV copy failed");
+            }
+            check(p.materialLabel(0)=="Material + electronic layer","Hybrid label wrong");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            ed->setVisible(true);saveImage(*ed,out.getChildFile("Ricochet - Sound Bank.png"));
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
+            check(recalled.params().palette==3 && std::abs(recalled.params().paletteMix-.73)<.001,
+                "Palette and layer failed project recall");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("breaktable",1);p.set("balls",15);p.set("angle",0);p.set("power",1);p.set("speed",1.43f);
+            p.set("sync",0);p.set("bpm",128);p.set("fill",1);p.set("fillbeats",2);p.set("density",6);
+            p.set("palette",3);p.set("palblend",.57f);
+            p.set("chance",1);p.set("fxmix",.82f);
+            for(int i=0;i<3;++i) {
+                p.set("reverse",i>0?1.f:0.f);p.set("revstyle",i==2?1.f:0.f);
+                check(p.fire(false,311029,i>0),"Reverse take failed");ready(p);
+                auto c=p.latest();constexpr const char* nam[]{"1 Dry","2 After Hit","3 Suck-In"};
+                check(c->file.copyFileTo(out.getChildFile(String("Reverse - ")+nam[i]+".wav")),"Reverse WAV export failed");
+            }
+            p.set("fill",0);p.set("stutter",1);p.set("crush",1);p.set("ring",1);p.set("couple",3);
+            p.set("callpocket",1);p.set("target",1);
+            check(p.fire(false,311102),"Impact playback shot failed");ready(p);
+            auto clip=p.latest();
+            check(std::count_if(clip->take.visuals.begin(),clip->take.visuals.end(),[](auto& h){return h.shape&rb::HitFM;})>0,
+                "FM marker not emitted for the actual shot");
+            AudioBuffer<float> b(2,256);MidiBuffer midi;
+            for(int i=0;i<50;++i) p.processBlock(b,midi);
+            p.set("callpocket",0);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            ed->setVisible(true);
+            for(auto* child:ed->getChildren())
+                if(auto* btn=dynamic_cast<TextButton*>(child);btn&&btn->getButtonText()=="GLITCH"&&btn->onClick) btn->onClick();
+            saveImage(*ed,out.getChildFile("Ricochet - Impact FX.png"));
+            p.set("impactui",0);
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
+            check(recalled.get("impactui")==0 && recalled.params().glitch.reverseLead,"Visual off or Reverse timing not recalled");
+        }
+        {
+            rb::Processor p;Host h;p.setPlayHead(&h);p.prepareToPlay(48000.,256);
+            AudioBuffer<float> b(2,256);MidiBuffer midi;p.processBlock(b,midi);
+            p.set("steplane",1);p.set("lanecount",0);
+            for(auto* id:rb::kLaneStepIds) p.set(id,0);
+            p.set(rb::kLaneStepIds[0],2);p.set(rb::kLaneStepIds[6],rb::types+3);
+            p.set(rb::kLaneStepIds[9],4);
+            p.set("fill",1);p.set("breaktable",1);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto click=[&](int i,int mods){
+                const auto now=Time::getCurrentTime();
+                const auto xy=rb::table::project(rb::laneSlot(i,8));
+                const auto event=MouseEvent(mouse,xy,ModifierKeys(mods),0.f,0.f,0.f,0.f,0.f,ed.get(),ed.get(),now,xy,now,1,false);
+                ed->mouseDown(event);ed->mouseUp(event);
+            };
+            click(2,ModifierKeys::leftButtonModifier);
+            check(p.get(rb::kLaneStepIds[2])==1,"Lane UI didn't place selected material");
+            click(2,ModifierKeys::leftButtonModifier);
+            check(p.get(rb::kLaneStepIds[2])==1,"Selecting the lane ball should not erase it");
+            click(2,ModifierKeys::rightButtonModifier);
+            check(p.get(rb::kLaneStepIds[2])==0 && p.history().empty(),"Erasing a step incorrectly launched");
+            TextButton* play=nullptr;
+            for(auto* child:ed->getChildren())
+                if(auto* button=dynamic_cast<TextButton*>(child);button&&button->getButtonText()=="PLAY LANE") play=button;
+            check(play && bool(play->onClick),"Step Lane launch button missing");
+            play->onClick();ready(p);
+            auto eight=p.latest();
+            check(eight && eight->take.audibleHits==2 && eight->take.scene.hits[1].t==.75 &&
+                eight->take.laneBpm==120 && eight->take.left.size()>=48000 && eight->file.existsAsFile(),
+                "Unexpected Step Lane recording");
+            h.ppq=.44;p.processBlock(b,midi);check(p.playedSamples.load()==-2,"Lane did not queue on next beat");
+            h.ppq=.995;p.processBlock(b,midi);
+            check(p.playedSamples.load()==136,"Lane missed sample-accurate quarter note");
+            for(int j=0;j<120;++j) check(b.getSample(0,j)==0.f,"Playback leaked before the beat");
+            for(int j=120;j<256;++j) check(b.getSample(0,j)==eight->take.left[size_t(j-120)],"First step output mismatch");
+            check(p.fire(false,600),"Lane could not replay");ready(p);
+            check(eight->take.left==p.latest()->take.left,"Same lane did not replay identically");
+            p.set("lanecount",1);p.set("bpm",128);p.set("sync",0);p.set("palette",3);
+            for(int i=0;i<16;++i) p.set(rb::kLaneStepIds[i],float(rb::LaneSettings{}.steps[size_t(i)]));
+            for(int wet=0;wet<2;++wet) {
+                p.set("reverse",float(wet));p.set("revstyle",1);
+                p.set("stutter",float(wet));p.set("chance",1);p.set("fxmix",.61f);p.set("repeats",3);p.set("fxstep",3);
+                check(p.fire(false),"16-step render failed");ready(p);
+                auto full=p.latest();
+                check(full->take.laneBpm==128 && full->take.audibleHits==5 && full->take.scene.hits.back().t==1.7578125,
+                      "16-step tempo or event count wrong");
+                check(full->file.copyFileTo(out.getChildFile(wet?"Step Lane - 128 Glitch.wav":"Step Lane - 128 Dry.wav")),
+                      "Could not save Lane demo");
+            }
+            Thread::sleep(40);
+            Timer::callPendingTimersSynchronously();
+            const auto shotFile=out.getChildFile("Ricochet - Step Lane.png");
+            shotFile.deleteFile();
+            saveImage(*ed,shotFile);
+            MemoryBlock blob;p.getStateInformation(blob);
+            rb::Processor recall;recall.setStateInformation(blob.getData(),int(blob.getSize()));
+            check(recall.params().lane.enabled && recall.params().lane.steps[15]==rb::types+1 &&
+                recall.get("lanecount")==1 && recall.history().empty(),"Lane project recall failed");
+            auto legacy=recall.state.copyState();
+            for(auto* id:rb::kLaneStepIds) legacy.removeChild(legacy.getChildWithProperty("id",id),nullptr);
+            for(auto* id:{"steplane","lanecount","lanediv"}) legacy.removeChild(legacy.getChildWithProperty("id",id),nullptr);
+            MemoryBlock old;AudioProcessor::copyXmlToBinary(*legacy.createXml(),old);
+            recall.setStateInformation(old.getData(),int(old.getSize()));
+            check(!recall.params().lane.enabled && recall.get(rb::kLaneStepIds[0])==2 && recall.params().rack.enabled,
+                "Migrating old state must preserve physics");
+            p.set("steplane",0);
+            check(p.fire(false),"Could not return to physics");ready(p);
+            check(!p.latest()->take.lane.enabled && !p.latest()->take.scene.bodies.empty(),"Physics lost after switching mode");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,257);p.set("steplane",1);
+            std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
+            auto* sync=dynamic_cast<ToggleButton*>(editor->findChildWithID("tempo-sync"));
+            auto* bpm=editor->findChildWithID("manual-bpm");
+            auto* label=editor->findChildWithID("manual-bpm-label");
+            check(sync && bpm && label && sync->getToggleState() && !bpm->isVisible() && !label->isVisible(),
+                  "SYNC must hide Manual BPM when Step Lane opens");
+            sync->setToggleState(false,sendNotificationSync);
+            check(p.get("sync")==0 && bpm->isVisible() && label->isVisible(),"Manual BPM should appear with SYNC off");
+            sync->setToggleState(true,sendNotificationSync);
+            check(p.get("sync")==1 && !bpm->isVisible() && !label->isVisible(),"Manual BPM did not hide when SYNC was enabled");
+            sync->setToggleState(false,sendNotificationSync);
+            p.set("bpm",240);p.set("lanecount",0);p.set("lanediv",2);
+            for(int i=0;i<16;++i) p.clearLaneSlot(i);
+            p.set(rb::kLaneStepIds[7],3);p.set(rb::kLanePitchIds[7],-36);
+            auto* play=dynamic_cast<TextButton*>(editor->findChildWithID("shot"));
+            auto* halt=dynamic_cast<TextButton*>(editor->findChildWithID("stop"));
+            check(play && halt,"Step Lane transport missing");
+            play->onClick();ready(p);
+            const auto clip=p.latest();
+            constexpr int period=12000,blockSize=257;
+            check(clip && clip->loopSamples==period && clip->take.left.size()>2*period,
+                  "Expected a quarter-note loop with a tail lasting into later cycles");
+            const auto steady=int((clip->take.left.size()-1)/period)*period;
+            const int blocks=(steady+2*period+blockSize-1)/blockSize;
+            AudioBuffer<float> block(2,blockSize),played(2,blocks*blockSize);MidiBuffer midi;
+            for(int i=0;i<blocks;++i) {
+                p.processBlock(block,midi);
+                for(int ch=0;ch<2;++ch) played.copyFrom(ch,i*blockSize,block,ch,0,blockSize);
+            }
+            for(int ch=0;ch<2;++ch) {
+                const auto& captured=ch==0?clip->take.left:clip->take.right;
+                const auto* samples=played.getReadPointer(ch);
+                check(std::equal(captured.begin(),captured.begin()+period,samples),"The first loop changed the captured audio");
+                check(std::equal(captured.begin()+period,captured.begin()+period+period/2,samples+period),
+                      "The first repeat dropped its previous cycle's tail");
+                check(std::equal(samples+steady,samples+steady+period,samples+steady+period),
+                      "Steps did not repeat at the same sample positions across block boundaries");
+            }
+            check(played.getMagnitude(period,period/2)>.001f && p.playedSamples.load()==blocks*blockSize%period &&
+                  p.history().size()==1 && clip->file.existsAsFile(),"Loop phase, tail or capture history was incorrect");
+            p.toggleMaterialPreview(0);
+            bool heardMaterial=false;
+            for(int i=0;i<250 && !heardMaterial;++i) {
+                const auto phase=p.playedSamples.load();
+                p.processBlock(block,midi);
+                check(phase>=0 && p.playedSamples.load()==(phase+blockSize)%period,"Material preview interrupted the Step Lane loop");
+                for(int j=0;j<blockSize;++j)
+                    heardMaterial|=std::abs(block.getSample(0,j)-played.getSample(0,steady+(phase+j)%period))>1.e-5f;
+                if(!heardMaterial) Thread::sleep(4);
+            }
+            check(heardMaterial,"Material preview was inaudible over the Step Lane loop");
+            halt->onClick();p.processBlock(block,midi);
+            check(p.playedSamples.load()==-1 && p.previewingMaterial()==-1 && block.getMagnitude(0,blockSize)==0.f,
+                  "STOP did not silence the loop and material preview");
+            play->onClick();ready(p);p.processBlock(block,midi);
+            p.set("steplane",0);p.processBlock(block,midi);
+            check(p.playedSamples.load()==-1,"Leaving Step Lane did not stop its loop");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("steplane",1);
+            p.set("lanecount",0);p.set(rb::kLaneStepIds[14],5);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            TextButton* dice=nullptr;
+            for(auto* child:ed->getChildren())
+                if(child->getComponentID()=="roll-dice") dice=dynamic_cast<TextButton*>(child);
+            check(dice && dice->getButtonText()=="ROLL PATTERN" && bool(dice->onClick),"Lane dice button missing");
+            const auto before=p.params().lane;
+            const auto oldPixels=dice->createComponentSnapshot(dice->getLocalBounds());
+            const bool recordDice=argc>2 && std::string(argv[2])=="--dice-preview";
+            const Rectangle<int> diceRegion{27,98,687,516};
+            std::vector<Image> frames;
+            if(recordDice) {
+                frames.reserve(14);
+                frames.push_back(ed->createComponentSnapshot(diceRegion));
+            }
+            dice->onClick();
+            const auto rollStart=Time::getMillisecondCounterHiRes();
+            const auto after=p.params().lane;
+            check(after.tone!=0 && after.steps!=before.steps && after.steps[14]==5 &&
+                p.history().empty() && !p.busy.load(),"Lane dice must swap pattern and samples without firing");
+            Image moving;
+            if(recordDice) {
+                for(int i=0;i<13;++i) {
+                    auto delay=rollStart+40.*i-Time::getMillisecondCounterHiRes();
+                    if(delay>0.) Thread::sleep(int(delay));
+                    if(i==3) moving=dice->createComponentSnapshot(dice->getLocalBounds());
+                    frames.push_back(ed->createComponentSnapshot(diceRegion));
+                }
+                PNGImageFormat fmt;
+                for(size_t i=0;i<frames.size();++i) {
+                    auto imageFile=out.getChildFile("DiceFrame"+String(int(i)).paddedLeft('0',2)+".png");
+                    imageFile.deleteFile();
+                    auto stream=imageFile.createOutputStream();
+                    check(stream!=nullptr && fmt.writeImageToStream(frames[i],*stream),"Could not save dice motion frame");
+                }
+            } else {
+                Thread::sleep(130);
+                moving=dice->createComponentSnapshot(dice->getLocalBounds());
+            }
+            int delta=0;
+            for(int x=0;x<moving.getWidth();++x) for(int y=0;y<moving.getHeight();++y)
+                delta+=moving.getPixelAt(x,y)!=oldPixels.getPixelAt(x,y);
+            check(delta>150,"Dice animation did not change rendered pixels");
+            if(!recordDice) saveImage(*ed,out.getChildFile("Ricochet - Dice Mid Roll.png"));
+            Thread::sleep(400);Timer::callPendingTimersSynchronously();
+            saveImage(*ed,out.getChildFile("Ricochet - Dice Step Lane.png"));
+            check(p.fire(false),"Rolled pattern cannot play");ready(p);
+            auto take=p.latest();
+            check(take && take->take.lane.tone==after.tone && take->take.audibleHits>=2 && take->file.existsAsFile(),
+                "Rolled lane fails to capture on Play");
+            MemoryBlock mem;p.getStateInformation(mem);
+            rb::Processor recalled;recalled.setStateInformation(mem.getData(),int(mem.getSize()));
+            check(recalled.params().lane.tone==after.tone && recalled.params().lane.steps==after.steps,
+                "Rolled waveform selection and pattern not recalled");
+            p.set("steplane",0);p.set("breaktable",1);p.set("speed",.45f);p.set("friction",2.5f);
+            for(int wait=0;wait<20 && dice->getButtonText()!="RANDOM SHOT";++wait) {
+                Thread::sleep(30);Timer::callPendingTimersSynchronously();
+            }
+            check(dice->getButtonText()=="RANDOM SHOT","Physics dice label not switched");
+            const auto count=p.history().size();
+            dice->onClick();ready(p);
+            check(p.history().size()==count+1 && !p.latest()->take.lane.enabled && p.latest()->file.existsAsFile(),
+                "Physics dice did not automatically capture exactly one WAV");
+            Thread::sleep(500);Timer::callPendingTimersSynchronously();
+            saveImage(*ed,out.getChildFile("Ricochet - Dice Free Table.png"));
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);
+            for(int i=0;i<16;++i) p.clearLaneSlot(i);
+            for(int i:{0,1,3,6,9,11,13,15}) p.set(rb::kLaneStepIds[i],1);
+            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());ui->setVisible(true);
+            auto slider=[&](const char* id) -> Slider* {
+                for(auto* c:ui->getChildren())
+                    if(c->getComponentID()==id) return dynamic_cast<Slider*>(c);
+                return nullptr;
+            };
+            auto* pitch=slider("lane-pitch");auto* gain=slider("lane-gain");auto* swing=slider("lane-swing");
+            check(pitch && gain && swing && !pitch->isEnabled(),"Step inspector missing");
+            const auto select=[&](int i,float dragY=0.f) {
+                const auto xy=rb::table::project(rb::laneSlot(i,16));const auto now=Time::getCurrentTime();
+                const auto mouse=Desktop::getInstance().getMainMouseSource();
+                const auto e=MouseEvent(mouse,xy,ModifierKeys(ModifierKeys::leftButtonModifier),
+                    0.f,0.f,0.f,0.f,0.f,ui.get(),ui.get(),now,xy,now,1,false);
+                ui->mouseDown(e);
+                if(dragY!=0) {
+                    const auto at=xy.translated(0,dragY);
+                    const auto move=MouseEvent(mouse,at,ModifierKeys(ModifierKeys::leftButtonModifier),
+                        0.f,0.f,0.f,0.f,0.f,ui.get(),ui.get(),now,xy,now,1,true);
+                    ui->mouseDrag(move);ui->mouseUp(move);
+                } else ui->mouseUp(e);
+            };
+            select(1);pitch->setValue(-1,sendNotificationSync);gain->setValue(-13,sendNotificationSync);
+            select(3);pitch->setValue(12,sendNotificationSync);gain->setValue(3,sendNotificationSync);
+            select(9);pitch->setValue(7,sendNotificationSync);select(9,28.f);
+            check(std::abs(p.get(rb::kLaneGainIds[9])+7.)<.01 && std::abs(gain->getValue()+7.)<.01,
+                  "Dragging a ball did not resize its gain");
+            select(3);
+            check(pitch->getValue()==12. && std::abs(gain->getValue()-3.)<.01 &&
+                p.get(rb::kLanePitchIds[1])==-1. && p.get(rb::kLanePitchIds[0])==0.,
+                "Editing or selecting a ball changed the wrong step");
+            for(int sw:{50,62}) {
+                swing->setValue(sw,sendNotificationSync);
+                check(p.fire(false),"Swing lane did not render");ready(p);
+                auto t=p.latest();
+                check(t && t->file.existsAsFile() && t->take.lane.swing==sw &&
+                    t->take.scene.hits[1].transpose==-1 && std::abs(t->take.scene.hits[1].gainDb+13)<.01 &&
+                    std::abs(t->take.scene.hits[1].t-(.125+(sw-50)*.0025))<1.e-8 &&
+                    std::abs(t->take.scene.stop-2.)<1.e-8,"Pitch, gain or Swing capture mismatch");
+                check(t->file.copyFileTo(out.getChildFile(sw==50?"Step Lane - Straight 50.wav":"Step Lane - Swing 62.wav")),
+                    "Step timing comparison could not be written");
+            }
+            Thread::sleep(40);Timer::callPendingTimersSynchronously();
+            check(rb::table::laneBallLabel(0).isEmpty() && rb::table::laneBallLabel(12)=="12" &&
+                rb::table::laneBallLabel(-1)==String::fromUTF8("−1") &&
+                rb::table::laneBallLabel(-48)==String::fromUTF8("−48"),"Billiard pitch labels incorrect");
+            saveImage(*ui,out.getChildFile("Ricochet - Swing and Ball Controls.png"));
+            saveImage(*ui,out.getChildFile("Ricochet - Billiard Number Close-up.png"),{78,287,174,109},3.f);
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
+            check(recalled.params().lane.swing==62 &&
+                recalled.params().lane.semitones[1]==-1 && std::abs(recalled.params().lane.gainDb[3]-3)<.01,
+                "Per-ball settings not restored");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("steplane",1);p.set("sync",0);p.set("bpm",128);p.set("laneswing",62);
+            for(int i=0;i<16;++i) p.clearLaneSlot(i);
+            for(int i:{1,4,6,7,10,11,15}) p.set(rb::kLaneStepIds[i],float(1+i%rb::types));
+            p.set(rb::kLanePitchIds[1],-1);p.set(rb::kLaneGainIds[1],-2);
+            p.toggleLaneLock(1);p.toggleLaneLock(3);p.set("laneroll",1);
+            auto before=p.params().lane;
+            check(p.rollPattern(344,2),"Material roll did not change anything");
+            auto rolled=p.params().lane;
+            check(rolled.steps[1]==before.steps[1] && rolled.steps[3]==0 && rolled.tone==before.tone &&
+                  rolled.semitones==before.semitones && rolled.gainDb==before.gainDb,"Lock or material-only contract broken");
+            for(size_t i=0;i<16;++i) check(bool(rolled.steps[i])==bool(before.steps[i]),"Material roll moved a trigger");
+            check(p.undoRoll() && p.params().lane.steps==before.steps && !p.canUndoRoll(),"Undo did not restore the roll");
+            p.set("lanehandoff",9);p.set("exportstart",1);
+            check(p.fire(false,344),"Relay launch rejected");ready(p);
+            auto c=p.latest();
+            check(c && c->take.breakScene && c->take.scene.hits.size()==4 &&
+                  c->take.breakAt==.9375 && p.history().size()==1,"Relay must be in one capture with exact handoff");
+            const auto relayGrid=size_t(std::llround(c->take.scene.stop*c->take.rate));
+            check(relayGrid>0 && c->loopSamples>=c->take.left.size() && c->loopSamples%relayGrid==0,
+                  "Relay loop must preserve the whole shot and restart on the grid");
+            check(c->file.existsAsFile() && c->trimmedFile.existsAsFile() && c->trimmedSamples>0,
+                  "Both export starts were not available for the same take");
+            check(c->file.copyFileTo(out.getChildFile("Ricochet Relay - Keep Grid Start.wav")) &&
+                  c->trimmedFile.copyFileTo(out.getChildFile("Ricochet Relay - Trim to First Sound.wav")),"Relay WAV copy failed");
+            AudioFormatManager af;af.registerBasicFormats();
+            std::unique_ptr<AudioFormatReader> a(af.createReaderFor(c->file)), b(af.createReaderFor(c->trimmedFile));
+            check(a && b && a->lengthInSamples-b->lengthInSamples==int64(c->trimmedSamples),"Trim frame count mismatch");
+            AudioBuffer<float> keep(2,int(b->lengthInSamples)),trim(2,int(b->lengthInSamples));
+            check(a->read(&keep,0,keep.getNumSamples(),int64(c->trimmedSamples),true,true) &&
+                  b->read(&trim,0,trim.getNumSamples(),0,true,true),"Both exports must decode");
+            for(int j=0;j<trim.getNumSamples();++j) for(int ch=0;ch<2;++ch)
+                check(keep.getSample(ch,j)==trim.getSample(ch,j),"Trim altered the samples it retained");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            saveImage(*ed,out.getChildFile("Ricochet - Selective Roll and Relay.png"));
+            AudioBuffer<float> hostBlock(2,256);MidiBuffer midi;
+            for(int i=0;i<210;++i) p.processBlock(hostBlock,midi);
+            Component* handoffPicker=nullptr;
+            for(auto* child:ed->getChildren()) if(child->getComponentID()=="lane-handoff") handoffPicker=child;
+            check(handoffPicker!=nullptr,"Relay selector not created");
+            for(int pass=0;pass<20 && handoffPicker->isVisible();++pass) {
+                Thread::sleep(30);Timer::callPendingTimersSynchronously();
+            }
+            check(!handoffPicker->isVisible(),"The grid controls must clear the physical table during handoff");
+            saveImage(*ed,out.getChildFile("Ricochet - Relay During Break.png"));
+            MemoryBlock mem;p.getStateInformation(mem);
+            rb::Processor recall;recall.setStateInformation(mem.getData(),int(mem.getSize()));
+            check(recall.laneLocks()==(uint16_t(1)<<1 | uint16_t(1)<<3) && recall.params().lane.handoff==9 &&
+                  recall.get("exportstart")==1 && recall.get("laneroll")==1,"New session settings not recalled");
+        }
+        {
+            rb::Processor p;Host host;p.setPlayHead(&host);p.prepareToPlay(48000.,256);
+            p.set("steplane",1);p.set("sync",1);
+            for(int slot=0;slot<16;++slot) p.clearLaneSlot(slot);
+            for(int take=1;take<=4;++take) {
+                p.set(rb::kLaneStepIds[1],float(take));
+                check(p.fire(false),"Could not create a Take Tray preview fixture");ready(p);
+            }
+            const auto last=p.latest();
+            const auto captures=p.history();
+            check(captures.size()==4 && captures.front().trimSeconds>0.,"Preview fixtures need a trimmed take on the older page");
+            p.set("exportstart",1);
+            std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
+            TextButton* preview=nullptr;
+            TextButton* older=nullptr;
+            for(auto* child:editor->getChildren()) {
+                if(child->getComponentID()=="take-preview-0") preview=dynamic_cast<TextButton*>(child);
+                if(child->getTitle()=="Older takes") older=dynamic_cast<TextButton*>(child);
+            }
+            check(preview && older && preview->getTitle()=="Preview take 4" && older->isEnabled(),"Take Tray preview missing");
+            saveImage(*editor,out.getChildFile("Fun Billiards - Take Tray.png"),{27,625,687,126},2.f);
+            older->onClick();
+            check(preview->getTitle()=="Preview take 1","Older page did not expose the right preview");
+            AudioFormatManager formats;formats.registerBasicFormats();
+            std::unique_ptr<AudioFormatReader> wav(formats.createReaderFor(captures.front().trimmedFile));
+            AudioBuffer<float> expected(2,256),buffer(2,256);MidiBuffer midi;
+            check(wav && wav->read(&expected,0,256,0,true,true) && expected.getMagnitude(0,256)>0.f,
+                  "The trimmed export should start with the fixture's attack");
+            auto startPreview=[&] {
+                preview->onClick();
+                check(preview->getButtonText()=="STOP" && p.previewingTake()==1,"Preview button did not show its active take");
+                for(int tries=0;tries<500;++tries) {
+                    p.processBlock(buffer,midi);
+                    if(p.playedSamples.load()>=0) break;
+                    Thread::sleep(2);
+                }
+                check(p.playedSamples.load()==256,"Take preview must start immediately while the host is off-grid");
+                for(int channel=0;channel<2;++channel)
+                    check(std::equal(expected.getReadPointer(channel),expected.getReadPointer(channel)+256,buffer.getReadPointer(channel)),
+                          "Take preview did not play the selected stereo WAV");
+            };
+            startPreview();
+            saveImage(*editor,out.getChildFile("Fun Billiards - Take Tray Playing.png"),{27,625,687,126},2.f);
+            preview->onClick();p.processBlock(buffer,midi);
+            check(preview->getButtonText()=="PREVIEW" && p.previewingTake()==0 && buffer.getMagnitude(0,256)==0.,
+                  "Clicking the preview again did not stop playback");
+            startPreview();
+            for(int64 frame=256;frame<=wav->lengthInSamples;frame+=256) p.processBlock(buffer,midi);
+            check(p.previewingTake()==0 && p.playedSamples.load()==-1,"Take preview did not reset at the end");
+            preview->onClick();p.stop();
+            p.set("exportstart",0);
+            wav.reset(formats.createReaderFor(captures.front().file));
+            check(wav && wav->read(&expected,0,256,0,true,true) && expected.getMagnitude(0,256)==0.f,
+                  "The grid-start export should keep the fixture's leading silence");
+            startPreview();
+            p.stop();p.processBlock(buffer,midi);
+            check(p.previewingTake()==0 && buffer.getMagnitude(0,256)==0. && p.latest()==last && p.history().size()==captures.size(),
+                  "Stopping the preview changed production playback or capture history");
+        }
+        {
+            auto custom=out.getChildFile("Custom material fixture.wav");custom.deleteFile();
+            auto f=custom.createOutputStream();
+            WavAudioFormat wav;
+            std::unique_ptr<AudioFormatWriter> w(wav.createWriterFor(f.get(),48000,1,24,{},0));
+            check(w!=nullptr,"Custom fixture writer");f.release();
+            AudioBuffer<float> audio(1,3200);
+            for(int i=0;i<audio.getNumSamples();++i) audio.setSample(0,i,.2f*std::sin(float(i)*.074f));
+            check(w->writeFromAudioSampleBuffer(audio,0,audio.getNumSamples()),"Custom fixture data");
+            w.reset();
+            MemoryBlock state;std::vector<float> first;
+            {
+                rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);
+                for(int i=0;i<16;++i) p.clearLaneSlot(i);
+                p.set(rb::kLaneStepIds[1],1);p.loadSample(0,custom);
+                check(p.fire(false),"Custom sample initial launch failed");ready(p);
+                check(p.materialLabel(0)==custom.getFileName(),"Wrong custom source");
+                first=p.latest()->take.left;p.getStateInformation(state);
+            }
+            rb::Processor fresh;fresh.prepareToPlay(48000.,256);
+            fresh.setStateInformation(state.getData(),int(state.getSize()));
+            check(fresh.history().empty() && fresh.fire(false),"New instance did not start a fresh take");ready(fresh);
+            check(fresh.materialLabel(0)==custom.getFileName() && fresh.latest()->take.left==first,
+                "Original custom material did not regenerate after state restore");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("lanecount",0);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto button=[&](const char* id,const char* text)->TextButton*{
+                for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<TextButton*>(c);
+                   b && (b->getComponentID()==id || b->getButtonText()==text)) return b;
+                return nullptr;
+            };
+            auto* table=button("mode-table","FREE TABLE");auto* lane=button("mode-lane","STEP LANE");
+            auto* lock=button("lock-tool","LOCK TOOL");
+            check(table && lane && lock && table->getToggleState()&&!lane->getToggleState(),
+                  "Mode rail did not communicate active mode");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Free Table.png"));
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto now=Time::getCurrentTime();
+            auto event=[&](Point<float> a,Point<float> b,int flags,bool drag) {
+                return MouseEvent(mouse,b,ModifierKeys(flags),0.f,0.f,0.f,0.f,0.f,
+                  ed.get(),ed.get(),now,a,now,1,drag);
+            };
+            const auto down=rb::table::project({.30,.4}), to=down.translated(45,20);
+            const auto angle=p.get("angle");
+            ed->mouseDown(event(down,down,ModifierKeys::rightButtonModifier,false));
+            ed->mouseDrag(event(down,to,ModifierKeys::rightButtonModifier,true));
+            ed->mouseUp(event(down,to,0,true));
+            check(!p.busy.load() && p.get("angle")==angle && p.history().empty(),"Right drag accidentally fired");
+            ed->mouseDown(event(down,down,ModifierKeys::leftButtonModifier,false));
+            ed->mouseDrag(event(down,to,ModifierKeys::leftButtonModifier,true));
+            saveImage(*ed,out.getChildFile("Fun Billiards - Cue Force.png"));
+            lane->onClick();
+            ed->mouseUp(event(down,to,0,true));
+            check(!p.busy.load(),"Changing mode during an aim did not cancel the unfinished shot");
+            check(lane->getToggleState()&&!table->getToggleState() && p.params().lane.enabled,"Mode rail selection broken");
+            lock->setToggleState(true,dontSendNotification);
+            const auto q=rb::table::project(rb::laneSlot(1,8)).translated(17,0);
+            ed->mouseDown(event(q,q,ModifierKeys::leftButtonModifier,false));ed->mouseUp(event(q,q,0,false));
+            check((p.laneLocks()&(1u<<1)) && p.get(rb::kLaneStepIds[1])==0,"8-step hitbox or lock on rest broken");
+            table->onClick();lane->onClick();
+            check(!lock->getToggleState() && (p.laneLocks()&(1u<<1)),"Mode switch should exit the lock tool, not unlock slots");
+            const Point<float> chip{215.f,438.f}; // Wood material chip
+            ed->mouseDown(event(chip,chip,ModifierKeys::leftButtonModifier,false));
+            ed->mouseDown(event(q,q,ModifierKeys::leftButtonModifier,false));ed->mouseUp(event(q,q,0,false));
+            check(p.get(rb::kLaneStepIds[1])==2,"Clicking a material chip did not update brush");
+            p.set(rb::kLaneStepIds[1],rb::types+2);
+            p.set(rb::kLanePitchIds[1],7);p.set(rb::kLaneGainIds[1],-4);
+            p.set(rb::kLaneFxIds[1],rb::LaneReverse);
+            const Point<float> ironChip{330.f,438.f};
+            ed->mouseDown(event(ironChip,ironChip,ModifierKeys::leftButtonModifier,false));
+            auto* material=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-material"));
+            check(material && material->getSelectedId()==3 && p.get(rb::kLaneStepIds[1])==rb::types+3,
+                  "The Iron chip did not update the selected accented ball and material menu");
+            material->setSelectedId(5,sendNotificationSync);
+            check(p.get(rb::kLaneStepIds[1])==rb::types+5 && p.get(rb::kLanePitchIds[1])==7 &&
+                  std::abs(p.get(rb::kLaneGainIds[1])+4)<1.e-4 && p.get(rb::kLaneFxIds[1])==rb::LaneReverse &&
+                  (p.laneLocks()&(1u<<1)),"Changing the selected material changed other ball settings");
+            const auto other=rb::table::project(rb::laneSlot(0,8));
+            ed->mouseDown(event(other,other,ModifierKeys::leftButtonModifier,false));ed->mouseUp(event(other,other,0,false));
+            check(material->getSelectedId()==2 && p.get(rb::kLaneStepIds[0])==2 && p.get(rb::kLaneStepIds[1])==rb::types+5,
+                  "Selecting another ball should show its material without editing either ball");
+            const auto qp=rb::table::project(rb::laneSlot(3,8));
+            ed->mouseMove(event(qp,qp,0,false));
+            auto* fileTarget=dynamic_cast<FileDragAndDropTarget*>(ed.get());
+            check(fileTarget!=nullptr,"Missing editor file drop target");
+            fileTarget->fileDragEnter({"Demo.wav"},800,578);
+            saveImage(*ed,out.getChildFile("Fun Billiards - Step Lane.png"));
+            fileTarget->fileDragExit({"Demo.wav"});
+            auto* handoff=static_cast<ComboBox*>(ed->findChildWithID("lane-handoff"));
+            check(handoff!=nullptr,"Missing menu under test");
+            handoff->setSelectedId(7,sendNotificationSync);
+            check(p.get("lanehandoff")==6,"New menu renderer disrupted selection");
+            auto& look=ed->getLookAndFeel();
+            int width=0,rowHeight=0;
+            look.getIdealPopupMenuItemSize("Break @ 06",false,24,width,rowHeight);
+            check(width>=100 && rowHeight>=29,"Popup style did not allow enough room for menu rows");
+            auto preview=ed->createComponentSnapshot(ed->getLocalBounds());
+            Graphics g(preview);
+            constexpr int px=500,py=283,pw=155;
+            g.setColour(Colours::black.withAlpha(.45f));g.fillRoundedRectangle(float(px+2),float(py+3),float(pw),float(5*rowHeight+12),6);
+            {
+                Graphics::ScopedSaveState saved(g);
+                g.reduceClipRegion(px,py,pw,5*rowHeight+12);g.setOrigin(px,py);
+                look.drawPopupMenuBackground(g,pw,5*rowHeight+12);
+                for(int i=0;i<5;++i)
+                    look.drawPopupMenuItem(g,{6,6+i*rowHeight,pw-12,rowHeight},
+                        false,i!=4,i==1,i==2,false,String("Break @ ")+String(i==4?9:4+i).paddedLeft('0',2),{},nullptr,nullptr);
+            }
+            auto path=out.getChildFile("Fun Billiards - Dropdown Detail.png");path.deleteFile();
+            auto stream=path.createOutputStream();PNGImageFormat fmt;
+            check(stream!=nullptr && fmt.writeImageToStream(preview,*stream),"Popup preview failed");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
+            check(p.fire(false,923),"Stop race fixture could not launch");
+            p.stop();ready(p);
+            AudioBuffer<float> b(2,256);MidiBuffer midi;p.processBlock(b,midi);
+            check(p.history().size()==1 && p.playedSamples.load()==-1 && b.getMagnitude(0,0,256)==0.f,
+                "Stopping while rendering must cancel playback but keep the captured take");
+            p.stop();
+            check(p.fire(false,927),"Play after stop rejected");ready(p);p.processBlock(b,midi);
+            check(p.playedSamples.load()==256,"A prior stop suppressed a newer launch");
+        }
+        {
+            struct StoppedHost final:AudioPlayHead {
+                Optional<PositionInfo> getPosition() const override {
+                    PositionInfo p;p.setBpm(128.);p.setPpqPosition(0.);p.setIsPlaying(false);return p;
+                }
+            } host;
+            rb::Processor p;p.setPlayHead(&host);p.prepareToPlay(48000.,512);
+            p.set("steplane",1);p.set(rb::kLaneStepIds[6],3);
+            check(p.fire(false,98131),"Production take fixture did not generate");ready(p);
+            auto prior=p.latest();
+            const auto count=p.history().size();
+            check(p.resetClub(),"Could not set up club game");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* club=dynamic_cast<TextButton*>(ed->findChildWithID("mode-club"));
+            auto* lane=dynamic_cast<TextButton*>(ed->findChildWithID("mode-lane"));
+            auto* again=dynamic_cast<TextButton*>(ed->findChildWithID("club-new-rack"));
+            auto* shoot=dynamic_cast<TextButton*>(ed->findChildWithID("shot"));
+            check(club && lane && again && shoot,"Missing club editor controls");
+            club->onClick();
+            check(club->getToggleState() && p.get("steplane")==1 && again->isVisible(),"Game entry changed production mode state");
+            const auto cue=rb::table::project(p.currentClub().balls.front().p);
+            const auto target=cue.translated(0.f,100.f);
+            const auto now=Time::getCurrentTime();
+            ed->mouseMove(MouseEvent(Desktop::getInstance().getMainMouseSource(),target,ModifierKeys{},0.f,0.f,0.f,0.f,0.f,
+                                     ed.get(),ed.get(),now,target,now,0,false));
+            check(!p.busy.load() && p.currentClub().shots==0,"Hovering over the table should only aim the cue");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Club Game.png"));
+            shoot->onClick();ready(p);
+            const auto hoverShot=p.latestClub();
+            check(hoverShot && hoverShot->clip->take.scene.frames.size()>1,"The hover-aimed shot did not launch");
+            const auto expected=rb::traceBreak(rb::clubShotParams(90.,.76,515921u),&hoverShot->before.balls);
+            const auto actual=hoverShot->clip->take.scene.frames[1].positions[0];
+            check((actual-expected.frames[1].positions[0]).len()<1.e-6,"SHOOT did not use the hovered direction at the current force");
+            again->onClick();
+            AudioBuffer<float> b(2,512);MidiBuffer midi;
+            const double angles[]{143.75,83.75,2.5}, force[]{1.,1.,.63};
+            for(int i=0;i<3;++i) {
+                check(p.shootClub(angles[i],force[i]),"Club shot was rejected");ready(p);
+                auto r=p.latestClub();
+                check(r && r->clip->id<0 && !r->clip->sync,"Club audio was scheduled on the host beat");
+                p.processBlock(b,midi);
+                check(p.playedSamples.load()==512 && p.tempo()==128.,"Stopped host failed to start game preview");
+                double peak=0.;
+                for(int j=0;j<1600 && p.playedSamples.load()>=0;++j) {
+                    p.processBlock(b,midi);peak=std::max(peak,double(b.getMagnitude(0,0,512)));
+                }
+                check(p.playedSamples.load()==-1 && peak>.025,"Game preview inaudible or did not end");
+            }
+            auto r=p.latestClub();
+            check(r && r->after.won && r->after.score==1350 && r->winTime>=0 && p.clubPersonalBest()==1350,
+                "Actual winning round did not record its score");
+            check(!p.canShootClub() && p.history().size()==count && p.latest()==prior && p.get(rb::kLaneStepIds[6])==3,
+                "Game changed saved production take or pattern");
+            lane->onClick();club->onClick();
+            saveImage(*ed,out.getChildFile("Fun Billiards - Club Game Victory.png"));
+            WavAudioFormat wav;
+            auto audioFile=out.getChildFile("Fun Billiards - Victory Shot.wav");audioFile.deleteFile();
+            auto stream=audioFile.createOutputStream();
+            std::unique_ptr<AudioFormatWriter> writer(wav.createWriterFor(stream.get(),48000,2,24,{},0));
+            check(writer!=nullptr,"No victory WAV writer");stream.release();
+            AudioBuffer<float> copy(2,int(r->clip->take.left.size()));
+            copy.copyFrom(0,0,r->clip->take.left.data(),copy.getNumSamples());
+            copy.copyFrom(1,0,r->clip->take.right.data(),copy.getNumSamples());
+            check(writer->writeFromAudioSampleBuffer(copy,0,copy.getNumSamples()),"Victory WAV export failed");
+            again->onClick();
+            check(p.currentClub().score==0 && p.currentClub().balls.size()==7 && p.clubPersonalBest()==1350 &&
+                  p.history().size()==count,"New rack incorrectly changed high score or production history");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
+            auto* cell=dynamic_cast<ComboBox*>(ed->findChildWithID("step-fx-picker"));
+            check(menu && cell && menu->getNumItems()==55,"Preset selector missing factory and user options");
+            menu->setSelectedId(3,sendNotificationSync);
+            check(p.params().lane.count()==8 && p.get("bpm")==128 && p.params().lane.fxMask[4]==
+                 (rb::LaneStutter|rb::LaneCrush),"Loading Rust preset did not install pattern or preserve tempo");
+            TextButton* edit=nullptr;
+            for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<TextButton*>(c);b&&b->getButtonText()=="STEP FX") edit=b;
+            check(edit && bool(edit->onClick),"Missing step FX tab");
+            edit->onClick();cell->setSelectedId(5,sendNotificationSync);
+            ToggleButton* ring=nullptr;
+            for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<ToggleButton*>(c);b&&b->isVisible()&&b->getButtonText()=="RING MOD") ring=b;
+            check(ring && bool(ring->onClick),"Missing per-cell Ring toggle");
+            ring->setToggleState(true,dontSendNotification);ring->onClick();
+            check(p.params().lane.fxMask[4]==(rb::LaneStutter|rb::LaneCrush|rb::LaneRing) &&
+                  p.params().lane.fxMask[2]==rb::LaneCrush,"Per-cell edit affected the wrong cell");
+            const auto serialised=p.serialiseLanePreset();
+            rb::Processor fresh;fresh.prepareToPlay(48000.,512);fresh.set("steplane",1);fresh.set("bpm",160);
+            check(fresh.loadLanePreset(serialised) && fresh.get("bpm")==160 && fresh.params().lane.fxMask==p.params().lane.fxMask &&
+                fresh.params().lane.fxMix==p.params().lane.fxMix && fresh.params().lane.steps==p.params().lane.steps,"User preset round trip failed");
+            check(!fresh.loadLanePreset("<FUN_BILLIARDS_LANE schema=\"1\"/>") &&
+                fresh.params().lane.fxMask==p.params().lane.fxMask,"Invalid preset partially changed the pattern");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Step FX.png"));
+            check(p.fire(false),"Preset shot not playable");ready(p);
+            auto clip=p.latest();
+            check(clip && clip->take.audibleHits==3 && clip->take.scene.hits[1].glitched &&
+                clip->file.copyFileTo(out.getChildFile("Fun Billiards - Rust Ratchet.wav")),"Preset audio export missing");
+            MemoryBlock state;p.getStateInformation(state);
+            fresh.setStateInformation(state.getData(),int(state.getSize()));
+            check(fresh.params().lane.fxMask==p.params().lane.fxMask,"Lane FX project recall failed");
+            check(p.loadFactoryLane(1) && p.fire(false),"Glass preset not playable");ready(p);
+            check(p.latest()->file.copyFileTo(out.getChildFile("Fun Billiards - Glass Pickup.wav")),"Glass preview missing");
+        }
+        {
+            rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
+            for(int index:{31,39,47}) {
+                menu->setSelectedId(index,sendNotificationSync);
+                auto lane=p.params().lane;
+                check(lane.drumsEnabled && p.get("bpm")==128 && lane.drumMasks[0]&&lane.drumMasks[1],"Nested beat menu did not load");
+                check(p.fire(false,11803),"Factory beat was silent");ready(p);
+                auto take=p.latest();const char* names[]{"Tape Kitchen","808 Evening","Steel Four"};
+                check(take && take->take.drumHits>=5 && take->file.copyFileTo(out.getChildFile(String("Beat - ")+names[(index-31)/8]+".wav")),
+                    "Beat export missing");
+            }
+            const auto corner=Point<float>(173.f,277.f),now=Point<float>(173.f,339.f);
+            const auto time=Time::getCurrentTime();
+            const auto before=p.params().lane.drumMasks;
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            for(auto xy:{corner,now}) {
+                auto e=MouseEvent(mouse,xy,ModifierKeys(ModifierKeys::leftButtonModifier),0.f,0.f,0.f,0.f,0.f,ed.get(),ed.get(),time,xy,time,1,false);
+                ed->mouseDown(e);ed->mouseUp(e);
+            }
+            const auto updated=p.params().lane.drumMasks;
+            check(updated[0]==(before[0]^1) && updated[1]==(before[1]^1) && updated[2]==before[2],
+                "Drum grid modified the wrong row or step");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Drum Rack.png"));
+            rb::Processor recall;
+            check(recall.loadLanePreset(p.serialiseLanePreset()) && recall.get(rb::kDrumIds[1])==updated[1] &&
+                  recall.get("drumkit")==2,"Drum preset round trip failed");
+            auto legacy=parseXML(p.serialiseLanePreset());
+            legacy->setAttribute("schema",1);
+            for(auto* id:rb::kDrumIds) legacy->removeAttribute(id);
+            check(recall.loadLanePreset(legacy->toString()) && recall.get("drumsenabled")==0 && recall.get(rb::kDrumIds[1])==0,
+                "Legacy lane preset should clear the drum layer");
+        }
+        check(!clipFile.existsAsFile(),"Temporary take not cleaned up");
+        std::cout<<"PASS: processor, VST-style stereo preview, 1/16 onset, 24-bit WAV parity, import, state, stop, cleanup, wet WAV parity, glitch-state restore, Break controls, four captures, FM parity, Break project restore, exact Fill scheduling, reroll, toys, three called WAVs, Play state, pocket docking, four actual palette WAVs, palette state recall, impact timeline, three reverse WAVs, GUI snapshots, Step Lane UI editing, timing, exact replay, WAVs and recall, dice animation, separate roll behaviour, Swing and per-ball inspector, selective lock and undo, Relay and exact alternate WAV origin, custom source restore, mode rail, input hitboxes, material brush, stop while rendering, control themes and popup selection, six-ball game, stopped host and final scoring, per-step FX and preset round trip, factory menus and layered Drum Rack\n";
+    } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
+}

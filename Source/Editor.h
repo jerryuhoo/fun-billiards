@@ -1,0 +1,195 @@
+#pragma once
+#include "Plugin.h"
+#include <utility>
+
+namespace rb {
+class Editor final : public juce::AudioProcessorEditor, private juce::Timer,
+                     private juce::DragAndDropContainer, public juce::FileDragAndDropTarget {
+public:
+    explicit Editor(Processor&);
+    ~Editor() override;
+    void paint(juce::Graphics&) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent&) override;
+    void mouseMove(const juce::MouseEvent&) override;
+    void mouseExit(const juce::MouseEvent&) override;
+    void mouseDrag(const juce::MouseEvent&) override;
+    void mouseUp(const juce::MouseEvent&) override;
+    bool keyPressed(const juce::KeyPress&) override;
+    bool isInterestedInFileDrag(const juce::StringArray&) override;
+    void filesDropped(const juce::StringArray&,int,int) override;
+    void fileDragEnter(const juce::StringArray&,int,int) override;
+    void fileDragMove(const juce::StringArray&,int,int) override;
+    void fileDragExit(const juce::StringArray&) override;
+private:
+    struct Theme final : juce::LookAndFeel_V4 {
+        Theme();
+        void drawButtonBackground(juce::Graphics&,juce::Button&,const juce::Colour&,bool,bool) override;
+        void drawButtonText(juce::Graphics&,juce::TextButton&,bool,bool) override;
+        void drawComboBox(juce::Graphics&,int,int,bool,int,int,int,int,juce::ComboBox&) override;
+        juce::Font getComboBoxFont(juce::ComboBox&) override;
+        void positionComboBoxText(juce::ComboBox&,juce::Label&) override;
+        void drawPopupMenuBackground(juce::Graphics&,int,int) override;
+        void drawPopupMenuItem(juce::Graphics&,const juce::Rectangle<int>&,bool,bool,bool,bool,bool,
+            const juce::String&,const juce::String&,const juce::Drawable*,const juce::Colour*) override;
+        void getIdealPopupMenuItemSize(const juce::String&,bool,int,int&,int&) override;
+        int getPopupMenuBorderSize() override {return 6;}
+        juce::Label* createSliderTextBox(juce::Slider&) override;
+        void drawLinearSlider(juce::Graphics&,int,int,int,int,float,float,float,juce::Slider::SliderStyle,juce::Slider&) override;
+        void drawToggleButton(juce::Graphics&,juce::ToggleButton&,bool,bool) override;
+    } theme;
+    struct Knob {
+        juce::Label label;
+        juce::Slider slide;
+        std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
+    };
+    Processor& proc;
+    std::array<Knob,8> knobs;
+    std::array<Knob,5> fxKnobs;
+    std::array<juce::ToggleButton,4> fxToggle;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>,4> fxAttachments;
+    juce::Label stepLabel;
+    juce::ComboBox stepMenu;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stepAttach;
+    juce::TextButton motionTab{"MOTION"}, glitchTab{"GLITCH"}, fxPreset{"LOAD GLITCH"}, fxClear{"FX OFF"};
+    enum class Panel { motion, glitch, rack, fill, play, cell, drums };
+    juce::TextButton playTab{"PLAY"};
+    juce::ToggleButton callPocket{"CALL YOUR POCKET"}, keyMode{"KEY MODE"};
+    std::array<juce::TextButton,3> bagButtons;
+    juce::ComboBox groove, root, scale;
+    juce::Label grooveLabel;
+    Knob grooveStrength;
+    using BAttach=juce::AudioProcessorValueTreeState::ButtonAttachment;
+    using CAttach=juce::AudioProcessorValueTreeState::ComboBoxAttachment;
+    std::unique_ptr<BAttach> callAttach,keyAttach;
+    std::unique_ptr<CAttach> grooveAttach,rootAttach,scaleAttach;
+    int draggingBag=-1;
+    juce::Image tableTexture, laneTexture;
+    juce::ComboBox reverseTiming;
+    juce::ToggleButton visualsToggle{"IMPACT FX"};
+    std::unique_ptr<CAttach> reverseAttach;
+    std::unique_ptr<BAttach> visualsAttach;
+    std::vector<float> uiParams;
+    double lastUiTempo=-1;
+    int lastUiCursor=-999;
+    std::array<juce::ToggleButton,5> fillSwitch;
+    std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>,5> fillSwitchAttach;
+    juce::TextButton fillTab{"FILL"}, glassShot{"GLASS SUCK-IN"}, reroll{"REROLL TONE"};
+    juce::ComboBox fillBeats;
+    juce::Label fillBeatsLabel;
+    Knob fillDensity;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> fillBeatsAttach;
+    Panel panel=Panel::motion;
+    std::array<Knob,3> rackKnobs;
+    juce::TextButton rackTab{"BREAK"}, powerShot{"POWER BREAK"};
+    juce::ToggleButton rackSwitch{"MOVING TABLE"};
+    juce::Label couplingLabel;
+    juce::ComboBox coupling;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> rackAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> couplingAttach;
+    void tab(Panel);
+    void updateManualTempo();
+    juce::ToggleButton sync{"SYNC"}, shuffle{"SHUFFLE"};
+    std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aSync,aShuffle;
+    struct DiceButton final : juce::TextButton {
+        DiceButton():juce::TextButton("RANDOM SHOT") {}
+        int result=5;
+        double when=-1.;
+        bool rolling() const {return when>=0.;}
+        void roll(int);
+        void tick();
+        void paintButton(juce::Graphics&,bool,bool) override;
+    } dice;
+    juce::TextButton shot{"FIRE"}, halt{"STOP"}, older{"<"}, newer{">"};
+    std::array<juce::TextButton,types> samplePreviews, imports, reset;
+    struct EditorTooltips final : juce::TooltipWindow {
+        explicit EditorTooltips(juce::Component& owner):juce::TooltipWindow(&owner,650) {}
+        juce::String getTipFor(juce::Component& target) override {
+            auto* owner=getParentComponent();
+            return owner && owner->isParentOf(&target)?juce::TooltipWindow::getTipFor(target):juce::String{};
+        }
+    } tooltips{*this};
+    juce::ComboBox palette;
+    Knob paletteLayer;
+    std::unique_ptr<CAttach> paletteAttach;
+    struct DragButton final : juce::TextButton {
+        std::function<void()> onDrag;
+        bool sent=false;
+        void mouseDown(const juce::MouseEvent& e) override {sent=false;juce::TextButton::mouseDown(e);}
+        void mouseDrag(const juce::MouseEvent& e) override {
+            if(!sent && e.getDistanceFromDragStart()>3 && e.mods.isLeftButtonDown()) {
+                sent=true; if(onDrag) onDrag(); return;
+            }
+            if(!sent) juce::TextButton::mouseDrag(e);
+        }
+        void mouseUp(const juce::MouseEvent& e) override {
+            if(sent) setState(buttonNormal);
+            else juce::TextButton::mouseUp(e);
+            sent=false;
+        }
+    };
+    std::array<juce::TextButton,3> previews;
+    std::array<DragButton,3> drags;
+    std::unique_ptr<juce::FileChooser> chooser;
+    std::shared_ptr<const Clip> active;
+    std::vector<Capture> captures;
+    int page=0;
+    bool hasPaintedHistory=false;
+    double takeArrival=-1.;
+    const Capture* row(int i) const;
+    std::array<juce::String,types> captions;
+    juce::String status;
+    bool aiming=false;
+    juce::Point<float> aimOrigin{};
+    void timerCallback() override;
+    void import(int);
+    void drag(int);
+    void placeAim(juce::Point<float>);
+    juce::Point<float> view(V) const;
+    juce::TextButton tableMode{"FREE TABLE"}, laneMode{"STEP LANE"}, clubMode{"CLUB GAME"}, newRack{"NEW RACK"}, laneClear{"CLEAR"};
+    bool clubOn=false;
+    float clubAngle=0.,clubPower=.76f;
+    ClubRound clubView;
+    std::shared_ptr<const ClubReplay> clubReplay;
+    void setClubMode(bool);
+    void drawClub(juce::Graphics&);
+    bool launch();
+    juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
+    juce::ComboBox lanePresets, fxCellPicker, fxCellReverse, drumKitMenu;
+    juce::ToggleButton drumMaster{"DRUMS ON"}, drumOnly{"DRUMS ONLY"};
+    juce::TextButton clearDrumGrid{"CLEAR DRUMS"};
+    juce::Slider drumVolume;
+    std::unique_ptr<BAttach> drumMasterAttach,drumOnlyAttach;
+    std::unique_ptr<CAttach> drumKitAttach;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> drumVolumeAttach;
+    void drawDrums(juce::Graphics&,const Params&);
+    bool editDrumGrid(juce::Point<float>,const LaneSettings&);
+    juce::TextButton fxCellGlobal{"GLOBAL FX"}, fxCellDry{"DRY"}, saveLanePreset{"SAVE PRESET"};
+    std::array<juce::ToggleButton,4> fxCellChips;
+    juce::Slider fxCellMix;
+    int stepFxIndex=0;
+    juce::String presetStatus;
+    void refreshCellFx(const LaneSettings&);
+    void chooseLanePresetFile(bool save);
+    juce::TextButton lockTool{"LOCK TOOL"}, undoDice{"UNDO ROLL"};
+    std::unique_ptr<CAttach> diceScopeAttach, exportStartAttach;
+    void showLaneControls(bool);
+    bool relayShowing=false;
+    int hoverSlot=-1, dropMaterial=-1;
+    static int materialRowAt(int,int);
+    int laneSlotAt(juce::Point<float>,int) const;
+    juce::Slider laneSwing,lanePitch,laneGain;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;
+    int selectedLane=-1, laneDragSlot=-1;
+    std::pair<int,int> inspectedLaneMaterial{-1,0};
+    float laneDragY=0.f, laneDragDb=0.f;
+    void setLaneMaterial(int material);
+    void refreshLaneInspector(const LaneSettings&);
+
+    std::unique_ptr<CAttach> laneCountAttach,laneDivisionAttach;
+    bool laneOn=false;
+    void modeChanged(bool);
+    void drawLane(juce::Graphics&,const Params&);
+    void drawTable(juce::Graphics&,bool relay=false);
+};
+}

@@ -1,0 +1,1935 @@
+#include "Editor.h"
+#include "TableGeometry.h"
+#include "LanePresets.h"
+
+namespace rb {
+using namespace juce;
+namespace {
+Colour bg{0xff101610}, slab{0xff1a241b}, line{0xff3d4d41}, dim{0xffb1bfb1},
+       light{0xfff1eee0}, mint{0xffa1e8b9}, gold{0xffefc67d};
+const std::array<Colour,types> ink{Colour(0xff63d7f9),Colour(0xffffad69),Colour(0xffb0aafa),Colour(0xfff6d97d),Colour(0xfff194b8)};
+
+constexpr std::array<const char*,8> ids{"angle","power","speed","elastic","pitch","volume","dark","bpm"};
+constexpr std::array<const char*,5> fxIds{"fxmix","chance","repeats","crushamt","ringhz"};
+constexpr std::array<const char*,5> fxTitles{"Wet mix","Hit chance","Repeats","Crush depth","Ring freq."};
+constexpr std::array<const char*,4> switchIds{"stutter","reverse","crush","ring"};
+constexpr std::array<const char*,4> switchNames{"STUTTER","REVERSE","BIT CRUSH","RING MOD"};
+const Colour pink{0xfff194c4};
+constexpr std::array<const char*,8> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay","Manual BPM"};
+String fmt(double v,int d=0){return String(v,d);}
+float shotAngle(Point<float> direction) {return float(std::atan2(direction.y,direction.x)*180./pi);}
+Font bodyFont(float size,bool heavy=false) {
+    return Font(FontOptions(Font::getDefaultSansSerifFontName(),size,heavy?Font::bold:Font::plain));
+}
+Font numberFont(float size) {
+    return Font(FontOptions(Font::getDefaultMonospacedFontName(),size,Font::plain));
+}
+void word(Graphics& g,String s,Rectangle<float> r,float size,Colour c,Justification align=Justification::centredLeft,bool heavy=false) {
+    g.setColour(c);g.setFont(bodyFont(size,heavy));g.drawFittedText(s,r.toNearestInt(),align,1);
+}
+void displayTitle(Graphics& g,const String& title,Rectangle<int> box,float size) {
+    g.setColour(light);g.setFont(Font(FontOptions(Font::getDefaultSerifFontName(),size,Font::bold)));
+    g.drawFittedText(title,box,Justification::centredLeft,1);
+}
+void chevron(Graphics& g,float x,float y,float w,Colour colour,bool up=false) {
+    const float side=w*.5f,h=w*.28f*(up?-1.f:1.f);
+    Path p;p.startNewSubPath(x-side,y-h);p.lineTo(x,y+h);p.lineTo(x+side,y-h);
+    g.setColour(colour);g.strokePath(p,PathStrokeType(1.45f,PathStrokeType::curved,PathStrokeType::rounded));
+}
+void card(Graphics& g,Rectangle<float> b,Colour c,float rad=14) {
+    g.setColour(c);g.fillRoundedRectangle(b,rad);
+    g.setColour(line);g.drawRoundedRectangle(b,rad,1);
+}
+const auto& board=table::felt;
+const auto& frame=table::frame;
+const Colour brass(0xffd4a769), chalk(0xfffff7da), feltEdge(0xff07261e);
+
+void oval(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour c) {
+    g.setColour(c);g.fillEllipse(q.x-r,q.y-r,r*2,r*2);
+}
+void pocketArt(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour accent,bool armed) {
+    using namespace juce;
+    auto box=Rectangle<float>(2*r,2*r).withCentre(q);
+    g.setColour(Colours::black.withAlpha(.50f));g.fillEllipse(box.expanded(3.f).translated(0,3.f));
+    g.setGradientFill(ColourGradient(Colour(0xffaa7245),q.x-r,q.y-r,Colour(0xff20110d),q.x+r,q.y+r,false));
+    g.fillEllipse(box.expanded(1.7f));
+    g.setGradientFill(ColourGradient(Colour(0xff42342b),q.x-r*.5f,q.y-r,Colour(0xff080805),q.x+r*.5f,q.y+r,false));
+    g.fillEllipse(box.reduced(1.3f));
+    auto mouth=box.reduced(5.1f);
+    g.setGradientFill(ColourGradient(Colour(0xff17130f),q.x,q.y+r*.40f,Colour(0xff030403),q.x,q.y-r,false));
+    g.fillEllipse(mouth);
+    g.saveState();
+    Path clip;clip.addEllipse(mouth.reduced(1.5f));g.reduceClipRegion(clip);
+    g.setColour(Colour(0xffab8661).withAlpha(.25f));
+    for(int i=-4;i<=4;++i) {
+        const float x=q.x+float(i)*5.5f;
+        g.drawLine(x-8,q.y+r*.14f,x+8,q.y+r*.83f,.65f);
+        g.drawLine(x+8,q.y+r*.14f,x-8,q.y+r*.83f,.65f);
+    }
+    g.restoreState();
+    g.setColour(Colour(0xffaf7f50).withAlpha(.48f));g.drawEllipse(box.reduced(2.8f),.7f);
+    if(armed) {
+        g.setColour(accent.withAlpha(.25f));g.drawEllipse(box.expanded(5.f),3.0f);
+        g.setColour(accent.withAlpha(.91f));g.drawEllipse(box.expanded(2.2f),1.45f);
+    }
+}
+void diamond(juce::Graphics& g,float x,float y) {
+    juce::Path p;p.startNewSubPath(x,y-3.5f);p.lineTo(x+3.8f,y);p.lineTo(x,y+3.5f);
+    p.lineTo(x-3.8f,y);p.closeSubPath();
+    g.setColour(juce::Colour(0xff1b1009));g.fillPath(p,juce::AffineTransform::translation(0,1.2f));
+    g.setColour(chalk.withAlpha(.83f));g.fillPath(p);
+}
+constexpr float ballRadiusDraw=10.15f;
+Path railMouth(Point<float> q,int slot) {
+    Path p;
+    if(slot%3==1) {
+        // A broad, shallow side mouth rather than a circle laid over the cloth.
+        p.startNewSubPath(-18.f,-8.f);p.quadraticTo(-14.f,-18.f,0.f,-18.f);
+        p.quadraticTo(14.f,-18.f,18.f,-8.f);p.lineTo(14.f,6.f);
+        p.quadraticTo(10.f,13.f,0.f,13.f);p.quadraticTo(-10.f,13.f,-14.f,6.f);
+    } else {
+        p.startNewSubPath(-18.f,-5.f);p.quadraticTo(-13.f,-18.f,0.f,-18.f);
+        p.quadraticTo(13.f,-18.f,18.f,-5.f);p.lineTo(13.5f,5.f);
+        p.lineTo(6.5f,14.f);p.quadraticTo(0.f,18.f,-6.5f,14.f);p.lineTo(-13.5f,5.f);
+    }
+    p.closeSubPath();
+    constexpr float angle[]{-.7853982f,0.f,.7853982f,-2.3561945f,3.1415927f,2.3561945f};
+    p.applyTransform(AffineTransform::rotation(angle[slot]).translated(q.x,q.y));
+    return p;
+}
+void railPocket(Graphics& g,Point<float> q,int slot) {
+    auto path=railMouth(q,slot);
+    g.setColour(Colours::black.withAlpha(.35f));
+    g.fillPath(path,AffineTransform::translation(.4f,1.8f));
+    g.setGradientFill(ColourGradient(Colour(0xff251a14),q.x,q.y-15.f,Colour(0xff020503),q.x,q.y+17.f,false));
+    g.fillPath(path);
+    g.setColour(Colour(0xff0e120e));g.strokePath(path,PathStrokeType(1.9f));
+    g.setColour(brass.withAlpha(.40f));
+    g.strokePath(path,PathStrokeType(.62f));
+    g.saveState();g.reduceClipRegion(path);
+    g.setColour(brass.withAlpha(.17f));
+    for(int i=-2;i<=2;++i) {
+        float x=q.x+i*5.f;
+        g.drawLine(x-4.f,q.y+3.f,x+4.f,q.y+17.f,.56f);
+        g.drawLine(x+4.f,q.y+3.f,x-4.f,q.y+17.f,.56f);
+    }
+    g.restoreState();
+}
+void impactArt(Graphics& g,const VisualHit& h,float f) {
+    const auto q=table::project(h.p);
+    const float st=std::sqrt(std::clamp(h.strength,.0f,1.f)), a=(1.f-f)*(.43f+.57f*st);
+    const auto matte=ink[size_t(std::clamp(h.material,0,types-1))];
+    const auto circle=[&](float r,Colour c,float opacity,float w) {
+        g.setColour(c.withAlpha(std::clamp(opacity,0.f,1.f)));
+        g.drawEllipse(q.x-r,q.y-r,2*r,2*r,w);
+    };
+    if(h.shape&HitInward) {
+        for(int i=0;i<3;++i) circle(3.f+(1-f)*(23.f+i*6.f),pink,(.26f+.49f*f)*st,1.15f);
+        return;
+    }
+    const float r=4+f*(16+12*st);
+    circle(r,matte,a*.54f,1.0f);
+    if(h.shape&HitStutter) {
+        g.setColour(mint.withAlpha(a*.92f));
+        for(int i=0;i<5;++i) {
+            const float x=q.x-12+6*i, y=q.y+7+f*13, ht=2.f+float((i+1)%3)*2.f;
+            g.drawVerticalLine(roundToInt(x),y,y+ht);
+        }
+    }
+    if(h.shape&HitCrush) {
+        g.setColour(Colour(0xff78def0).withAlpha(a*.94f));
+        for(int i=0;i<5;++i) {
+            float ang=float(i)*1.2566f;
+            g.fillRect(q.x+r*std::cos(ang)-2,q.y+r*std::sin(ang)-2,3.4f,3.4f);
+        }
+    }
+    if(h.shape&HitReverse) {
+        circle(std::max(2.f,21.f-17.f*f),pink,a*.97f,1.35f);
+        circle(std::max(2.f,27.f-22.f*f),pink,a*.54f,.75f);
+    }
+    if(h.shape&HitRing) {
+        circle(r*.64f,pink,a*.88f,1.f);
+        circle(r*1.26f,pink,a*.72f,.92f);
+    }
+    if(h.shape&(HitFM|HitAM)) {
+        Path wav;
+        for(int i=0;i<13;++i) {
+            const float v= i/12.f, x=q.x-r+2*r*v;
+            const float y=q.y+std::sin(v*float(pi)*((h.shape&HitFM)?6.f:2.f)+f*4.f)*st*6.f*std::sin(v*float(pi));
+            if(i==0) wav.startNewSubPath(x,y); else wav.lineTo(x,y);
+        }
+        g.setColour(((h.shape&HitFM)?Colour(0xffbcafff):gold).withAlpha(a*.96f));
+        g.strokePath(wav,PathStrokeType(1.25f));
+    }
+    if(h.shape&HitPocket) {
+        for(int i=0;i<5;++i) {
+            const float angle=float(i)*1.2566f+f;
+            oval(g,q.translated(r*.67f*std::cos(angle),r*.67f*std::sin(angle)),1.5f,gold.withAlpha(a*.85f));
+        }
+    }
+}
+juce::Image makeTableTexture() {
+    using namespace juce;
+    Image out(Image::ARGB,1056,566,true);Graphics g(out);
+    for(int i=12;i>=1;--i) {
+        g.setColour(Colours::black.withAlpha(.035f));
+        g.fillRoundedRectangle(frame.expanded(float(i)*.55f).translated(0,4.f),27.f);
+    }
+    auto oak=ColourGradient(Colour(0xff9d633c),frame.getX(),frame.getY(),Colour(0xff331a10),frame.getRight(),frame.getBottom(),false);
+    oak.addColour(.24,Colour(0xff5c311e));oak.addColour(.53,Colour(0xff7b492d));
+    oak.addColour(.76,Colour(0xff492618));
+    g.setGradientFill(oak);g.fillRoundedRectangle(frame,23.f);
+    g.setColour(Colour(0xff23130d));g.drawRoundedRectangle(frame,23.f,2.8f);
+    g.setColour(brass.withAlpha(.48f));g.drawRoundedRectangle(frame.reduced(3.5f),21.f,1.f);
+    g.setColour(Colour(0xff1f120e).withAlpha(.75f));g.drawRoundedRectangle(frame.reduced(7.f),17.f,1.6f);
+    g.saveState();
+    Path grain;grain.setUsingNonZeroWinding(false);grain.addRoundedRectangle(frame.reduced(5),18.f);
+    grain.addRoundedRectangle(board.expanded(4.f),11.f);g.reduceClipRegion(grain);
+    Random random(651421);
+    for(int i=0;i<112;++i) {
+        const float y=frame.getY()+random.nextFloat()*frame.getHeight();
+        Path p;p.startNewSubPath(frame.getX()+1,y);
+        const float bend=(random.nextFloat()-.5f)*13.f;
+        p.cubicTo(frame.getX()+190,y+bend,frame.getRight()-200,y-bend*.54f,frame.getRight()-1,y+1.f);
+        g.setColour((i%3==0?Colour(0xffe8a66b):Colour(0xff261009)).withAlpha(.045f+random.nextFloat()*.16f));
+        g.strokePath(p,PathStrokeType(i%7==0?1.3f:.57f));
+    }
+    g.restoreState();
+    g.setColour(Colour(0xff140e0c));g.fillRoundedRectangle(board.expanded(5),13.f);
+    auto felt=ColourGradient(Colour(0xff237054),board.getX()+board.getWidth()*.34f,board.getY()+board.getHeight()*.30f,
+      Colour(0xff0c392e),board.getRight(),board.getBottom(),true);
+    felt.addColour(.49,Colour(0xff195a45));g.setGradientFill(felt);g.fillRoundedRectangle(board,10.f);
+    g.saveState();
+    Path cloth;cloth.addRoundedRectangle(board,10.f);g.reduceClipRegion(cloth);
+    for(int i=0;i<23500;++i) {
+        const float x=board.getX()+random.nextFloat()*board.getWidth(), y=board.getY()+random.nextFloat()*board.getHeight();
+        g.setColour((i%2==0?Colours::white:Colours::black).withAlpha(.017f+random.nextFloat()*.052f));
+        g.fillRect(x,y,.48f+random.nextFloat(),.54f);
+    }
+    g.setColour(feltEdge.withAlpha(.15f));g.drawRoundedRectangle(board.reduced(4),8.f,8.f);
+    g.setColour(chalk.withAlpha(.19f));
+    g.drawVerticalLine(roundToInt(board.getX()+board.getWidth()*.25f),board.getY()+18,board.getBottom()-18);
+    for(float x:{.25f,.5f,.75f}) {
+        const Point<float> q(board.getX()+x*board.getWidth(),board.getCentreY());
+        oval(g,q,2.2f,chalk.withAlpha(.39f));oval(g,q,1.0f,feltEdge);
+    }
+    g.restoreState();
+    const auto cushion=[&](float start,float stop,float y,bool top) {
+        const float inward=top?1.f:-1.f;
+        Path p;p.startNewSubPath(start-9,y-6*inward);p.lineTo(stop+9,y-6*inward);
+        p.lineTo(stop,y+8*inward);p.lineTo(start,y+8*inward);p.closeSubPath();
+        g.setGradientFill(ColourGradient(Colour(0xff092e24),start,y-7*inward,Colour(0xff2e8560),start,y+8*inward,false));g.fillPath(p);
+        g.setColour(Colour(0xff064031));g.drawLine(start,y+8*inward,stop,y+8*inward,1.0f);
+        g.setColour(Colour(0xffcdebb2).withAlpha(.25f));g.drawLine(start+3,y+7*inward,stop-3,y+7*inward,.6f);
+    };
+    for(bool top:{false,true}) {
+        const float y=top?board.getY():board.getBottom();
+        cushion(board.getX()+22,board.getCentreX()-16,y,top);
+        cushion(board.getCentreX()+16,board.getRight()-22,y,top);
+    }
+    for(bool left:{false,true}) {
+        const float x=left?board.getX():board.getRight(), d=left?1.f:-1.f;
+        Path p;p.startNewSubPath(x-6*d,board.getY()+21);p.lineTo(x-6*d,board.getBottom()-21);
+        p.lineTo(x+8*d,board.getBottom()-30);p.lineTo(x+8*d,board.getY()+30);p.closeSubPath();
+        g.setGradientFill(ColourGradient(Colour(0xff0d372a),x-6*d,board.getY(),Colour(0xff27855f),x+9*d,board.getY(),false));g.fillPath(p);
+        g.setColour(Colour(0xffcdebb2).withAlpha(.23f));g.drawLine(x+7*d,board.getY()+33,x+7*d,board.getBottom()-33,.8f);
+    }
+    for(int i=1;i<=7;++i) if(i!=4) {
+        const float x=board.getX()+float(i)*board.getWidth()/8.f;
+        diamond(g,x,frame.getY()+8);diamond(g,x,frame.getBottom()-8);
+    }
+    for(int i=1;i<=3;++i) {
+        const float y=board.getY()+float(i)*board.getHeight()/4.f;
+        diamond(g,frame.getX()+12,y);diamond(g,frame.getRight()-12,y);
+    }
+    for(size_t i=0;i<pocketSlots.size();++i) railPocket(g,table::project(pocketSlots[i]),int(i));
+    return out;
+}
+Image makeLaneTexture() {
+    Image img(Image::ARGB,1056,778,true);
+    Graphics g(img);
+    const auto box=frame.reduced(1.f);
+    const auto inside=box.reduced(10.f);
+    g.setColour(Colours::black.withAlpha(.38f));g.fillRoundedRectangle(box.translated(0,3),19.f);
+    auto rim=ColourGradient(Colour(0xff725036),box.getTopLeft(),Colour(0xff291c15),box.getBottomLeft(),false);
+    rim.addColour(.48,Colour(0xff483121));
+    g.setGradientFill(rim);g.fillRoundedRectangle(box,20.f);
+    g.setColour(brass.withAlpha(.65f));g.drawRoundedRectangle(box.reduced(2),18.f,1.f);
+    g.setColour(Colour(0xff1b120e));g.fillRoundedRectangle(inside.expanded(2),14.f);
+    auto cloth=ColourGradient(Colour(0xff265746),inside.getTopLeft(),Colour(0xff132c23),inside.getBottomRight(),false);
+    cloth.addColour(.50,Colour(0xff1c3d31));g.setGradientFill(cloth);g.fillRoundedRectangle(inside,12.f);
+    {
+        Graphics::ScopedSaveState saved(g);
+        Path clip;clip.addRoundedRectangle(inside,12.f);g.reduceClipRegion(clip);
+        Random texture(35797);
+        for(int i=0;i<6500;++i) {
+            const auto x=inside.getX()+texture.nextFloat()*inside.getWidth();
+            const auto y=inside.getY()+texture.nextFloat()*inside.getHeight();
+            g.setColour((i%2?Colours::black:chalk).withAlpha(.024f+texture.nextFloat()*.040f));
+            g.fillRect(x,y,.65f,.65f);
+        }
+    }
+    for(float x:{206.f,370.f,534.f}) {
+        diamond(g,x,box.getY()+5.f);diamond(g,x,box.getBottom()-5.f);
+    }
+    return img;
+}
+void smallLock(Graphics& g,float x,float y,Colour colour) {
+    g.setColour(colour);
+    g.drawRoundedRectangle(x-4.f,y+2.f,8.f,6.f,1.f,1.05f);
+    g.drawRoundedRectangle(x-2.3f,y-1.5f,4.6f,5.f,2.1f,1.05f);
+    g.fillEllipse(x-.65f,y+4.1f,1.3f,1.5f);
+}
+void laneNumberBadge(Graphics& g,Point<float> q,float r,int semitones) {
+    if(semitones==0) return;
+    static const auto outlines=[] {
+        std::array<Path,97> shapes;
+        const auto font=Font(FontOptions(32.f,Font::bold)).withHorizontalScale(.88f);
+        for(int pitch=-48;pitch<=48;++pitch) {
+            if(pitch==0) continue;
+            GlyphArrangement glyphs;
+            glyphs.addLineOfText(font,table::laneBallLabel(pitch),0.f,0.f);
+            glyphs.createPath(shapes[size_t(pitch+48)]);
+        }
+        return shapes;
+    }();
+    const auto size=r*1.44f;
+    const auto disk=Rectangle<float>(size,size).withCentre(q);
+    g.setColour(Colour(0xff172d25).withAlpha(.42f));
+    g.fillEllipse(disk.expanded(.43f));
+    g.setGradientFill(ColourGradient(Colour(0xfffdfcf5),q,Colour(0xffe2ddd0),q.translated(size*.5f,0),true));
+    g.fillEllipse(disk);
+    g.setColour(Colour(0xfffffff7).withAlpha(.75f));g.drawEllipse(disk.reduced(.45f),.50f);
+
+    // Position the visible outline, not the nominal font line box (which has uneven whitespace).
+    const auto& ink=outlines[size_t(std::clamp(semitones,-48,48)+48)];
+    const auto bounds=ink.getBounds();
+    if(bounds.isEmpty()) return;
+    const auto scale=std::min(size*.74f/bounds.getWidth(),size*.49f/bounds.getHeight());
+    const auto fit=AffineTransform::scale(scale).translated(q.x-bounds.getCentreX()*scale,q.y-bounds.getCentreY()*scale);
+    g.setColour(Colour(0xff121615));
+    g.fillPath(ink,fit);
+}
+void ballArt(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour c,int number) {
+    using namespace juce;
+    auto b=Rectangle<float>(2*r,2*r).withCentre(q);
+    g.setColour(Colours::black.withAlpha(.33f));g.fillEllipse(b.expanded(1.3f).translated(1.1f,2.1f));
+    auto coat=ColourGradient(c.brighter(.31f),q.x-r*.44f,q.y-r*.65f,c.darker(.94f),q.x+r*.73f,q.y+r*.81f,true);
+    coat.addColour(.57,c.darker(.06f));g.setGradientFill(coat);g.fillEllipse(b);
+    g.setColour(Colour(0xff111e18).withAlpha(.75f));g.drawEllipse(b,.85f);
+    if(number>=0) {
+        const auto tag=Rectangle<float>(r*.75f,r*.75f).withCentre(q.translated(r*.11f,r*.09f));
+        g.setColour(chalk.withAlpha(.91f));g.fillEllipse(tag);
+        word(g,String(number),tag.expanded(1.f),std::max(5.f,r*.54f),Colour(0xff211b15),Justification::centred,true);
+    }
+    g.setGradientFill(ColourGradient(Colours::white.withAlpha(.77f),q.x-r*.42f,q.y-r*.55f,
+       Colours::white.withAlpha(.09f),q.x-r*.08f,q.y-r*.30f,false));
+    g.fillEllipse(q.x-r*.66f,q.y-r*.70f,r*.63f,r*.27f);
+}
+
+}
+Editor::Theme::Theme() {
+    setColour(Label::textColourId,light);
+    setColour(Slider::textBoxTextColourId,Colour(0xfff6deb0));
+    setColour(Slider::textBoxOutlineColourId,Colour(0xff536347));
+    setColour(Slider::textBoxBackgroundColourId,Colour(0xff111d16));
+    setColour(Slider::textBoxHighlightColourId,Colour(0xff425b42));
+    setColour(ComboBox::backgroundColourId,Colour(0xff233529));setColour(ComboBox::textColourId,light);
+    setColour(ComboBox::outlineColourId,Colour(0xff52614a));setColour(ComboBox::arrowColourId,gold);
+    setColour(PopupMenu::backgroundColourId,Colour(0xff1b2a20));setColour(PopupMenu::textColourId,light);
+    setColour(PopupMenu::highlightedBackgroundColourId,Colour(0xff385341));
+    setColour(PopupMenu::highlightedTextColourId,Colour(0xfffff1d5));
+    setColour(TextEditor::textColourId,light);setColour(TextEditor::backgroundColourId,slab);
+    setColour(TooltipWindow::backgroundColourId,slab);
+    setColour(TooltipWindow::textColourId,light);
+    setColour(TooltipWindow::outlineColourId,brass);
+}
+void Editor::Theme::drawComboBox(Graphics& g,int w,int h,bool down,int,int,int,int,ComboBox& box) {
+    const auto r=Rectangle<float>(float(w),float(h)).reduced(.6f);
+    const bool active=box.isEnabled();
+    const bool focused=active&&(box.hasKeyboardFocus(true)||box.isPopupActive());
+    const auto base=box.findColour(ComboBox::backgroundColourId);
+    const auto edge=focused?gold:box.findColour(ComboBox::outlineColourId);
+    g.setGradientFill(ColourGradient(base.brighter(active?.12f:.03f),r.getTopLeft(),base.darker(down?.18f:.28f),r.getBottomLeft(),false));
+    g.fillRoundedRectangle(r,6.f);
+    g.setColour(edge.withMultipliedAlpha(active?1.f:.42f));g.drawRoundedRectangle(r,6.f,focused?1.15f:.8f);
+    const float split=r.getRight()-25.f;
+    {
+        Graphics::ScopedSaveState save(g);
+        Path mask;mask.addRoundedRectangle(r.reduced(1.f),5.f);
+        g.reduceClipRegion(mask);
+        g.setColour(gold.withAlpha(!active?.04f:focused?.18f:.09f));
+        g.fillRect(Rectangle<float>(split,r.getY(),25.f,r.getHeight()));
+    }
+    g.setColour(edge.withMultipliedAlpha(.70f));g.drawVerticalLine(roundToInt(split),r.getY()+4.f,r.getBottom()-4.f);
+    chevron(g,split+12.5f,r.getCentreY(),8.f,box.findColour(ComboBox::arrowColourId).withMultipliedAlpha(active?1.f:.38f),box.isPopupActive());
+}
+Font Editor::Theme::getComboBoxFont(ComboBox& c) {
+    return bodyFont(c.getHeight()>=25?12.4f:11.7f,true);
+}
+void Editor::Theme::positionComboBoxText(ComboBox& c,Label& label) {
+    label.setBounds(9,1,std::max(0,c.getWidth()-38),std::max(0,c.getHeight()-2));
+    label.setFont(getComboBoxFont(c));label.setJustificationType(Justification::centredLeft);
+}
+void Editor::Theme::drawPopupMenuBackground(Graphics& g,int w,int h) {
+    g.fillAll(findColour(PopupMenu::backgroundColourId));
+    const auto b=Rectangle<float>(float(w),float(h)).reduced(1.f);
+    g.setColour(Colour(0xff101b14));g.drawRect(b,1.f);
+    g.setColour(brass.withAlpha(.63f));g.drawRoundedRectangle(b.reduced(1.f),5.f,.9f);
+}
+void Editor::Theme::getIdealPopupMenuItemSize(const String& text,bool separator,int standard,int& w,int& h) {
+    h=separator?9:std::max(29,standard);
+    w=separator?48:std::max(102,50+GlyphArrangement::getStringWidthInt(bodyFont(12.4f,true),text));
+}
+void Editor::Theme::drawPopupMenuItem(Graphics& g,const Rectangle<int>& area,bool separator,bool enabled,
+                                     bool highlighted,bool ticked,bool submenu,const String& text,
+                                     const String& shortcut,const Drawable* icon,const Colour* overrideColour) {
+    const auto r=area.toFloat();
+    if(separator) {
+        g.setColour(line);g.drawHorizontalLine(area.getCentreY(),r.getX()+6,r.getRight()-6);
+        return;
+    }
+    const auto row=r.reduced(2.f,1.5f);
+    if(enabled&&(highlighted||ticked)) {
+        const auto fill=findColour(PopupMenu::highlightedBackgroundColourId);
+        g.setColour(highlighted?fill:fill.withAlpha(.44f));g.fillRoundedRectangle(row,5.f);
+        g.setColour(brass.withAlpha(highlighted?.48f:.26f));g.drawRoundedRectangle(row,5.f,.8f);
+    }
+    const auto alpha=enabled?1.f:.36f;
+    const float cx=r.getX()+13.f,cy=r.getCentreY();
+    if(ticked) {
+        Path mark;mark.startNewSubPath(cx-3.5f,cy);mark.lineTo(cx-1.f,cy+2.7f);mark.lineTo(cx+4.3f,cy-3.2f);
+        g.setColour(gold.withMultipliedAlpha(alpha));g.strokePath(mark,PathStrokeType(1.45f,PathStrokeType::curved,PathStrokeType::rounded));
+    } else if(icon) icon->drawWithin(g,Rectangle<float>(14,14).withCentre({cx,cy}),RectanglePlacement::centred,alpha);
+    const auto colour=overrideColour?*overrideColour:findColour(highlighted?PopupMenu::highlightedTextColourId:PopupMenu::textColourId);
+    auto textArea=r.withTrimmedLeft(25.f).withTrimmedRight(submenu?19.f:11.f);
+    if(shortcut.isNotEmpty()) {
+        const float w=float(GlyphArrangement::getStringWidthInt(numberFont(10.f),shortcut)+7);
+        const auto s=textArea.removeFromRight(w);
+        g.setFont(numberFont(10.f));g.setColour(dim.withMultipliedAlpha(alpha));g.drawFittedText(shortcut,s.toNearestInt(),Justification::centredRight,1);
+        textArea.removeFromRight(7.f);
+    }
+    word(g,text,textArea,12.f,colour.withMultipliedAlpha(alpha),Justification::centredLeft,highlighted||ticked);
+    if(submenu) {
+        Graphics::ScopedSaveState save(g);
+        const Point<float> q{r.getRight()-9.f,cy};
+        g.addTransform(AffineTransform::rotation(float(-pi*.5),q.x,q.y));
+        chevron(g,q.x,q.y,7.f,gold.withMultipliedAlpha(alpha));
+    }
+}
+Label* Editor::Theme::createSliderTextBox(Slider& s) {
+    auto* label=LookAndFeel_V4::createSliderTextBox(s);
+    label->setFont(numberFont(11.3f));
+    return label;
+}
+void Editor::Theme::drawButtonBackground(Graphics& g,Button& b,const Colour&,bool hi,bool down) {
+    auto bounds=b.getLocalBounds().toFloat().reduced(.5f);
+    const bool primary=b.getComponentID()=="shot", stop=b.getComponentID()=="stop";
+    const bool mode=b.getComponentID().startsWith("mode-");
+    const bool active=b.isEnabled(), selected=b.getToggleState(), focus=b.hasKeyboardFocus(false);
+    const float lift=down?0.f:2.f, rad=b.getHeight()>31?9.f:6.f;
+    auto face=bounds.withTrimmedBottom(lift).translated(0,down?1.f:0.f);
+    const auto edge=primary?Colour(0xffa4deb0):stop?Colour(0xff976c58):selected?brass:Colour(0xff53654f);
+    const auto lo=primary?Colour(0xff6faa83):stop?Colour(0xff3a2925):selected?Colour(0xff352e21):Colour(0xff182820);
+    const auto hiTone=primary?Colour(0xffd1efce):stop?Colour(0xff63463d):selected?Colour(0xff58503a):Colour(0xff354d3b);
+    const auto surface=active?hiTone:hiTone.darker(.65f);
+    g.setColour(Colour(0xff080f0b).withAlpha(.84f));g.fillRoundedRectangle(bounds,rad);
+    g.setGradientFill(ColourGradient(hi&&active?surface.brighter(.13f):surface,face.getTopLeft(),lo,face.getBottomLeft(),false));
+    g.fillRoundedRectangle(face,rad);
+    g.setColour((focus?gold:edge).withMultipliedAlpha(active?1.f:.55f));g.drawRoundedRectangle(face,rad,focus?1.3f:.9f);
+    if(mode&&selected) {
+        g.setColour(gold.withAlpha(.84f));g.fillRoundedRectangle(face.getX()+10,face.getCentreY()-1.6f,3.2f,3.2f,1.6f);
+    }
+}
+void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) {
+    auto r=b.getLocalBounds().toFloat().reduced(6,0).translated(0,down?1.f:-.5f);
+    const bool primary=b.getComponentID()=="shot",stop=b.getComponentID()=="stop";
+    const auto colour=(primary?Colour(0xff10271a):stop?Colour(0xffffe1d2):light).withAlpha(b.isEnabled()?1.f:.44f);
+    if(b.getComponentID().startsWith("sample-preview-")) {
+        const auto centre=r.getCentre();
+        const auto playing=b.getToggleState();
+        g.setColour((playing?gold:mint).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
+        if(playing) g.fillRoundedRectangle(Rectangle<float>(8.f,8.f).withCentre(centre),1.f);
+        else {
+            Path icon;icon.startNewSubPath(centre.x-3.5f,centre.y-5.f);
+            icon.lineTo(centre.x+5.f,centre.y);icon.lineTo(centre.x-3.5f,centre.y+5.f);icon.closeSubPath();
+            g.fillPath(icon);
+        }
+        return;
+    }
+    const bool load=b.getComponentID().startsWith("sample-load-");
+    if(load||b.getComponentID().startsWith("sample-restore-")) {
+        Path icon;
+        if(load) {
+            // Open folder: the flap is angled forward, distinct from a closed file icon.
+            icon.startNewSubPath(3.f,15.f);icon.lineTo(3.f,5.f);icon.quadraticTo(3.f,4.f,4.f,4.f);
+            icon.lineTo(7.f,4.f);icon.lineTo(9.f,6.f);icon.lineTo(14.f,6.f);
+            icon.quadraticTo(15.f,6.f,15.f,7.f);icon.lineTo(15.f,8.5f);
+            icon.startNewSubPath(3.f,15.f);icon.lineTo(5.2f,8.5f);icon.lineTo(16.9f,8.5f);
+            icon.lineTo(14.7f,15.f);icon.closeSubPath();
+        } else {
+            // Counterclockwise arrow: return to the factory material, not reverse audio.
+            icon.addCentredArc(10.f,10.f,5.8f,5.8f,0.f,-.94f,4.40f,true);
+            icon.startNewSubPath(5.32f,2.85f);icon.lineTo(5.32f,6.58f);icon.lineTo(9.05f,6.58f);
+        }
+        const auto pos=r.getCentre()-Point<float>(10.f,10.f);
+        g.setColour((load?(hi?mint:light):gold).withMultipliedAlpha(b.isEnabled()?1.f:.44f));
+        g.strokePath(icon,PathStrokeType(1.55f,PathStrokeType::curved,PathStrokeType::rounded),
+                     AffineTransform::translation(pos.x,pos.y));
+        return;
+    }
+    if((primary||stop)&&b.getWidth()>=72) {
+        auto size=9.f;const auto x=r.getX()+10.f,y=r.getCentreY();
+        g.setColour(colour);
+        if(primary) {Path p;p.startNewSubPath(x-3.5f,y-4.5f);p.lineTo(x+4.5f,y);p.lineTo(x-3.5f,y+4.5f);p.closeSubPath();g.fillPath(p);}
+        else g.fillRoundedRectangle(x-3.5f,y-3.5f,7.f,7.f,1.1f);
+        r.removeFromLeft(size+3.f);
+    }
+    word(g,b.getButtonText(),r,b.getHeight()>31?13.f:10.8f,colour,Justification::centred,true);
+}
+void Editor::Theme::drawLinearSlider(Graphics& g,int x,int y,int w,int h,float pos,float,float,Slider::SliderStyle,Slider& s) {
+    const float cy=float(y)+float(h)*.5f;
+    const float begin=float(x)+5.f, end=std::max(begin,float(x+w)-5.f);
+    pos=jlimit(begin,end,pos);
+    const float alpha=s.isEnabled()?1.f:.32f;
+    const auto accent=s.hasKeyboardFocus(true)?gold:mint;
+    g.setColour(Colour(0xff102018));g.drawLine(begin,cy,end,cy,4.3f);
+    g.setColour(Colour(0xff586851).withMultipliedAlpha(alpha));g.drawLine(begin,cy,end,cy,1.2f);
+    g.setColour(accent.withMultipliedAlpha(.66f*alpha));g.drawLine(begin,cy,pos,cy,2.f);
+    g.setColour(Colours::black.withAlpha(.35f*alpha));g.fillEllipse(pos-4.4f,cy-3.5f,8.8f,8.8f);
+    g.setColour(accent.withMultipliedAlpha(alpha));g.fillEllipse(pos-3.8f,cy-3.8f,7.6f,7.6f);
+    g.setColour(Colours::white.withAlpha(alpha*.49f));g.fillEllipse(pos-1.8f,cy-2.2f,2.6f,1.6f);
+}
+void Editor::Theme::drawToggleButton(Graphics& g,ToggleButton& b,bool hi,bool down) {
+    const bool active=b.isEnabled(), selected=b.getToggleState();
+    auto r=b.getLocalBounds().toFloat().reduced(.7f).translated(0,down?1.f:0.f);
+    const auto accent=b.getComponentID()=="fx"?pink:mint;
+    auto c=selected?Colour(0xff25372c).interpolatedWith(accent,.12f):Colour(0xff202d23);
+    if(hi&&active)c=c.brighter(.13f);
+    g.setColour(c.withMultipliedAlpha(active?1.f:.55f));g.fillRoundedRectangle(r,6.f);
+    g.setColour(b.hasKeyboardFocus(false)?gold:selected?accent.withAlpha(active?.54f:.23f):line);
+    g.drawRoundedRectangle(r,6.f,1.f);
+    auto lamp=Point<float>(r.getX()+10.5f,r.getCentreY());
+    const auto colour=(selected?accent:Colour(0xff556b58)).withAlpha(active?1.f:.4f);
+    oval(g,lamp,2.55f,colour);
+    word(g,b.getButtonText(),r.withTrimmedLeft(10.f).reduced(4.f,0),10.6f,(selected?accent:dim).withAlpha(active?1.f:.43f),Justification::centred,true);
+}
+void Editor::DiceButton::roll(int face) {
+    result=face;when=Time::getMillisecondCounterHiRes();repaint();
+}
+void Editor::DiceButton::tick() {
+    if(!rolling()) return;
+    if(Time::getMillisecondCounterHiRes()-when>=485.) when=-1.;
+    repaint();
+}
+void Editor::DiceButton::paintButton(Graphics& g,bool hi,bool down) {
+    const float t=rolling()?float(jlimit(0.,1.,(Time::getMillisecondCounterHiRes()-when)/485.)):1.f;
+    const float bounce=t<.73f?std::sin(float(pi)*t/.73f)*9.f:std::sin(float(pi)*(t-.73f)/.27f)*3.f;
+    const int face=t<.8f?1+(int(t*23.f)+result)%6:result;
+    const auto center=Point<float>(34.f,34.f-bounce);
+    const auto front=Rectangle<float>(43.f,43.f).withCentre(center);
+    const float spin=-float(2*pi)*std::pow(1.f-t,1.55f);
+    const float alpha=!isEnabled()&&!rolling()?.55f:1.f;
+    const bool rhythm=getButtonText().startsWith("ROLL");
+    const auto accent=rhythm?mint:gold;
+    g.setColour(accent.withAlpha((hi||hasKeyboardFocus(false))?.23f:.12f));
+    g.fillRoundedRectangle(0.f,6.f,float(getWidth()),55.f,13.f);
+    g.setColour(accent.withAlpha((hi||hasKeyboardFocus(false))?.69f:.27f));
+    g.drawRoundedRectangle(.5f,6.5f,float(getWidth())-1,54.f,13.f,1.f);
+    g.setColour(Colours::black.withAlpha(.46f));g.fillEllipse(9.f,50.f,50.f,9.f);
+    {
+        Graphics::ScopedSaveState keep(g);
+        g.addTransform(AffineTransform::rotation(spin,center.x,center.y).translated(0,down?2.f:0.f));
+        g.setColour(Colour(0xff74532b).interpolatedWith(Colour(0xff315f4c),rhythm?.9f:0.f).withAlpha(alpha));
+        g.fillRoundedRectangle(front.translated(0,4.f),9.f);
+        auto fade=ColourGradient(Colour(0xfffff5d6).withAlpha(alpha),front.getTopLeft(),
+                   accent.interpolatedWith(Colour(0xffeef8dd),.46f).withAlpha(alpha),front.getBottomRight(),false);
+        g.setGradientFill(fade);g.fillRoundedRectangle(front,9.f);
+        g.setColour(Colour(0xfffffff3).withAlpha(.65f*alpha));g.drawRoundedRectangle(front.reduced(1.f),8.f,1.f);
+        auto pip=[&](int x,int y){
+            const auto q=center.translated(11.f*x,11.f*y);
+            oval(g,q.translated(0,.75f),3.15f,Colour(0xff746746).withAlpha(alpha));
+            oval(g,q,2.85f,Colour(0xff1a3429).withAlpha(alpha));
+        };
+        if(face%2) pip(0,0);
+        if(face>=2) {pip(-1,-1);pip(1,1);}
+        if(face>=4) {pip(1,-1);pip(-1,1);}
+        if(face==6) {pip(-1,0);pip(1,0);}
+    }
+    word(g,getButtonText(),{69,13,98,20},11,accent.withAlpha(alpha),Justification::centredLeft,true);
+    word(g,getButtonText()=="ROLL BALLS"?"BALL LANE ONLY":rhythm?"NEW GROOVE":"FIRE + CAPTURE",{69,34,98,14},9,dim.withAlpha(alpha));
+}
+Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
+    setLookAndFeel(&theme);
+    setWantsKeyboardFocus(true);
+    for(int i=0;i<int(knobs.size());++i) {
+        auto& k=knobs[size_t(i)];
+        k.label.setText(titles[size_t(i)],dontSendNotification);
+        k.label.setFont(Font(FontOptions(13.f)));
+        k.slide.setSliderStyle(Slider::LinearHorizontal);
+        k.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
+        k.slide.setName(titles[size_t(i)]);
+        k.slide.setTitle(titles[size_t(i)]);
+        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,ids[size_t(i)],k.slide);
+        if(i==0) k.slide.setTextValueSuffix(" deg");
+        if(i==4) k.slide.setTextValueSuffix(" st");
+        addAndMakeVisible(k.label);addAndMakeVisible(k.slide);
+    }
+    for(size_t i=0;i<fxKnobs.size();++i) {
+        auto& k=fxKnobs[i];
+        k.label.setText(fxTitles[i],dontSendNotification); k.label.setFont(Font(FontOptions(13.f)));
+        k.slide.setSliderStyle(Slider::LinearHorizontal); k.slide.setTextBoxStyle(Slider::TextBoxRight,false,57,19);
+        k.slide.setName(fxTitles[i]); k.slide.setTitle(fxTitles[i]);
+        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,fxIds[i],k.slide);
+        if(i==4) k.slide.setTextValueSuffix(" Hz");
+        addChildComponent(k.label);addChildComponent(k.slide);
+    }
+    for(size_t i=0;i<fxToggle.size();++i) {
+        auto& t=fxToggle[i]; t.setButtonText(switchNames[i]);t.setComponentID("fx");
+        addChildComponent(t);
+        fxAttachments[i]=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,switchIds[i],t);
+    }
+    fxToggle[0].setTooltip("Retrigger a short slice at the chosen sync division");
+    fxToggle[1].setTooltip("Play the processed slice backward");
+    fxToggle[2].setTooltip("Reduce bit depth and hold samples");
+    fxToggle[3].setTooltip("Multiply by a sine carrier to create sidebands");
+    stepLabel.setText("Repeat step",dontSendNotification); stepLabel.setFont(Font(FontOptions(13.f)));
+    for(int i=0;i<5;++i) stepMenu.addItem(kStepLabels[i],i+1);
+    stepMenu.setTitle("Repeat step");
+    addChildComponent(stepLabel);addChildComponent(stepMenu);
+    stepAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,"fxstep",stepMenu);
+    addAndMakeVisible(motionTab);addAndMakeVisible(glitchTab);addChildComponent(fxPreset);addChildComponent(fxClear);
+    motionTab.onClick=[this]{tab(Panel::motion);};glitchTab.onClick=[this]{tab(Panel::glitch);};
+    addAndMakeVisible(rackTab);addChildComponent(rackSwitch);addChildComponent(powerShot);
+    rackTab.onClick=[this]{tab(laneOn?Panel::drums:Panel::rack);};
+    addAndMakeVisible(fillTab);fillTab.onClick=[this]{tab(Panel::fill);};
+    addAndMakeVisible(playTab);playTab.onClick=[this]{tab(laneOn?Panel::cell:Panel::play);};
+    addChildComponent(callPocket);addChildComponent(keyMode);
+    callAttach=std::make_unique<BAttach>(proc.state,"callpocket",callPocket);
+    keyAttach=std::make_unique<BAttach>(proc.state,"keymode",keyMode);
+    callPocket.setTooltip("Calls one pocket, enables the moving table, and gives a payoff only if hit");
+    callPocket.onClick=[this]{if(callPocket.getToggleState()) proc.set("breaktable",1);};
+    keyMode.setTooltip("Tune FM carriers and tonal grain tails, not sampled percussion transients");
+    for(int i=0;i<3;++i) {
+        auto& b=bagButtons[size_t(i)];
+        b.setButtonText(kBagLabels[i]);b.setTitle(String("Call ")+kBagLabels[i]+" pocket");
+        b.onClick=[this,i]{proc.set("target",float(i));};addChildComponent(b);
+    }
+    for(int i=0;i<4;++i) {groove.addItem(kGrooveLabels[i],i+1);scale.addItem(kScaleLabels[i],i+1);}
+    for(int i=0;i<12;++i) root.addItem(kNoteLabels[i],i+1);
+    groove.setTitle("Fill groove");root.setTitle("Root note");scale.setTitle("Scale");
+    addChildComponent(groove);addChildComponent(root);addChildComponent(scale);addChildComponent(grooveLabel);
+    grooveAttach=std::make_unique<CAttach>(proc.state,"groove",groove);
+    rootAttach=std::make_unique<CAttach>(proc.state,"keyroot",root);
+    scaleAttach=std::make_unique<CAttach>(proc.state,"keyscale",scale);
+    grooveLabel.setText("Groove",dontSendNotification);grooveLabel.setFont(Font(FontOptions(13.f)));
+    grooveStrength.label.setText("Strength",dontSendNotification);grooveStrength.label.setFont(Font(FontOptions(13.f)));
+    grooveStrength.slide.setTitle("Groove strength");
+    grooveStrength.slide.setSliderStyle(Slider::LinearHorizontal);
+    grooveStrength.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
+    grooveStrength.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"groovemix",grooveStrength.slide);
+    addChildComponent(grooveStrength.label);addChildComponent(grooveStrength.slide);
+
+    addChildComponent(glassShot);addChildComponent(reroll);
+    constexpr const char* fillNames[]{"FILL TO BEAT","ACCENT SHAPING","GLASS PROFILE","PRISM GATE","CAPTURE POCKET"};
+    for(int i=0;i<5;++i) {
+        auto& b=fillSwitch[size_t(i)];b.setButtonText(fillNames[size_t(i)]);
+        b.setComponentID(i>=3?"fx":"fill");addChildComponent(b);
+        fillSwitchAttach[size_t(i)]=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,kFillIds[i],b);
+    }
+    fillSwitch[3].setTooltip("Moving Table only. Crossing the gate turns the next three hits into glass/ring tones.");
+    fillSwitch[4].setTooltip("Moving Table only. The pocket swallows balls and grains their last hit.");
+    for(int i=0;i<4;++i) fillBeats.addItem(kFillLabels[i],i+1);
+    fillBeats.setTitle("Lead in to downbeat");
+    addChildComponent(fillBeats);addChildComponent(fillBeatsLabel);
+    fillBeatsLabel.setText("Lead-in",dontSendNotification);fillBeatsLabel.setFont(Font(FontOptions(13.f)));
+    fillBeatsAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,"fillbeats",fillBeats);
+    fillDensity.label.setText("Hit budget",dontSendNotification);fillDensity.label.setFont(Font(FontOptions(13.f)));
+    fillDensity.slide.setTitle("Maximum hits in the fill");fillDensity.slide.setSliderStyle(Slider::LinearHorizontal);
+    fillDensity.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
+    fillDensity.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"density",fillDensity.slide);
+    addChildComponent(fillDensity.label);addChildComponent(fillDensity.slide);
+    reroll.onClick=[this]{proc.fire(false,0,true);};
+    reroll.setTooltip("New samples and FX random draws using the last throw's physical trajectory");
+    glassShot.onClick=[this]{
+        proc.set("fill",1);proc.set("accent",1);proc.set("glass",1);
+        proc.set("fillbeats",1);proc.set("density",7);
+        for(auto* id:switchIds) proc.set(id,0);
+        proc.powerBreak();
+    };
+    glassShot.setTooltip("Load a one-beat Glass Suck-In, then play a full-power shot");
+
+    rackAttach=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,"breaktable",rackSwitch);
+    rackSwitch.setTooltip("Switch between fixed pads and moving billiard balls");
+    powerShot.setTooltip("Switch to the moving table, aim at the rack and launch at full force");
+    powerShot.onClick=[this]{proc.powerBreak();};
+    couplingLabel.setText("Collision",dontSendNotification);couplingLabel.setFont(Font(FontOptions(13.f)));
+    for(int i=0;i<4;++i) coupling.addItem(kCouplingLabels[i],i+1);
+    coupling.setTitle("Ball-to-ball collision sound");
+    couplingAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,"couple",coupling);
+    addChildComponent(couplingLabel);addChildComponent(coupling);
+    constexpr const char* rackTitles[]{"Rack balls","Cross depth","Rolling drag"};
+    constexpr const char* rackIds[]{"balls","coupleamt","friction"};
+    for(int i=0;i<3;++i) {
+        auto& k=rackKnobs[size_t(i)];
+        k.label.setText(rackTitles[i],dontSendNotification);k.label.setFont(Font(FontOptions(13.f)));
+        k.slide.setSliderStyle(Slider::LinearHorizontal);k.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
+        k.slide.setName(rackTitles[i]);k.slide.setTitle(rackTitles[i]);
+        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,rackIds[i],k.slide);
+        addChildComponent(k.label);addChildComponent(k.slide);
+    }
+    fxPreset.onClick=[this]{
+        proc.set("stutter",1);proc.set("reverse",1);proc.set("crush",1);proc.set("ring",0);
+        proc.set("fxmix",.84f);proc.set("chance",1);proc.set("repeats",5);proc.set("fxstep",2);proc.set("crushamt",.66f);
+    };
+    fxClear.onClick=[this]{for(auto* id:switchIds) proc.set(id,0);};
+    addAndMakeVisible(sync);addAndMakeVisible(shuffle);
+    aSync=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,"sync",sync);
+    sync.setComponentID("tempo-sync");
+    sync.onClick=[this]{updateManualTempo();};
+    knobs.back().label.setComponentID("manual-bpm-label");
+    knobs.back().slide.setComponentID("manual-bpm");
+    aShuffle=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,"shuffle",shuffle);
+    shot.setComponentID("shot");halt.setComponentID("stop");
+    addAndMakeVisible(shot);addAndMakeVisible(dice);addAndMakeVisible(halt);
+    shot.setTooltip("Fire at the selected angle and force");
+    shot.onClick=[this]{launch();};halt.onClick=[this]{proc.stop();};
+    dice.setComponentID("roll-dice");
+    dice.onClick=[this] {
+        if(dice.rolling() || proc.busy.load()) return;
+        auto& rng=Random::getSystemRandom();
+        const int face=1+rng.nextInt(6);
+        const auto seed=uint32_t(rng.nextInt())|1u;
+        if(proc.get("steplane")>.5?proc.rollPattern(seed,face):proc.fire(true,seed)) dice.roll(face);
+    };
+    for(int i=0;i<4;++i) palette.addItem(paletteNames[i],i+1);
+    palette.setTitle("Factory sound palette");
+    palette.setTooltip("Material, Synth, Texture, or Hybrid with dry impacts and electronic tails");
+    addAndMakeVisible(palette);paletteAttach=std::make_unique<CAttach>(proc.state,"palette",palette);
+    paletteLayer.slide.setSliderStyle(Slider::LinearHorizontal);
+    paletteLayer.slide.setTextBoxStyle(Slider::TextBoxRight,false,47,17);
+    paletteLayer.slide.setTitle("Hybrid electronic layer depth");
+    paletteLayer.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"palblend",paletteLayer.slide);
+    addChildComponent(paletteLayer.slide);
+    reverseTiming.addItem("After Hit",1);reverseTiming.addItem("Suck-In",2);
+    reverseTiming.setTitle("Reverse timing");
+    reverseTiming.setTooltip("After Hit reverses the slice. Suck-In rises before the collision and keeps the original attack.");
+    addChildComponent(reverseTiming);
+    reverseAttach=std::make_unique<CAttach>(proc.state,"revstyle",reverseTiming);
+    addAndMakeVisible(visualsToggle);
+    visualsToggle.setTooltip("Enable event-based impact art; this does not affect audio");
+    visualsAttach=std::make_unique<BAttach>(proc.state,"impactui",visualsToggle);
+    for(int i=0;i<types;++i) {
+        const auto material=String(names[size_t(i)]);
+        auto& preview=samplePreviews[size_t(i)];preview.setComponentID("sample-preview-"+String(i));
+        preview.setTitle("Preview "+material+" sample");preview.setTooltip(preview.getTitle());
+        addAndMakeVisible(preview);
+        preview.onClick=[this,i]{proc.toggleMaterialPreview(i);timerCallback();};
+        auto& q=imports[size_t(i)];q.setComponentID("sample-load-"+String(i));
+        q.setTitle("Load custom "+material+" sample");q.setTooltip(q.getTitle());
+        addAndMakeVisible(q); q.onClick=[this,i]{import(i);};
+        auto& b=reset[size_t(i)];b.setComponentID("sample-restore-"+String(i));
+        b.setTitle("Restore factory "+material+" sounds");b.setTooltip(b.getTitle());
+        addAndMakeVisible(b); b.onClick=[this,i]{proc.loadSample(i,{});};
+    }
+    for(int i=0;i<3;++i) {
+        auto& preview=previews[size_t(i)];
+        preview.setComponentID("take-preview-"+String(i));
+        preview.setTooltip("Preview the selected WAV export. Click again to stop.");
+        preview.onClick=[this,i] {
+            if(auto* c=row(i)) proc.toggleTakePreview(c->id);
+            timerCallback();
+        };
+        addChildComponent(preview);
+        auto& d=drags[size_t(i)];d.setButtonText("DRAG WAV");d.setTitle("Drag WAV for take "+String(i+1));
+        d.setTooltip("Drag to your DAW. Click to copy the selected export's temporary file path.");
+        d.onDrag=[this,i]{drag(i);};
+        d.onClick=[this,i]{if(auto* c=row(i)) SystemClipboard::copyTextToClipboard(c->exportFile(proc.get("exportstart")>.5).getFullPathName());};
+        addChildComponent(d);
+    }
+    addAndMakeVisible(older); addAndMakeVisible(newer);
+    older.setTitle("Older takes"); newer.setTitle("Newer takes");
+    older.onClick=[this]{++page;timerCallback();repaint();}; newer.onClick=[this]{--page;timerCallback();repaint();};
+    addAndMakeVisible(tableMode);addAndMakeVisible(laneMode);addAndMakeVisible(clubMode);addChildComponent(newRack);
+    tableMode.setComponentID("mode-table");laneMode.setComponentID("mode-lane");clubMode.setComponentID("mode-club");
+    tableMode.setTooltip("Free Table: aim and shoot a physical or fixed-pad table");
+    laneMode.setTooltip("Step Lane: arrange ball hits on a BPM grid. Click again to return from Drum Rack.");
+    clubMode.setTooltip("A whole game of six-ball pool. Does not generate production takes.");
+    newRack.setComponentID("club-new-rack");
+    newRack.setTooltip("Start a new six-ball round. Keeps your session best.");
+    newRack.onClick=[this]{if(proc.resetClub()){clubReplay.reset();clubView=proc.currentClub();clubAngle=0.f;clubPower=.76f;aiming=false;repaint();}};
+    tableMode.onClick=[this]{if(clubOn)setClubMode(false);if(laneOn){proc.set("steplane",0);modeChanged(false);}};
+    laneMode.onClick=[this]{
+        if(clubOn)setClubMode(false);
+        if(!laneOn){proc.set("steplane",1);modeChanged(true);}
+        else if(panel==Panel::drums) tab(Panel::motion);
+    };
+    clubMode.onClick=[this]{if(!clubOn)setClubMode(true);};
+    laneCount.addItem("8 Steps",1);laneCount.addItem("16 Steps",2);laneCount.setTitle("Lane step count");
+    for(int i=0;i<3;++i) laneDivision.addItem(kLaneDivisionLabels[i],i+1);
+    laneDivision.setTitle("Lane note division");
+    for(int i=0;i<types;++i) laneBrush.addItem(names[size_t(i)],i+1);
+    laneBrush.setSelectedId(1,dontSendNotification);
+    laneBrush.setComponentID("lane-material");
+    laneBrush.setTitle("Ball material");
+    laneBrush.setTooltip("Change the selected ball's material or choose a material to place.");
+    laneBrush.onChange=[this]{setLaneMaterial(laneBrush.getSelectedId());};
+    laneClear.setTooltip("Clear the visible steps. Steps 9–16 are retained when using 8 steps.");
+    laneClear.onClick=[this]{
+        for(int i=0;i<proc.params().lane.count();++i) proc.clearLaneSlot(i);
+        selectedLane=-1;refreshLaneInspector(proc.params().lane);repaint();
+    };
+    auto makeLaneSlider=[this](Slider& s,const char* title,const char* id,double lo,double hi,double inc,const char* suffix,double reset) {
+        s.setComponentID(id);s.setTitle(title);s.setName(title);
+        s.setSliderStyle(Slider::LinearHorizontal);
+        s.setRange(lo,hi,inc);s.setTextValueSuffix(suffix);
+        s.setTextBoxStyle(Slider::TextBoxRight,false,55,22);
+        s.setDoubleClickReturnValue(true,reset);addChildComponent(s);
+    };
+    makeLaneSlider(laneSwing,"Swing","lane-swing",50,75,1,"%",50);
+    laneSwing.setTooltip("50% is straight. Higher values delay the second slot of each step pair.");
+    laneSwingAttach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"laneswing",laneSwing);
+    makeLaneSlider(lanePitch,"Selected ball pitch","lane-pitch",-48,48,1," st",0);
+    lanePitch.setTooltip("Relative to this sample's original pitch. Double-click to reset.");
+    makeLaneSlider(laneGain,"Selected ball volume","lane-gain",-36,6,.1," dB",0);
+    laneGain.setTooltip("Relative gain of selected ball. Double-click to reset.");
+    lanePitch.onValueChange=[this]{
+        if(selectedLane>=0 && proc.get(kLaneStepIds[selectedLane])>0)
+            proc.set(kLanePitchIds[selectedLane],float(lanePitch.getValue()));
+    };
+    laneGain.onValueChange=[this]{
+        if(selectedLane>=0) proc.setLaneGain(selectedLane,float(laneGain.getValue()));
+    };
+    for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneBrush,&laneClear}) addChildComponent(*c);
+    laneCountAttach=std::make_unique<CAttach>(proc.state,"lanecount",laneCount);
+    laneDivisionAttach=std::make_unique<CAttach>(proc.state,"lanediv",laneDivision);
+    diceScope.addItemList({"Rhythm + Material","Material Only","Rhythm Only"},1);
+    diceScope.setTitle("Dice scope");
+    diceScopeAttach=std::make_unique<CAttach>(proc.state,"laneroll",diceScope);
+    lockTool.setClickingTogglesState(true);
+    lockTool.setTooltip("Toggle locks by clicking balls or empty steps. Alt-click also works.");
+    lockTool.onClick=[this]{repaint();};
+    undoDice.setTooltip("Restore the pattern before the latest roll");
+    undoDice.onClick=[this]{if(proc.undoRoll()) {refreshLaneInspector(proc.params().lane);repaint();}};
+    handoff.addItem("Break Off",1);
+    for(int i=1;i<=16;++i) handoff.addItem("Break @ "+String(i).paddedLeft('0',2),i+1);
+    handoff.setComponentID("lane-handoff");
+    handoff.setTitle("Grid-to-physics handoff");
+    handoff.setTooltip("Launch a random physical rack at this swung slot, replacing this and later triggers");
+    handoff.onChange=[this]{if(handoff.getSelectedId()>0) proc.set("lanehandoff",float(handoff.getSelectedId()-1));};
+    for(auto* c:std::array<Component*,4>{&diceScope,&handoff,&lockTool,&undoDice}) addChildComponent(*c);
+    exportStart.addItemList({"Keep Grid Start","Trim to First Sound"},1);exportStart.setTitle("WAV export start");
+    exportStart.setTooltip("Sets the start of the WAV you preview or drag from the Take Tray.");
+    addAndMakeVisible(exportStart);
+    exportStartAttach=std::make_unique<CAttach>(proc.state,"exportstart",exportStart);
+    lanePresets.setComponentID("lane-presets");
+    lanePresets.setTitle("Step Lane presets");lanePresets.setTextWhenNothingSelected("LOAD PRESET");
+    PopupMenu classics,fills,drumPatterns;
+    std::array<PopupMenu,std::size(drumKitNames)> byKit;
+    for(int i=0;i<int(std::size(factoryLaneNames));++i) {
+        if(size_t(i)<factoryClassicCount) classics.addItem(i+1,factoryLaneNames[i]);
+        else if(size_t(i)<factoryBeatStart) fills.addItem(i+1,factoryLaneNames[i]);
+        else byKit[size_t(factoryLane(size_t(i)).kit)].addItem(i+1,factoryLaneNames[i]);
+    }
+    for(size_t i=0;i<byKit.size();++i) drumPatterns.addSubMenu(drumKitNames[i],byKit[i]);
+    auto* rootMenu=lanePresets.getRootMenu();
+    rootMenu->addSubMenu("Original fills",classics);
+    rootMenu->addSubMenu("More fills",fills);
+    rootMenu->addSubMenu("Drum grooves",drumPatterns);
+    lanePresets.addSeparator();lanePresets.addItem("Open preset file...",99);
+    addChildComponent(lanePresets);
+    lanePresets.onChange=[this] {
+        const int id=lanePresets.getSelectedId();lanePresets.setSelectedId(0,dontSendNotification);
+        if(id==99) {chooseLanePresetFile(false);return;}
+        if(proc.loadFactoryLane(id-1)) {
+            lanePresets.setTextWhenNothingSelected(factoryLaneNames[id-1]);
+            presetStatus=String("LOADED  /  ")+factoryLaneNames[id-1];
+            selectedLane=-1;stepFxIndex=0;refreshCellFx(proc.params().lane);
+            if(proc.get("drumsenabled")>.5) tab(Panel::drums);else if(panel==Panel::drums) tab(Panel::motion);
+            repaint();
+        }
+    };
+    fxCellPicker.setComponentID("step-fx-picker");
+    fxCellPicker.setTitle("Affected Step Lane slot");
+    for(int i=0;i<16;++i) fxCellPicker.addItem("Step "+String(i+1).paddedLeft('0',2),i+1);
+    fxCellPicker.onChange=[this]{stepFxIndex=std::max(0,fxCellPicker.getSelectedId()-1);refreshCellFx(proc.params().lane);repaint();};
+    fxCellGlobal.onClick=[this]{
+        proc.set(kLaneFxIds[stepFxIndex],-1);proc.set(kLaneMixIds[stepFxIndex],-1);proc.set(kLaneReverseIds[stepFxIndex],-1);
+        refreshCellFx(proc.params().lane);repaint();
+    };
+    fxCellDry.onClick=[this]{proc.set(kLaneFxIds[stepFxIndex],0);refreshCellFx(proc.params().lane);repaint();};
+    for(int i=0;i<4;++i) {
+        auto& t=fxCellChips[size_t(i)];t.setButtonText(switchNames[size_t(i)]);
+        t.setComponentID("fx");addChildComponent(t);
+        t.onClick=[this,i] {
+            int mask=int(proc.get(kLaneFxIds[stepFxIndex]));
+            if(mask<0) mask=0;
+            if(fxCellChips[size_t(i)].getToggleState()) mask|=(1<<i);
+            else mask&=~(1<<i);
+            proc.set(kLaneFxIds[stepFxIndex],float(mask));refreshCellFx(proc.params().lane);repaint();
+        };
+    }
+    fxCellMix.setTitle("Step dry/wet mix");fxCellMix.setSliderStyle(Slider::LinearHorizontal);
+    fxCellMix.setRange(-1.,100.,1.);fxCellMix.setTextBoxStyle(Slider::TextBoxRight,false,66,22);
+    fxCellMix.textFromValueFunction=[](double v){return v<0.?"Global":String(roundToInt(v))+" %";};
+    fxCellMix.valueFromTextFunction=[](const String& v){return v.equalsIgnoreCase("Global")?-1.:double(v.getIntValue());};
+    fxCellMix.setDoubleClickReturnValue(true,-1.);
+    fxCellMix.onValueChange=[this]{proc.set(kLaneMixIds[stepFxIndex],float(fxCellMix.getValue()));};
+    fxCellReverse.addItem("Global",1);fxCellReverse.addItem("After Hit",2);fxCellReverse.addItem("Suck-In",3);
+    fxCellReverse.setTitle("Step reverse timing");
+    fxCellReverse.onChange=[this]{proc.set(kLaneReverseIds[stepFxIndex],float(fxCellReverse.getSelectedId()-2));};
+    saveLanePreset.onClick=[this]{chooseLanePresetFile(true);};
+    for(auto* c:std::array<Component*,6>{&fxCellPicker,&fxCellDry,&fxCellGlobal,&fxCellMix,&fxCellReverse,&saveLanePreset})
+        addChildComponent(*c);
+    for(int i=0;i<int(std::size(drumKitNames));++i) drumKitMenu.addItem(drumKitNames[i],i+1);
+    drumKitMenu.setTitle("Drum kit");
+    drumVolume.setSliderStyle(Slider::LinearHorizontal);drumVolume.setTitle("Drum level");
+    drumVolume.setTextBoxStyle(Slider::TextBoxRight,false,55,22);
+    drumVolume.setDoubleClickReturnValue(true,.82);
+    for(auto* c:std::array<Component*,5>{&drumKitMenu,&drumMaster,&drumOnly,&drumVolume,&clearDrumGrid}) addChildComponent(*c);
+    drumMasterAttach=std::make_unique<BAttach>(proc.state,"drumsenabled",drumMaster);
+    drumOnlyAttach=std::make_unique<BAttach>(proc.state,"lanemute",drumOnly);
+    drumKitAttach=std::make_unique<CAttach>(proc.state,"drumkit",drumKitMenu);
+    drumVolumeAttach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,"drumlevel",drumVolume);
+    drumOnly.setTooltip("Mute the billiards lane and the Relay; keep the drum pattern.");
+    clearDrumGrid.onClick=[this]{
+        const auto hidden=proc.params().lane.count()==8?uint16_t(0xff00):uint16_t(0);
+        for(auto* id:kDrumIds) proc.set(id,float(uint16_t(proc.get(id))&hidden));
+        repaint();
+    };
+    auto params=proc.params();
+    tab((params.play.call||params.play.key||params.play.groove!=0)?Panel::play:params.fill.enabled?Panel::fill:params.rack.enabled?Panel::rack:params.glitch.enabled()?Panel::glitch:Panel::motion);
+    modeChanged(params.lane.enabled);
+    if(params.lane.enabled && params.lane.drumsEnabled) tab(Panel::drums);
+    setSize(1056,778);
+    startTimerHz(35);
+    timerCallback();
+}
+Editor::~Editor() {stopTimer();setLookAndFeel(nullptr);}
+bool Editor::launch() {
+    return clubOn?proc.shootClub(clubAngle,clubPower):proc.fire(false);
+}
+void Editor::setClubMode(bool on) {
+    if(clubOn==on) return;
+    proc.stop();clubOn=on;aiming=false;draggingBag=-1;laneDragSlot=-1;dropMaterial=-1;
+    clubMode.setToggleState(on,dontSendNotification);
+    for(auto* c:std::array<Component*,10>{&motionTab,&glitchTab,&rackTab,&fillTab,&playTab,&palette,&exportStart,&older,&newer,&dice}) c->setVisible(!on);
+    for(int i=0;i<types;++i) {
+        samplePreviews[size_t(i)].setVisible(!on);
+        imports[size_t(i)].setVisible(!on);reset[size_t(i)].setVisible(!on);
+    }
+    newRack.setVisible(on);
+    if(on) {
+        clubView=proc.currentClub();clubReplay=proc.latestClub();
+        tableMode.setToggleState(false,dontSendNotification);laneMode.setToggleState(false,dontSendNotification);
+        showLaneControls(false);paletteLayer.slide.setVisible(false);
+        shot.setButtonText("SHOOT");shot.setTooltip("Shoot in the current aim direction with the current force");
+        tab(panel);
+    } else modeChanged(proc.get("steplane")>.5);
+    timerCallback();repaint();
+}
+void Editor::modeChanged(bool on) {
+    laneOn=on;
+    tableMode.setToggleState(!on,dontSendNotification);laneMode.setToggleState(on,dontSendNotification);
+    lockTool.setToggleState(false,dontSendNotification);
+    relayShowing=false;hoverSlot=-1;
+    aiming=false;draggingBag=-1;laneDragSlot=-1;
+    showLaneControls(on);
+    if(on) refreshLaneInspector(proc.params().lane);
+    dice.setButtonText(on?"ROLL PATTERN":"RANDOM SHOT");
+    dice.setTitle(on?"Roll a new rhythm and samples":"Play and capture a random shot");
+    dice.setTooltip(on?"Roll a rhythm and sample variation. Does not play until you press Play Lane.":
+        "Randomize angle and force, fire, and capture the WAV.");
+    motionTab.setButtonText(on?"TEMPO":"MOTION");
+    rackTab.setEnabled(true);rackTab.setButtonText(on?"DRUMS":"BREAK");fillTab.setEnabled(!on);playTab.setEnabled(true);playTab.setButtonText(on?"STEP FX":"PLAY");
+    shot.setButtonText(on?"PLAY LANE":"FIRE");
+    shot.setTooltip(on?"Loop the pattern until STOP and capture one WAV. With SYNC, start on the next host beat.":"Fire at the selected angle and force");
+    if((on && panel!=Panel::glitch && panel!=Panel::cell && panel!=Panel::drums)||(!on && (panel==Panel::cell||panel==Panel::drums))) tab(Panel::motion);
+    else tab(panel);
+}
+void Editor::showLaneControls(bool on) {
+    for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneSwing,&lanePresets}) c->setVisible(on);
+    for(auto* c:std::array<Component*,8>{&laneBrush,&laneClear,&lanePitch,&laneGain,&diceScope,&handoff,&lockTool,&undoDice})
+        c->setVisible(on && panel!=Panel::drums);
+}
+void Editor::setLaneMaterial(int material) {
+    if(material<1 || material>types) return;
+    const auto lane=proc.params().lane;
+    if(lane.enabled && selectedLane>=0 && selectedLane<lane.count()) {
+        if(const auto old=lane.steps[size_t(selectedLane)];old>0) {
+            const auto voice=material+(old>types?types:0);
+            if(old!=voice) proc.set(kLaneStepIds[selectedLane],float(voice));
+            inspectedLaneMaterial={selectedLane,material};
+        }
+    }
+    laneBrush.setSelectedId(material,dontSendNotification);
+    repaint();
+}
+void Editor::refreshLaneInspector(const LaneSettings& p) {
+    if(selectedLane>=p.count() || (selectedLane>=0 && !p.steps[size_t(selectedLane)])) selectedLane=-1;
+    const int material=selectedLane>=0?(p.steps[size_t(selectedLane)]-1)%types+1:0;
+    const auto selection=std::pair{selectedLane,material};
+    if(selection!=inspectedLaneMaterial) {
+        inspectedLaneMaterial=selection;
+        if(material>0) laneBrush.setSelectedId(material,dontSendNotification);
+    }
+    lanePitch.setEnabled(selectedLane>=0);
+    laneGain.setEnabled(selectedLane>=0);
+    lanePitch.setValue(selectedLane>=0?p.semitones[size_t(selectedLane)]:0,dontSendNotification);
+    laneGain.setValue(selectedLane>=0?p.effectiveGain(selectedLane):0,dontSendNotification);
+}
+void Editor::refreshCellFx(const LaneSettings& lane) {
+    stepFxIndex=std::clamp(stepFxIndex,0,lane.count()-1);
+    for(int i=0;i<16;++i) fxCellPicker.setItemEnabled(i+1,i<lane.count());
+    fxCellPicker.setSelectedId(stepFxIndex+1,dontSendNotification);
+    const auto index=size_t(stepFxIndex);
+    const int mask=lane.fxMask[index];fxCellGlobal.setToggleState(mask<0,dontSendNotification);
+    fxCellDry.setToggleState(mask==0,dontSendNotification);
+    for(int i=0;i<4;++i) fxCellChips[size_t(i)].setToggleState(mask>0 && (mask&(1<<i)),dontSendNotification);
+    fxCellMix.setEnabled(mask!=0);fxCellMix.setValue(lane.fxMix[index],dontSendNotification);
+    fxCellReverse.setEnabled(mask<0 || (mask&LaneReverse)!=0);
+    fxCellReverse.setSelectedId(lane.fxReverse[index]+2,dontSendNotification);
+}
+void Editor::chooseLanePresetFile(bool save) {
+    chooser=std::make_unique<FileChooser>(save?"Save a Step Lane preset":"Open a Step Lane preset",save?File::getSpecialLocation(File::userDocumentsDirectory).getChildFile("My Fill.fbpreset"):File{},"*.fbpreset");
+    const auto snapshot=save?proc.serialiseLanePreset():String{};
+    const auto safe=Component::SafePointer<Editor>(this);
+    const int flags=FileBrowserComponent::canSelectFiles |
+        (save?(FileBrowserComponent::saveMode|FileBrowserComponent::warnAboutOverwriting):FileBrowserComponent::openMode);
+    chooser->launchAsync(flags,[safe,save,snapshot](const FileChooser& c) {
+        if(!safe || c.getResult()==File{}) return;
+        auto path=c.getResult();
+        bool ok=false;
+        if(save) {
+            const auto target=path.withFileExtension("fbpreset");
+            if(target==path || !target.existsAsFile()) ok=target.replaceWithText(snapshot);
+        }
+        else if(path.existsAsFile() && path.getSize()<=65536) ok=safe->proc.loadLanePreset(path.loadFileAsString());
+        safe->presetStatus=ok?(save?"SAVED  /  ":"LOADED  /  ")+path.getFileNameWithoutExtension():"PRESET FILE COULD NOT BE "+String(save?"SAVED":"LOADED");
+        if(ok && !save) {safe->lanePresets.setTextWhenNothingSelected(path.getFileNameWithoutExtension());safe->selectedLane=-1;safe->stepFxIndex=0;safe->refreshCellFx(safe->proc.params().lane);
+            if(safe->proc.get("drumsenabled")>.5) safe->tab(Panel::drums);else if(safe->panel==Panel::drums) safe->tab(Panel::motion);
+        }
+        safe->repaint();
+    });
+}
+void Editor::tab(Panel next) {
+    panel=next;
+    const bool glitch=!clubOn&&next==Panel::glitch, rack=!clubOn&&next==Panel::rack, motion=!clubOn&&next==Panel::motion;
+    const bool fill=!clubOn&&next==Panel::fill, play=!clubOn&&next==Panel::play, cell=!clubOn&&laneOn&&next==Panel::cell;
+    const bool drums=!clubOn&&laneOn&&next==Panel::drums;
+    if(!clubOn) {
+        dice.setButtonText(drums?"ROLL BALLS":laneOn?"ROLL PATTERN":"RANDOM SHOT");
+        if(laneOn) dice.setTooltip(drums?"Roll the billiards layer only; the drum grid stays put.":
+                                          "Roll a rhythm and sample variation. Does not play until Play Lane.");
+    }
+    for(auto* c:std::array<Component*,5>{&drumKitMenu,&drumMaster,&drumOnly,&drumVolume,&clearDrumGrid}) c->setVisible(drums);
+    if(!clubOn && laneOn) showLaneControls(!relayShowing);
+    playTab.setToggleState(play||cell,dontSendNotification);
+    for(auto* c:std::array<Component*,6>{&fxCellPicker,&fxCellDry,&fxCellGlobal,&fxCellMix,&fxCellReverse,&saveLanePreset}) c->setVisible(cell);
+    for(auto& c:fxCellChips)c.setVisible(cell);
+    if(cell) refreshCellFx(proc.params().lane);
+    callPocket.setVisible(play);keyMode.setVisible(play);
+    for(auto& b:bagButtons)b.setVisible(play);
+    groove.setVisible(play);root.setVisible(play);scale.setVisible(play);grooveLabel.setVisible(play);
+    grooveStrength.label.setVisible(play);grooveStrength.slide.setVisible(play);
+    fillTab.setToggleState(fill,dontSendNotification);
+    for(auto& b:fillSwitch) b.setVisible(fill);
+    fillDensity.label.setVisible(fill);fillDensity.slide.setVisible(fill);
+    fillBeats.setVisible(fill);fillBeatsLabel.setVisible(fill);glassShot.setVisible(fill);reroll.setVisible(fill);
+    motionTab.setToggleState(motion,dontSendNotification);glitchTab.setToggleState(glitch,dontSendNotification);rackTab.setToggleState(rack||drums,dontSendNotification);
+    for(size_t i=0;i+1<knobs.size();++i) {
+        auto& k=knobs[i];
+        const bool show=motion&&!laneOn;
+        k.label.setVisible(show); k.slide.setVisible(show);
+    }
+    updateManualTempo();
+    for(auto& k:rackKnobs) {k.label.setVisible(rack);k.slide.setVisible(rack);}
+    rackSwitch.setVisible(rack);powerShot.setVisible(rack);coupling.setVisible(rack);couplingLabel.setVisible(rack);
+    for(auto& k:fxKnobs) {k.label.setVisible(glitch);k.slide.setVisible(glitch);}
+    for(auto& t:fxToggle) t.setVisible(glitch);
+    reverseTiming.setVisible(glitch);
+    sync.setVisible(motion);shuffle.setVisible(motion&&!laneOn);
+    stepLabel.setVisible(glitch);stepMenu.setVisible(glitch);fxPreset.setVisible(glitch);fxClear.setVisible(glitch);
+    repaint();
+}
+void Editor::updateManualTempo() {
+    const bool show=!clubOn && panel==Panel::motion && !sync.getToggleState();
+    knobs.back().label.setVisible(show);
+    knobs.back().slide.setVisible(show);
+}
+void Editor::resized() {
+    tableMode.setBounds(489,36,98,31);laneMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
+    newRack.setBounds(240,562,166,43);
+    laneCount.setBounds(77,196,94,26);lanePresets.setBounds(280,153,172,27);
+    drumMaster.setBounds(742,186,129,28);drumOnly.setBounds(887,186,129,28);
+    drumKitMenu.setBounds(844,236,172,28);drumVolume.setBounds(835,283,181,26);
+    clearDrumGrid.setBounds(742,416,274,30);
+    fxCellPicker.setBounds(892,144,124,25);
+    fxCellGlobal.setBounds(742,185,129,26);fxCellDry.setBounds(887,185,129,26);
+    for(int i=0;i<4;++i) fxCellChips[size_t(i)].setBounds(742+145*(i%2),230+30*(i/2),129,25);
+    fxCellMix.setBounds(827,307,189,25);fxCellReverse.setBounds(846,345,170,25);
+    saveLanePreset.setBounds(742,416,274,30);
+    laneDivision.setBounds(183,196,77,26);
+    laneBrush.setBounds(274,196,118,26);
+    laneClear.setBounds(571,196,84,26);
+    laneSwing.setBounds(412,197,145,25);
+    diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,91,24);
+    undoDice.setBounds(352,255,93,24);handoff.setBounds(520,255,135,24);
+    exportStart.setBounds(221,631,163,24);
+    lanePitch.setBounds(224,483,190,25);
+    laneGain.setBounds(447,483,204,25);
+    visualsToggle.setBounds(581,105,116,20);
+    reverseTiming.setBounds(843,395,173,20);
+    palette.setBounds(891,485,125,25);paletteLayer.slide.setBounds(896,725,120,19);
+    motionTab.setBounds(740,107,51,23);glitchTab.setBounds(796,107,51,23);rackTab.setBounds(852,107,50,23);fillTab.setBounds(907,107,51,23);playTab.setBounds(963,107,54,23);
+    callPocket.setBounds(742,161,274,29);
+    for(int i=0;i<3;++i) bagButtons[size_t(i)].setBounds(742+i*93,196,88,25);
+    grooveLabel.setBounds(740,268,97,26);groove.setBounds(843,268,173,26);
+    grooveStrength.label.setBounds(740,302,97,24);grooveStrength.slide.setBounds(839,302,178,24);
+    keyMode.setBounds(742,367,274,28);
+    root.setBounds(742,403,79,27);scale.setBounds(828,403,188,27);
+    fillSwitch[0].setBounds(742,170,274,30);
+    fillSwitch[1].setBounds(742,244,132,27);fillSwitch[2].setBounds(883,244,133,27);
+    fillSwitch[3].setBounds(742,318,132,27);fillSwitch[4].setBounds(883,318,133,27);
+    fillBeats.setBounds(843,209,174,25);fillBeatsLabel.setBounds(740,209,97,25);
+    fillDensity.label.setBounds(740,281,97,25);fillDensity.slide.setBounds(839,281,178,25);
+    glassShot.setBounds(742,407,145,37);reroll.setBounds(894,407,122,37);
+    rackSwitch.setBounds(742,170,274,30);
+    rackKnobs[0].label.setBounds(740,214,97,24);rackKnobs[0].slide.setBounds(839,214,178,24);
+    couplingLabel.setBounds(740,246,97,26);coupling.setBounds(843,246,174,26);
+    rackKnobs[1].label.setBounds(740,281,97,24);rackKnobs[1].slide.setBounds(839,281,178,24);
+    rackKnobs[2].label.setBounds(740,314,97,24);rackKnobs[2].slide.setBounds(839,314,178,24);
+    powerShot.setBounds(742,406,275,42);
+    for(int i=0;i<4;++i) fxToggle[size_t(i)].setBounds(742+139*(i%2),174+29*(i/2),132,24);
+    for(int i=0;i<5;++i) {
+        int y=236+i*26;
+        fxKnobs[size_t(i)].label.setBounds(740,y,97,22);
+        fxKnobs[size_t(i)].slide.setBounds(839,y,178,22);
+    }
+    stepLabel.setBounds(740,367,97,25);stepMenu.setBounds(843,367,173,25);
+    fxPreset.setBounds(742,417,160,32);fxClear.setBounds(911,417,105,32);
+    for(int i=0;i<8;++i) {
+        int y=178+i*30;
+        knobs[size_t(i)].label.setBounds(740,y,97,26);
+        knobs[size_t(i)].slide.setBounds(839,y,178,26);
+    }
+    sync.setBounds(742,424,116,29);shuffle.setBounds(865,424,150,29);
+    shot.setBounds(42,562,188,43);dice.setBounds(240,549,166,67);halt.setBounds(415,562,76,43);
+    for(int i=0;i<types;++i) {
+        const auto y=523+i*41;
+        samplePreviews[size_t(i)].setBounds(891,y,35,25);
+        imports[size_t(i)].setBounds(934,y,35,25);
+        reset[size_t(i)].setBounds(977,y,35,25);
+    }
+    for(int i=0;i<3;++i) {
+        previews[size_t(i)].setBounds(495,660+i*29,74,25);
+        drags[size_t(i)].setBounds(577,660+i*29,105,25);
+    }
+    older.setBounds(628,632,26,22); newer.setBounds(660,632,26,22);
+}
+const Capture* Editor::row(int i) const {
+    const int index=int(captures.size())-1-page*3-i;
+    return index>=0&&index<int(captures.size())? &captures[size_t(index)]:nullptr;
+}
+void Editor::timerCallback() {
+    if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
+    auto fresh=proc.latest();
+    const int cursor=proc.playedSamples.load();
+    const auto tempo=proc.tempo();
+    auto& controls=proc.getParameters();
+    bool dirty=fresh!=active||cursor!=lastUiCursor||tempo!=lastUiTempo||aiming||draggingBag>=0;
+    if(uiParams.size()!=size_t(controls.size())) uiParams.assign(size_t(controls.size()),-1.f);
+    for(int i=0;i<controls.size();++i) {
+        const auto v=controls[i]->getValue();
+        if(v!=uiParams[size_t(i)]) {uiParams[size_t(i)]=v;dirty=true;}
+    }
+    lastUiCursor=cursor;lastUiTempo=tempo;
+    if(clubOn) {
+        const auto replay=proc.latestClub();
+        if(replay!=clubReplay) {clubReplay=replay;clubView=proc.currentClub();dirty=true;}
+    }
+    if(fresh!=active) {
+        if(hasPaintedHistory && fresh) takeArrival=Time::getMillisecondCounterHiRes();
+        active=std::move(fresh);captures=proc.history();page=0;
+    }
+    hasPaintedHistory=true;
+    if(takeArrival>=0.) {
+        if(Time::getMillisecondCounterHiRes()-takeArrival>=430.) takeArrival=-1.;
+        repaint(40,658,650,29);
+    }
+    page=std::clamp(page,0,captures.empty()?0:(int(captures.size())-1)/3);
+    older.setEnabled((page+1)*3<int(captures.size()));newer.setEnabled(page>0);
+    const auto audition=proc.previewingTake();
+    const bool trim=proc.get("exportstart")>.5;
+    for(int i=0;i<3;++i) {
+        const auto* capture=row(i);
+        const bool canExport=!clubOn && capture && capture->exportFile(trim)!=File{};
+        const bool auditioning=!clubOn && capture && capture->id==audition;
+        auto& preview=previews[size_t(i)];
+        dirty|=preview.getToggleState()!=auditioning;
+        preview.setToggleState(auditioning,dontSendNotification);
+        preview.setVisible(canExport||auditioning);
+        drags[size_t(i)].setVisible(canExport);
+        if(preview.isVisible()) {
+            preview.setButtonText(auditioning?"STOP":"PREVIEW");
+            preview.setTitle(String(auditioning?"Stop preview of take ":"Preview take ")+String(capture->id));
+        }
+    }
+    const auto materialAudition=proc.previewingMaterial();
+    for(int i=0;i<types;++i) {
+        auto& preview=samplePreviews[size_t(i)];
+        const bool playing=materialAudition==i;
+        if(playing!=preview.getToggleState()) {
+            preview.setToggleState(playing,dontSendNotification);
+            preview.setTitle(String(playing?"Stop preview of ":"Preview ")+names[size_t(i)]+" sample");
+            preview.setTooltip(preview.getTitle());
+        }
+        auto value=proc.materialLabel(i);
+        if(value!=captions[size_t(i)]) {captions[size_t(i)]=std::move(value);dirty=true;}
+    }
+    reverseTiming.setEnabled(proc.get("reverse")>.5);
+    paletteLayer.slide.setVisible(!clubOn && proc.get("palette")==3);
+    auto busy=proc.busy.load();
+    shot.setEnabled(clubOn?proc.canShootClub():!busy);newRack.setEnabled(!busy);dice.setEnabled(!busy);dice.tick();powerShot.setEnabled(!busy);
+    auto error=proc.errorText();
+    reroll.setEnabled(!busy && active!=nullptr && !active->take.lane.enabled);glassShot.setEnabled(!busy);
+    auto p=proc.params();
+    if(laneOn && !clubOn) {
+        refreshLaneInspector(p.lane);
+        if(panel==Panel::cell) refreshCellFx(p.lane);
+        const bool isBreak=active && active->id==proc.audibleClip.load() && active->take.breakScene &&
+                           cursor>=0 && double(cursor)/active->take.rate>=active->take.breakAt;
+        if(isBreak!=relayShowing) {
+            relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;laneDragSlot=-1;dirty=true;
+        }
+        undoDice.setEnabled(proc.canUndoRoll());
+        for(int i=1;i<=16;++i) handoff.setItemEnabled(i+1,i<=p.lane.count());
+        handoff.setSelectedId(p.lane.handoff+1,dontSendNotification);
+    }
+    fillSwitch[3].setEnabled(p.rack.enabled);fillSwitch[4].setEnabled(p.rack.enabled&&!p.play.call);
+    for(int i=0;i<3;++i) {
+        bagButtons[size_t(i)].setEnabled(p.play.call);
+        bagButtons[size_t(i)].setToggleState(p.play.call&&i==p.play.target,dontSendNotification);
+    }
+    auto preceding=status;
+    status=busy?"RENDERING TAKE":audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
+        (active && active->take.lane.enabled?"QUEUED / NEXT BEAT":active && active->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
+        cursor>=0&&proc.audibleClip.load()>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):aiming?"RELEASE TO FIRE":"READY";
+    if(clubOn) {
+        const bool clubPlaying=cursor>=0 && clubReplay && proc.audibleClip.load()==clubReplay->clip->id &&
+            double(cursor)/clubReplay->clip->take.rate<clubReplay->clip->take.scene.stop;
+        status=busy?"PREPARING SHOT":aiming?"RELEASE TO SHOOT":clubPlaying?"BALLS IN PLAY":clubView.won?"TABLE CLEARED":"READY";
+    }
+    if(dirty||status!=preceding) repaint();
+}
+void Editor::import(int m) {
+    chooser=std::make_unique<FileChooser>(String("Load a ")+names[size_t(m)]+" sample",File{},"*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+    auto safe=Component::SafePointer<Editor>(this);
+    chooser->launchAsync(FileBrowserComponent::openMode|FileBrowserComponent::canSelectFiles,[safe,m](const FileChooser& fc) {
+        if(safe!=nullptr && fc.getResult()!=File{}) safe->proc.loadSample(m,fc.getResult());
+    });
+}
+bool Editor::isInterestedInFileDrag(const StringArray& paths) {
+    for(const auto& p:paths) if(File(p).hasFileExtension("wav;aif;aiff;flac;ogg;mp3")) return true;
+    return false;
+}
+int Editor::materialRowAt(int x,int y) {
+    return x>=736 && x<1021 && y>=516 && y<721?(y-516)/41:-1;
+}
+void Editor::fileDragEnter(const StringArray& files,int x,int y) {fileDragMove(files,x,y);}
+void Editor::fileDragMove(const StringArray& files,int x,int y) {
+    const int row=!clubOn&&isInterestedInFileDrag(files)?materialRowAt(x,y):-1;
+    if(row!=dropMaterial) {dropMaterial=row;repaint(732,513,291,209);}
+}
+void Editor::fileDragExit(const StringArray&) {
+    if(dropMaterial!=-1) {dropMaterial=-1;repaint(732,513,291,209);}
+}
+void Editor::filesDropped(const StringArray& files,int x,int y) {
+    fileDragExit(files);
+    const int m=clubOn?-1:materialRowAt(x,y);
+    if(m<0) return;
+    for(const auto& f:files) if(File(f).hasFileExtension("wav;aif;aiff;flac;ogg;mp3")) {proc.loadSample(m,File(f));break;}
+}
+void Editor::drag(int index) {
+    auto* c=row(index);
+    if(!c) return;
+    const auto file=c->exportFile(proc.get("exportstart")>.5);
+    if(!file.existsAsFile()) return;
+    performExternalDragDropOfFiles({file.getFullPathName()},false,&drags[size_t(index)]);
+}
+Point<float> Editor::view(V p) const {
+    return table::project(p);
+}
+int Editor::laneSlotAt(Point<float> pos,int size) const {
+    const float maxDx=std::min(22.f,(view(laneSlot(1,size)).x-view(laneSlot(0,size)).x)*.5f-.3f);
+    for(int i=0;i<size;++i) {
+        const auto q=view(laneSlot(i,size));
+        if(std::abs(q.x-pos.x)<=maxDx && std::abs(q.y-pos.y)<=37) return i;
+    }
+    return -1;
+}
+void Editor::mouseMove(const MouseEvent& e) {
+    if(clubOn) {
+        if(aiming || e.mods.isAnyMouseButtonDown() || !board.contains(e.position) || clubView.balls.empty()) return;
+        const auto direction=e.position-view(clubView.balls.front().p);
+        if(direction.getDistanceFromOrigin()<6.f || !proc.canShootClub()) return;
+        clubAngle=shotAngle(direction);
+        repaint(board.expanded(4.f).toNearestInt());
+        return;
+    }
+    const int hover=laneOn&&!relayShowing&&panel!=Panel::drums?laneSlotAt(e.position,proc.get("lanecount")>.5?16:8):-1;
+    if(hover!=hoverSlot) {hoverSlot=hover;repaint(78,285,583,111);}
+}
+void Editor::mouseExit(const MouseEvent&) {
+    if(hoverSlot!=-1) {hoverSlot=-1;repaint(78,285,583,111);}
+}
+void Editor::mouseDown(const MouseEvent& e) {
+    if(!frame.contains(e.position)) return;
+    grabKeyboardFocus();
+    if(clubOn) {
+        if(board.contains(e.position) && e.mods.isLeftButtonDown() && !e.mods.isPopupMenu() && proc.canShootClub()) {
+            aimOrigin=e.position;aiming=true;repaint();
+        }
+        return;
+    }
+    const auto p=proc.params();
+    if(p.lane.enabled) {
+        if(relayShowing) return;
+        if(panel==Panel::drums) {
+            if(e.mods.isLeftButtonDown() && !e.mods.isPopupMenu()) editDrumGrid(e.position,p.lane);
+            return;
+        }
+        if(e.mods.isLeftButtonDown() && e.position.y>=423 && e.position.y<454) {
+            const int chip=int(std::floor((e.position.x-75.f)/115.f));
+            if(chip>=0 && chip<types && e.position.x<180.f+chip*115.f) {
+                setLaneMaterial(chip+1);return;
+            }
+        }
+        const int i=laneSlotAt(e.position,p.lane.count());
+        if(i<0) return;
+        const int brush=std::clamp(laneBrush.getSelectedId(),1,types),old=p.lane.steps[size_t(i)];
+        laneDragSlot=-1;
+        if(e.mods.isPopupMenu()) {
+            proc.clearLaneSlot(i);
+            if(selectedLane==i) selectedLane=-1;
+        } else if(e.mods.isLeftButtonDown()) {
+            if(e.mods.isAltDown() || lockTool.getToggleState()) {
+                proc.toggleLaneLock(i);repaint();return;
+            }
+            if(!old || e.mods.isShiftDown()) proc.set(kLaneStepIds[i],float(brush+(old>types?types:0)));
+            selectedLane=i;stepFxIndex=i;
+            if(panel==Panel::cell) refreshCellFx(proc.params().lane);
+            if(old && !e.mods.isShiftDown()) {
+                laneDragSlot=i;laneDragY=e.position.y;laneDragDb=float(p.lane.effectiveGain(i));
+            }
+        }
+        refreshLaneInspector(proc.params().lane);repaint();return;
+    }
+    if(proc.busy.load() || !e.mods.isLeftButtonDown() || e.mods.isPopupMenu()) return;
+    if(p.rack.enabled && p.play.call) {
+        float nearest=float(pocketRadius)*board.getHeight()+5;
+        for(int i=0;i<3;++i) {
+            const auto dist=e.position.getDistanceFrom(view(p.play.pockets[size_t(i)]));
+            if(dist<nearest) {nearest=dist;draggingBag=i;}
+        }
+        if(draggingBag>=0) {proc.set("target",float(draggingBag));return;}
+        if(const int slot=table::socketNear(e.position,35.f);slot>=0) {
+            draggingBag=std::clamp(p.play.target,0,2);
+            const auto q=pocketSlots[size_t(slot)];const auto& ids=kBagAxes[draggingBag];
+            proc.set(ids[0],float(q.x));proc.set(ids[1],float(q.y));repaint();return;
+        }
+    }
+    if(!board.contains(e.position)) return;
+    aiming=true; aimOrigin=e.position;
+}
+void Editor::placeAim(Point<float> pos) {
+    const auto d=aimOrigin-pos;
+    if(d.getDistanceFromOrigin()<6.f) return;
+    const float angle=shotAngle(d), power=std::clamp(d.getDistanceFromOrigin()/(clubOn?162.f:175.f),.04f,1.f);
+    if(clubOn){clubAngle=angle;clubPower=power;}
+    else {proc.set("angle",angle);proc.set("power",power);}
+}
+void Editor::mouseDrag(const MouseEvent& e) {
+    if(laneDragSlot>=0) {
+        const auto delta=laneDragY-e.position.y;
+        if(e.getDistanceFromDragStart()>4 && std::abs(delta)>2.f) {
+            proc.setLaneGain(laneDragSlot,jlimit(-36.f,6.f,laneDragDb+delta*.25f));
+            refreshLaneInspector(proc.params().lane);repaint();
+        }
+        return;
+    }
+    if(draggingBag>=0) {
+        const auto& ids=kBagAxes[draggingBag];
+        const auto dock=table::socketNear(e.position,26.f);
+        const auto q=dock>=0?pocketSlots[size_t(dock)]:table::unproject(e.position);
+        proc.set(ids[0],float(q.x));proc.set(ids[1],float(q.y));repaint();
+    } else if(aiming) placeAim(e.position);
+}
+void Editor::mouseUp(const MouseEvent& e) {
+    if(laneDragSlot>=0) {laneDragSlot=-1;return;}
+    if(draggingBag>=0) {draggingBag=-1;return;}
+    if(!aiming) return;
+    aiming=false;
+    if(e.position.getDistanceFrom(aimOrigin)<6.f) return;
+    placeAim(e.position);
+    launch();
+}
+bool Editor::keyPressed(const KeyPress& key) {
+    if(key==KeyPress::spaceKey) return launch();
+    if(key==KeyPress::escapeKey) {proc.stop();return true;}
+    return false;
+}
+void Editor::drawTable(Graphics& g,bool relay) {
+    if(!tableTexture.isValid()) tableTexture=makeTableTexture();
+    g.drawImageAt(tableTexture,0,0);
+    g.saveState();
+    g.reduceClipRegion(frame.expanded(1.f).toNearestInt());
+    int pos=proc.playedSamples.load(), id=proc.audibleClip.load();
+    double t=relay?std::max(0.,double(lastUiCursor)/active->take.rate-active->take.breakAt):
+        active && !active->take.lane.enabled && active->id==id && pos>=0?double(pos)/active->take.rate:-1;
+    const Scene* playback=active?(relay?active->take.breakScene.get():&active->take.scene):nullptr;
+    auto p=proc.params();
+    const double soundTime=t;
+    const bool showImpact=proc.get("impactui")>.5;
+    if(t>=0 && active->take.anchor>0.) t=std::min(t/active->take.anchor,1.)*playback->stop;
+    auto sink=[&](size_t i,V original) {
+        if(t<0||playback->bodies.empty()) return std::make_pair(original,1.f);
+        const auto& scene=*playback;
+        const auto gone=scene.gone[i];
+        if(t<gone) return std::make_pair(original,1.f);
+        const double span=.13*(active->take.anchor>0.?std::max(1.,scene.stop/active->take.anchor):1.);
+        const double f=std::clamp((t-gone)/span,0.,1.);
+        const auto to=scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
+        return std::make_pair(original+(to-original)*f,float(1.-f*f));
+    };
+    const bool moving=t>=0?!playback->bodies.empty():p.rack.enabled;
+    auto cue=moving?breakStart:start;
+    auto ball=t>=0?(moving?ballAt(*playback,0,t):at(*playback,t)):cue;
+    if(moving) {
+        const bool gate=t>=0?playback->hasPrism:p.fill.prism;
+        const bool bag=t>=0?playback->hasPocket:p.fill.pocket;
+        if(gate) {
+            const auto a=view({prismX,prismLow}),b=view({prismX,prismHigh});
+            g.setColour(pink.withAlpha(.25f));g.drawLine(Line<float>(a,b),13.f);
+            g.setColour(pink);g.drawLine(Line<float>(a,b),2.f);
+            word(g,"PRISM",{a.x-26,a.y-21,52,16},9,pink,Justification::centred,true);
+        }
+        if(bag || (t<0 && p.play.call)) {
+            const int called=t>=0?playback->called:p.play.call?p.play.target:-1;
+            const auto& bags=t>=0?playback->bags:p.play.pockets;
+            const Colour tones[]{mint,gold,pink};
+            for(int i=0;i<(called>=0?3:1);++i) {
+                auto q=view(called>=0?bags[size_t(i)]:pocketCenter);
+                const int slot=table::socketNear(q,4.f);
+                const bool docked=slot>=0;
+                const float r=docked?18.f:20.f;
+                auto box=Rectangle<float>(2*r,2*r).withCentre(q);
+                const bool armed=called<0||called==i;
+                auto c=called<0?brass:tones[i];
+                if(!docked) pocketArt(g,q,r,c,armed);
+                else if(armed) {
+                    const auto outline=railMouth(q,slot);
+                    g.setColour(c.withAlpha(.21f));g.strokePath(outline,PathStrokeType(3.5f));
+                    g.setColour(c.withAlpha(.96f));g.strokePath(outline,PathStrokeType(1.25f));
+                }
+                const auto label=called<0?"POCKET":kBagLabels[i];
+                if(docked) {
+                    const auto yy=q.y+((q.y<board.getCentreY())?35.f:-50.f);
+                    word(g,label,{q.x-27,yy,54,16},10,c.withAlpha(armed?1.f:.72f),Justification::centred,true);
+                } else word(g,label,box,10,c.withAlpha(armed?1.f:.66f),Justification::centred,true);
+            }
+        }
+        const auto rack=t>=0?std::vector<Body>{}:setupBreak(p.rack.balls);
+        const auto& balls=t>=0?playback->bodies:rack;
+        for(size_t i=1;i<balls.size();++i) {
+            auto& b=balls[i];const auto where=sink(i,t>=0?ballAt(*playback,i,t):b.p);
+            if(where.second<.04f) continue;
+            const auto q=view(where.first);const auto c=ink[size_t(b.material)];
+            const float r=ballRadiusDraw*where.second;
+            if(t>=0 && showImpact && where.second==1.f) {
+                auto prev=view(ballAt(*playback,i,std::max(0.,t-.052)));
+                g.setColour(c.withAlpha(.37f));g.drawLine(Line<float>(prev,q),2.f);
+            }
+            ballArt(g,q,r,c,int(i));
+        }
+    } else for(size_t i=0;i<pads.size();++i) {
+        const auto& pad=pads[i];auto center=view(pad.p);float rad=float(pad.r)*board.getHeight();
+        auto b=Rectangle<float>(2*rad,2*rad).withCentre(center);
+        auto c=ink[size_t(pad.material)];
+        g.setColour(Colours::black.withAlpha(.33f));g.fillEllipse(b.expanded(4).translated(0,4));
+        g.setGradientFill(ColourGradient(c.withAlpha(.37f),center.x,center.y-rad,slab,center.x,center.y+rad,false));g.fillEllipse(b);
+        g.setColour(c.withAlpha(.84f));g.drawEllipse(b,1.5f);
+        g.setColour(c.withAlpha(.32f));g.drawEllipse(b.reduced(5),1);
+        word(g,String(int(i)+1).paddedLeft('0',2),b,12,c,Justification::centred,true);
+    }
+    if(t<0 || aiming) {
+        auto origin=view(cue);
+        Path ray;ray.startNewSubPath(origin);
+        if(moving) {
+            const double angle=p.angle*pi/180.;
+            ray.lineTo(view(cue+V{std::cos(angle),std::sin(angle)}*1.65));
+        } else {
+            p.shuffle=false;auto guess=trace(p);
+            for(size_t k=1;k<std::min<size_t>(4,guess.points.size());++k) ray.lineTo(view(guess.points[k].p));
+        }
+        g.saveState();g.reduceClipRegion(board.toNearestInt());
+        const float dashed[]{3.f,6.f};Path out;PathStrokeType(1.3f).createDashedStroke(out,ray,dashed,2);
+        g.setColour(chalk.withAlpha(aiming?.84f:.52f));g.fillPath(out);
+        const auto a=p.angle*pi/180.;const auto d=Point<float>(float(cos(a)),float(sin(a)));
+        if(moving && t<0 && draggingBag<0) {
+            const float gap=float(ballRadiusDraw+5.+(aiming?p.power*34.:0.));
+            const auto tip=origin-d*gap, butt=tip-d*120.f;
+            const Point<float> side{-d.y,d.x};
+            g.setColour(Colours::black.withAlpha(.3f));g.drawLine(Line<float>(butt.translated(1,3),tip.translated(1,3)),4.5f);
+            Path cue;cue.startNewSubPath(butt+side*3.f);cue.lineTo(tip+side*1.18f);
+            cue.lineTo(tip-side*1.18f);cue.lineTo(butt-side*3.f);cue.closeSubPath();
+            auto stain=ColourGradient(Colour(0xff553123),butt.x,butt.y,Colour(0xfff5d9a1),tip.x,tip.y,false);
+            stain.addColour(.29,Colour(0xff3b1e13));stain.addColour(.42,Colour(0xffa36c47));
+            g.setGradientFill(stain);g.fillPath(cue);
+            g.setColour(Colour(0xff9cd6c1));g.drawLine(Line<float>(tip-d*5.f,tip),2.f);
+        } else {
+            auto end=origin+d*float(25+p.power*57);
+            g.setColour(chalk.withAlpha(.67f));g.drawArrow(Line<float>(origin,end),1.3f,7,7);
+        }
+        g.restoreState();
+    }
+    if(soundTime>=0 && showImpact) {
+        const auto& list=relay?active->take.breakVisuals:active->take.visuals;
+        const auto lo=std::lower_bound(list.begin(),list.end(),soundTime-.28,[](const auto& e,double t){return e.t<t;});
+        auto it=std::upper_bound(lo,list.end(),soundTime,[](double t,const auto& e){return t<e.t;});
+        int budget=12, inspected=0;
+        while(it!=lo && budget>0 && inspected++<48) {
+            --it;
+            const auto age=soundTime-it->t;
+            if(age>=0 && age<it->life) { impactArt(g,*it,float(age/it->life)); --budget; }
+        }
+    }
+    const auto cueDrop=sink(0,ball);
+    if(cueDrop.second>.04f)
+        ballArt(g,view(cueDrop.first),ballRadiusDraw*cueDrop.second,Colour(0xfff8edcf),-1);
+    if(aiming && !relay) {
+        const Rectangle<float> meter{463.f,467.f,182.f,39.f};
+        g.setColour(Colour(0xff0a231a).withAlpha(.9f));g.fillRoundedRectangle(meter,8.f);
+        g.setColour(brass.withAlpha(.55f));g.drawRoundedRectangle(meter,8.f,1.f);
+        word(g,"CUE FORCE",meter.reduced(11,5).withHeight(13),9.5f,chalk,Justification::centredLeft,true);
+        word(g,String(roundToInt(p.power*100.))+"%",meter.reduced(11,5).withHeight(13),10.f,gold,Justification::centredRight,true);
+        for(int i=0;i<12;++i) {
+            const bool on=double(i)<p.power*12.;
+            g.setColour(on?mint.interpolatedWith(gold,float(i)/11.f):Colour(0xff253e30));
+            g.fillRoundedRectangle(meter.getX()+11.f+13.3f*i,meter.getY()+24.f,10.6f,5.f,1.5f);
+        }
+    }
+    g.restoreState();
+}
+void Editor::drawLane(Graphics& g,const Params& p) {
+    const int cursor=proc.playedSamples.load();
+    const bool showingTake=active && active->take.lane.enabled && active->id==proc.audibleClip.load() && cursor!=-1;
+    const auto& lane=p.lane;
+    const int count=lane.count(), perBeat=int(std::lround(1./lane.beatStep()));
+    const bool sameGrid=showingTake && active->take.lane.count()==count && active->take.lane.division==lane.division;
+    const double time=sameGrid&&cursor>=0?double(cursor)/active->take.rate:-1.;
+    const double bpm=showingTake?active->take.laneBpm:std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
+    const double span=count*lane.beatStep()*60./bpm;
+    auto now=view(laneStart);
+    if(time>=0) now=view(at(active->take.scene,std::min(time,span)));
+    auto end=view(laneEnd);
+    if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
+    g.drawImageAt(laneTexture,0,0);
+    displayTitle(g,"Step Lane",{77,146,195,36},24.f);
+    auto badge=Rectangle<float>(466,155,189,26);
+    g.setColour(Colour(0xff122b22));g.fillRoundedRectangle(badge,8);
+    g.setColour(brass.withAlpha(.40f));g.drawRoundedRectangle(badge,8,1);
+    word(g,fmt(bpm,1)+" BPM  /  "+fmt(count*lane.beatStep(),2)+" BEATS",badge,11,chalk,Justification::centred,true);
+    word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
+    word(g,"DIVISION",{183,178,94,16},10,dim,Justification::centredLeft,true);
+    word(g,"MATERIAL",{275,178,94,16},10,dim,Justification::centredLeft,true);
+    word(g,"SWING",{415,178,66,16},10,dim,Justification::centredLeft,true);
+    const auto hint=lockTool.getToggleState()?"LOCK TOOL ON   /   CLICK A BALL OR REST TO TOGGLE ITS LOCK":
+                 "CLICK TO PLACE / SELECT     SHIFT TO RECOLOUR     RIGHT-CLICK TO ERASE";
+    word(g,hint,{77,228,578,20},10,lockTool.getToggleState()?gold:dim,Justification::centredLeft,true);
+    g.setGradientFill(ColourGradient(Colour(0xff0a1d16),79.f,288.f,Colour(0xff173229),79.f,395.f,false));
+    g.fillRoundedRectangle(79,288,580,107,13);
+    g.setColour(brass.withAlpha(.52f));g.drawRoundedRectangle(79,288,580,107,13,1.f);
+    g.setColour(Colour(0xff0a2017));g.drawRoundedRectangle(81,290,576,103,11,1.f);
+    g.setColour(mint.withAlpha(.30f));g.drawLine(view(laneStart).x,now.y,end.x,now.y,1.f);
+    if(time>=0) {
+        g.setColour(mint.withAlpha(.61f));g.drawLine(view(laneStart).x,now.y,now.x,now.y,2.f);
+    }
+    const auto locks=proc.laneLocks();
+    for(int i=0;i<count;++i) {
+        auto q=view(laneSlot(i,count));
+        const bool locked=(locks&(uint16_t(1)<<i))!=0;
+        const bool replaced=lane.handoff>0 && lane.handoff<=count && i+1>=lane.handoff;
+        if(lane.handoff==i+1) {
+            g.setColour(pink.withAlpha(.70f));g.drawVerticalLine(roundToInt(q.x),291,392);
+            word(g,"BREAK",{q.x-19,290,38,14},9,pink,Justification::centred,true);
+        }
+        if(locked) smallLock(g,q.x,306,gold);
+        if(panel==Panel::cell && i==stepFxIndex) {
+            g.setColour(gold.withAlpha(.43f));g.drawRoundedRectangle(q.x-14.f,315,28,49,8,1);
+        }
+        if(lane.fxMask[size_t(i)]>0) {
+            const auto mask=lane.fxMask[size_t(i)];
+            for(int bit=0;bit<4;++bit) if(mask&(1<<bit))
+                oval(g,{q.x-6.f+4.f*bit,319.f},1.35f,ink[size_t((bit+2)%types)]);
+        }
+        if(i==hoverSlot && !showingTake) {
+            g.setColour((lockTool.getToggleState()?gold:mint).withAlpha(.16f));
+            g.fillRoundedRectangle(q.x-15.f,317,30,43,9);
+        }
+        Graphics::ScopedSaveState fadeSlot(g);
+        if(replaced) {
+            g.reduceClipRegion(Rectangle<int>(int(q.x)-(count==16?16:22),315,count==16?33:45,72));
+            g.beginTransparencyLayer(.32f);
+        }
+        if(i%perBeat==0) {
+            g.setColour(brass.withAlpha(.43f));g.drawVerticalLine(roundToInt(q.x),301,377);
+        }
+        const int v=lane.steps[size_t(i)];
+        const float r=float(6.4+8.4*std::pow(10.,(std::clamp(lane.effectiveGain(i),-36.,6.)-6.)/42.))*(count==16?1.f:1.21f);
+        if(v>0) {
+            const auto c=ink[size_t((v-1)%types)];
+            if(i==selectedLane) {
+                g.setColour(mint.withAlpha(.93f));
+                g.drawEllipse(q.x-r-3,q.y-r-3,2*r+6,2*r+6,1.15f);
+            }
+            ballArt(g,q,r,c,-1);
+            laneNumberBadge(g,q,r,lane.semitones[size_t(i)]);
+        } else {
+            oval(g,q,5.4f,Colour(0xff20382e));g.setColour(dim.withAlpha(.38f));g.drawEllipse(q.x-5,q.y-5,10,10,1.f);
+        }
+        word(g,String(i+1).paddedLeft('0',2),{q.x-15,369,30,15},10,i%perBeat==0?gold:dim,Justification::centred,true);
+        if(replaced) g.endTransparencyLayer();
+    }
+    if(time>=0 && proc.get("impactui")>.5) {
+        const auto& marks=active->take.visuals;
+        int budget=8;
+        for(auto it=marks.rbegin();it!=marks.rend()&&budget>0;++it) {
+            const auto age=time-it->t;
+            if(age>=0 && age<it->life) {impactArt(g,*it,float(age/it->life));--budget;}
+        }
+    }
+    g.setColour(chalk.withAlpha(.31f));g.drawVerticalLine(roundToInt(now.x),281,395);
+    ballArt(g,now,8.5f,chalk,-1);
+    for(int i=0;i<types;++i) {
+        const auto x=79.f+115.f*i;
+        const bool selected=laneBrush.getSelectedId()==i+1;
+        g.setColour(ink[size_t(i)].withAlpha(selected?.19f:.045f));g.fillRoundedRectangle(x-4,423,105,30,7);
+        g.setColour(ink[size_t(i)].withAlpha(selected?.55f:.14f));g.drawRoundedRectangle(x-4,423,105,30,7,1);
+        oval(g,{x+9,438.f},5.f,ink[size_t(i)]);
+        word(g,names[size_t(i)],{x+22,426,86,24},12,selected?light:dim);
+    }
+    g.setColour(line);g.drawHorizontalLine(460,77,651);
+    const auto selected=selectedLane>=0 && selectedLane<count && lane.steps[size_t(selectedLane)]>0;
+    word(g,selected?"BALL / STEP "+String(selectedLane+1).paddedLeft('0',2):"SELECT A BALL",
+         {79,476,133,25},11,selected?mint:dim,Justification::centredLeft,true);
+    word(g,"SEMITONES",{225,466,96,15},9,dim,Justification::centredLeft,true);
+    word(g,"VOLUME",{448,466,96,15},9,dim,Justification::centredLeft,true);
+    word(g,showingTake?"PLAYING CAPTURED PATTERN / EDITS APPLY ON NEXT SHOT":
+         "DRAG A BALL UP / DOWN FOR VOLUME     /     BLANK BALL = ORIGINAL PITCH",
+         {79,514,570,15},9,dim);
+}
+namespace {
+constexpr float drumX=160.f, drumY=258.f, drumWidth=490.f, drumRowH=62.f;
+Rectangle<float> drumCell(int row,int slot,int count) {
+    const float w=drumWidth/count;
+    return {drumX+w*slot, drumY+drumRowH*row,w-3.f,40.f};
+}
+}
+bool Editor::editDrumGrid(Point<float> q,const LaneSettings& lane) {
+    for(int r=0;r<4;++r) for(int i=0;i<lane.count();++i) if(drumCell(r,i,lane.count()).contains(q)) {
+        proc.set(kDrumIds[r],float(lane.drumMasks[size_t(r)]^(uint16_t(1)<<i)));
+        if(!lane.drumsEnabled) proc.set("drumsenabled",1);
+        repaint();return true;
+    }
+    return false;
+}
+void Editor::drawDrums(Graphics& g,const Params& p) {
+    const auto& lane=p.lane;const auto count=lane.count();
+    if(!laneTexture.isValid()) laneTexture=makeLaneTexture();
+    g.drawImageAt(laneTexture,0,0);
+    displayTitle(g,"Drum Rack",{77,146,195,36},24.f);
+    const auto bpm=std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
+    word(g,fmt(bpm,1)+" BPM  /  "+fmt(count*lane.beatStep(),2)+" BEATS",{470,155,179,23},11,chalk,Justification::centredRight,true);
+    word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
+    word(g,"DIVISION",{183,178,94,16},10,dim,Justification::centredLeft,true);
+    word(g,"SWING",{415,178,66,16},10,dim,Justification::centredLeft,true);
+    word(g,lane.drumsEnabled?"CLICK A PAD TO TOGGLE EACH HIT":"DRUM LAYER OFF / CLICK A PAD TO ENABLE",{77,226,565,20},10,lane.drumsEnabled?dim:gold);
+    int play=-1;
+    if(active && active->take.lane.enabled && active->take.lane.drumsEnabled && lastUiCursor>=0 &&
+        active->id==proc.audibleClip.load() && active->take.lane.count()==count) {
+        const auto& last=active->take.lane;
+        const auto t=double(lastUiCursor)/active->take.rate;
+        const auto step=last.beatStep()*60./active->take.laneBpm;
+        if(t<count*step) for(int i=0;i<count;++i) if(t>=step*last.gridIndex(i)) play=i;
+    }
+    const Colour accents[]{gold,pink,mint,ink[0]};
+    for(int row=0;row<4;++row) {
+        const auto c=accents[row];const auto r=drumCell(row,0,count);
+        word(g,kDrumLabels[row],{77,r.getY(),74,r.getHeight()},12,c,Justification::centredLeft,true);
+        for(int i=0;i<count;++i) {
+            const bool on=lane.drumMasks[size_t(row)]&(1u<<i);
+            const auto pad=drumCell(row,i,count);
+            const auto base=on?Colour(0xff213a2b).interpolatedWith(c,lane.drumsEnabled?.34f:.12f):Colour(0xff112b21);
+            g.setColour(base);g.fillRoundedRectangle(pad,6.f);
+            g.setColour(i==play?chalk.withAlpha(.85f):c.withAlpha(on?.65f:i%int(1/lane.beatStep())==0?.30f:.14f));
+            g.drawRoundedRectangle(pad,6.f,1.f);
+            if(on) oval(g,pad.getCentre(),4.f,c.withAlpha(lane.drumsEnabled?1.f:.38f));
+            if(row==3)
+                word(g,String(i+1),pad.withY(pad.getBottom()+1).withHeight(15),9,dim,Justification::centred,true);
+        }
+    }
+    word(g,lane.laneMute?"DRUMS ONLY   /   BALLS AND RELAY MUTED":"DRUMS AND BALLS CAN HIT TOGETHER",{77,518,573,17},10,lane.laneMute?gold:mint);
+}
+void Editor::drawClub(Graphics& g) {
+    card(g,{27,98,687,516},slab);
+    word(g,"01   /   CLUB GAME",{42,103,235,25},13,light,Justification::centredLeft,true);
+    word(g,"MOVE TO AIM / PULL BACK + RELEASE",{308,103,260,25},10,dim,Justification::centredRight,true);
+    if(!tableTexture.isValid()) tableTexture=makeTableTexture();
+    g.drawImageAt(tableTexture,0,0);
+    double time=-1.;
+    if(clubReplay && proc.audibleClip.load()==clubReplay->clip->id && lastUiCursor>=0)
+        time=double(lastUiCursor)/clubReplay->clip->take.rate;
+    const Scene* sc=clubReplay?&clubReplay->clip->take.scene:nullptr;
+    const bool moving=sc&&time>=0&&time<sc->stop;
+    const auto& bodies=moving?sc->bodies:clubView.balls;
+    auto tally=clubView;
+    const bool inShot=clubReplay&&time>=0;
+    if(inShot) {
+        tally=clubReplay->before;++tally.shots;
+        for(const auto& mark:clubReplay->marks) if(mark.t<=time) {
+            tally.score=mark.score;tally.streak=mark.combo;tally.potted=mark.count;
+            tally.bestStreak=std::max(tally.bestStreak,mark.combo);
+        }
+        if(!moving) tally=clubView;
+        if(clubReplay->winTime>=0.) tally.won=time>=clubReplay->winTime;
+    }
+    {
+        Graphics::ScopedSaveState keep(g);
+        g.reduceClipRegion(board.expanded(4.f).toNearestInt());
+        for(size_t i=0;i<bodies.size();++i) {
+            auto q=view(moving?ballAt(*sc,i,time):bodies[i].p);
+            float fade=1.f;
+            if(moving && sc->pocketAt[i]>=0 && time>=sc->gone[i]) {
+                const float sink=float(std::clamp((time-sc->gone[i])/.18,0.,1.));
+                const auto to=view(pocketSlots[size_t(sc->pocketAt[i])]);
+                q=q+(to-q)*sink;fade=1.f-sink;
+            }
+            if(fade<.05f) continue;
+            const auto material=i==0?chalk:ink[size_t(bodies[i].material)];
+            const auto r=(i==0?10.7f:10.f)*fade;
+            ballArt(g,q,r,material,-1);
+            if(i>0 && fade>.55f) laneNumberBadge(g,q,r,bodies[i].label);
+        }
+        if(!moving && !clubView.balls.empty() && !tally.won) {
+            const auto cue=view(clubView.balls[0].p);
+            const auto a=double(clubAngle)*pi/180.;
+            const auto d=Point<float>(float(std::cos(a)),float(std::sin(a)));
+            const float dashed[]{4.f,5.f};
+            Path ray;ray.startNewSubPath(cue+d*12.f);ray.lineTo(cue+d*(135.f+65.f*clubPower));
+            Path broken;PathStrokeType(1.2f).createDashedStroke(broken,ray,dashed,2);
+            g.setColour(chalk.withAlpha(aiming?.83f:.34f));g.fillPath(broken);
+            const auto tip=cue-d*(14.f+(aiming?clubPower*36.f:0.f));
+            const auto butt=tip-d*110.f;
+            g.setGradientFill(ColourGradient(Colour(0xff633a26),butt,Colour(0xfff3ce97),tip,false));
+            g.drawLine(Line<float>(butt,tip),4.f);
+        }
+    }
+    if(inShot && proc.get("impactui")>.5) {
+        int budget=6;
+        for(auto mark=clubReplay->marks.rbegin();mark!=clubReplay->marks.rend() && budget>0;++mark) {
+            const auto age=time-mark->t;
+            if(age<0 || age>.62) continue;
+            const auto q=view(pocketSlots[size_t(mark->slot)]);
+            const auto alpha=float(std::sin(pi*std::min(.94,age/.72)));
+            const auto tint=mark->scratch?pink:gold;
+            oval(g,q,16.f+20.f*float(age),tint.withAlpha(alpha*.13f));
+            auto pos=q+(board.getCentre()-q)*.14f;
+            word(g,(mark->points>0?"+":"")+String(mark->points),{pos.x-37,pos.y-13,74,25},14,
+                tint.withAlpha(alpha),Justification::centred,true);
+            --budget;
+        }
+    }
+    if(tally.won) {
+        card(g,{178,224,382,168},Colour(0xff0e281e).withAlpha(.96f),16);
+        g.setColour(brass);g.drawRoundedRectangle(180,226,378,164,15,1.4f);
+        word(g,"SIX BALLS  /  TABLE CLEARED",{193,240,352,23},13,gold,Justification::centred,true);
+        displayTitle(g,"Final score",{209,272,191,36},27.f);
+        word(g,String(tally.score),{394,268,138,44},34,light,Justification::centredRight,true);
+        word(g,String(tally.shots)+String::fromUTF8(" SHOTS   /   BEST COMBO ×")+String(tally.bestStreak),
+            {195,328,348,24},12,mint,Justification::centred,true);
+        word(g,"NEW RACK TO PLAY AGAIN",{193,361,352,18},10,dim,Justification::centred,true);
+    }
+    card(g,{502,563,194,41},Colour(0xff111d16),9.f);
+    oval(g,{515,583},3.4f,tally.won?gold:mint);
+    word(g,aiming?"FORCE "+String(roundToInt(clubPower*100.f))+"%  /  RELEASE":status,
+        {524,565,163,37},10,light,Justification::centredLeft,true);
+    card(g,{725,98,306,367},slab);
+    word(g,"02   /   SCOREBOARD",{742,106,272,25},13,gold,Justification::centredLeft,true);
+    word(g,"S C O R E",{742,155,272,19},11,dim,Justification::centred,true);
+    word(g,String(tally.score),{735,176,286,76},57,light,Justification::centred,true);
+    g.setColour(brass.withAlpha(.40f));g.drawHorizontalLine(270,744,1012);
+    auto score=[&](String label,String value,int y) {
+        word(g,label,{745.f,float(y),175,33},12,dim);
+        word(g,value,{904.f,float(y),105,33},15,mint,Justification::centredRight,true);
+    };
+    score("BALLS POTTED",String(tally.potted)+" / 6",278);
+    score("COMBO",String::fromUTF8("×")+String(tally.streak),316);
+    score("SHOTS",String(tally.shots),354);
+    score("SESSION BEST",String(proc.clubPersonalBest()),403);
+    card(g,{725,478,306,273},slab);
+    word(g,"03   /   HOUSE RULES",{741,485,270,26},13,gold,Justification::centredLeft,true);
+    word(g,"01   Any ball. Any pocket.",{741,533,274,24},14,light,Justification::centredLeft,true);
+    word(g,"02   First pot +100. Each combo adds 50.",{741,578,274,24},12,dim);
+    word(g,String::fromUTF8("03   Scratch −50 and resets the combo."),{741,620,274,24},12,dim);
+    word(g,"04   No pot breaks the streak.",{741,664,274,24},12,dim);
+    word(g,"GAME AUDIO DOES NOT GO TO THE TAKE TRAY",{741,718,276,17},9,gold);
+    card(g,{27,625,687,126},slab);
+    word(g,"04   /   SIX-BALL CHALLENGE",{43,633,405,25},13,light,Justification::centredLeft,true);
+    static const auto standardRack=newClubRound().balls;
+    for(int i=1;i<=clubBallCount;++i) {
+        const auto start=std::find_if(clubView.balls.begin(),clubView.balls.end(),[&](const auto& ball){return ball.label==i;});
+        const Point<float> q{69.f+43.f*(i-1),699.f};
+        bool present=start!=clubView.balls.end();
+        if(sc&&moving) {
+            const auto found=std::find_if(sc->bodies.begin(),sc->bodies.end(),[&](const auto& ball){return ball.label==i;});
+            present=found!=sc->bodies.end() && sc->gone[size_t(found-sc->bodies.begin())]>time;
+        }
+        if(present) {ballArt(g,q,13.f,ink[size_t(standardRack[size_t(i)].material)],-1);laneNumberBadge(g,q,13.f,i);}
+        else {g.setColour(gold.withAlpha(.40f));g.drawEllipse(q.x-13,q.y-13,26,26,1);}
+    }
+    word(g,String::fromUTF8("BEST COMBO ×")+String(tally.bestStreak),{365,674,310,42},13,gold,Justification::centredRight,true);
+}
+void Editor::paint(Graphics& g) {
+    g.setGradientFill(ColourGradient(Colour(0xff25362b),106.f,-55.f,bg,430.f,415.f,true));
+    g.fillRect(getLocalBounds());
+    const Point<float> crest{48.f,49.f};
+    ballArt(g,crest,22.f,Colour(0xff1f382e),-1);laneNumberBadge(g,crest,22.f,8);
+    oval(g,{61.f,67.f},4.f,brass);
+    displayTitle(g,"Fun Billiards",{84,16,444,46},37.f);
+    word(g,"BILLIARD SEQUENCER   /   COLLISION INSTRUMENT", {86,60,435,19},11,gold,Justification::centredLeft,true);
+    card(g,{481,29,321,45},Colour(0xff131e16),11.f);
+    const auto tempo=proc.tempo();
+    const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;
+    const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.get("bpm"),1)+" BPM";
+    word(g,clubOn?"CLUB ARCADE":tempoLine,{824,31,207,19},12,mint,Justification::centredRight,true);
+    word(g,"v0.16   /   SESSION CAPTURE",{824,53,207,19},10,dim,Justification::centredRight);
+    g.setColour(brass.withAlpha(.64f));g.drawHorizontalLine(87,28,1030);
+    if(clubOn){drawClub(g);return;}
+    card(g,{27,98,687,516},slab);
+    auto p=proc.params();
+    const bool relay=p.lane.enabled && relayShowing;
+    word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   BILLIARD TABLE":"01   /   IMPACT TABLE",{42,103,310,25},13,light,Justification::centredLeft,true);
+    word(g,relay?"PHYSICAL CONTINUATION":p.lane.enabled&&panel==Panel::drums?"PROGRAM DRUMS / PLAY TO CAPTURE":p.lane.enabled?"PLACE BALLS / PLAY TO CAPTURE":p.play.call?"CLICK OR DRAG A POCKET":"PULL BACK + RELEASE",{352,103,216,25},10,dim,Justification::centredRight,true);
+    if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
+    else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
+    const auto lamp=status=="READY"?mint:status.startsWith("PLAYING")?mint:gold;
+    g.setColour(Colour(0xff111d16));g.fillRoundedRectangle(502,563,194,41,9);
+    g.setColour(lamp.withAlpha(.34f));g.drawRoundedRectangle(502,563,194,41,9,1);
+    oval(g,{515.f,583.f},3.4f,lamp);
+    word(g,status,{525,565,163,37},10,light,Justification::centredLeft,true);
+    card(g,{725,98,306,367},slab);
+    if(panel==Panel::drums && p.lane.enabled) {
+        word(g,"DRUM RACK / FOUR LANES",{742,141,272,27},12,gold,Justification::centredLeft,true);
+        word(g,"KIT",{742,236,89,28},11,dim,Justification::centredLeft,true);
+        word(g,"KIT LEVEL",{742,283,89,26},11,dim,Justification::centredLeft,true);
+        word(g,"LAYER WITH THE BALLS OR PLAY DRUMS ALONE.",{742,329,272,20},9,dim);
+        word(g,"SHARED BPM, DIVISION AND SWING.",{742,358,272,20},10,mint);
+        word(g,"PLAY CAPTURES ONE STEREO WAV.",{742,383,272,20},10,dim);
+    } else if(panel==Panel::cell && p.lane.enabled) {
+        const int current=std::clamp(stepFxIndex,0,p.lane.count()-1);
+        const String prefix=p.lane.steps[size_t(current)]>0?"BALL FX":"EMPTY SLOT FX";
+        word(g,prefix,{742,145,136,25},12,gold,Justification::centredLeft,true);
+        word(g,"WET MIX",{742,307,83,24},10,dim,Justification::centredLeft,true);
+        word(g,"REVERSE",{742,345,91,24},10,dim,Justification::centredLeft,true);
+        word(g,"REPEAT, CRUSH AND RING SETTINGS: GLITCH",{742,376,274,18},9,dim);
+        word(g,presetStatus.isEmpty()?"EFFECTS STAY ON THEIR STEP WHEN ROLLING":presetStatus,
+            {742,394,274,18},9,dim);
+    } else if(panel==Panel::play) {
+        String result=p.play.call?"CALL A POCKET / DRAG TO PLACE":"PERFORMANCE / THREE POCKETS";
+        if(active && active->take.scene.called>=0 && !proc.busy.load() && proc.playedSamples.load()==-1)
+            result=String(active->take.scene.sunk?"LANDED: ":"MISSED: ")+kBagLabels[active->take.scene.called];
+        word(g,result,{742,135,274,23},11,mint,Justification::centredLeft,true);
+        word(g,"GROOVE / THREE STRONGEST HITS",{742,239,274,22},10,dim);
+        word(g,p.fill.enabled?"GRACE HITS AND DOWNBEAT STAY PUT":"ENABLE FILL TO BEAT TO USE GROOVE",{742,333,274,19},10,pink);
+        word(g,"FM CARRIERS AND GRAIN RESONANCE ONLY",{742,435,274,18},10,dim);
+    } else if(panel==Panel::fill) {
+        word(g,p.fill.enabled?"LAND ON THE DOWNBEAT":"FREE SHOT",{742,137,274,26},12,p.fill.enabled?mint:dim,Justification::centredLeft,true);
+        word(g,p.rack.enabled?"TABLE TOYS / AFFECT THE NEXT SHOT":"SWITCH ON MOVING TABLE FOR TOYS",{742,355,277,22},10,dim);
+        word(g,"REROLL KEEPS THE LAST TRAJECTORY",{742,379,277,16},10,pink);
+    } else if(panel==Panel::rack) {
+        String caption=p.rack.enabled?String(p.rack.balls)+" BALLS + CUE":"FIXED PADS  /  LOAD THE RACK";
+        word(g,caption,{741,137,275,24},12,p.rack.enabled?mint:dim,Justification::centredLeft,true);
+        const char* desc[]{"Two materials layered at each contact.","Each hit's envelope modulates the other.","Multiply both hits for inharmonic tones.","Each hit drives the other's resonator pitch."};
+        word(g,desc[std::clamp(p.rack.mode,0,3)],{741,350,277,19},11,pink);
+        word(g,"Cross effects apply to ball-on-ball hits.",{741,374,277,16},10,dim);
+    } else if(panel==Panel::glitch) {
+        auto fx=p.glitch;
+        String summary=(fx.enabled()?"ARMED  /  ":"BYPASSED  /  ")+fmt(fx.bpm,1)+" BPM";
+        word(g,summary,{741,139,230,25},12,fx.enabled()?pink:dim,Justification::centredLeft,true);
+        word(g,"REVERSE TIMING",{741,395,100,20},10,dim);
+    } else if(p.lane.enabled) {
+        word(g,"TEMPO / LOOP",{741,139,274,25},12,mint,Justification::centredLeft,true);
+        word(g,p.sync?"STARTS ON THE NEXT BEAT IF THE HOST IS PLAYING.":"PLAY AT THE MANUAL BPM BELOW.",{741,190,274,23},10,dim);
+        word(g,"LOOPS UNTIL YOU PRESS STOP.",{741,218,274,23},10,dim);
+        word(g,"GLITCH AND SOUND BANK APPLY TO THE LANE.",{741,253,274,23},10,pink);
+        const bool hasBreak=p.lane.handoff>0 && p.lane.handoff<=p.lane.count();
+        word(g,hasBreak?"RELAY: GRID HANDS OFF TO THE PHYSICAL RACK.":"BREAK @ SENDS THE CUE INTO THE RACK.",
+             {741,280,274,23},10,hasBreak?gold:dim);
+        word(g,"TEMPO IS CAPTURED WHEN YOU PRESS PLAY.",{741,330,274,23},10,dim);
+        if(p.lane.handoff>p.lane.count())
+            word(g,"BREAK STEP IS OUTSIDE THIS GRID.",{741,356,274,22},10,gold);
+    } else {
+        String mode=p.sync?(proc.tempo()>0?"HOST ":"MANUAL ")+fmt(p.bpm,1)+" BPM":"FREE RUN  /  NO GRID";
+        word(g,mode,{741,139,198,25},12,mint,Justification::centredLeft,true);
+        if(p.glitch.enabled()) word(g,"FX ARMED",{929,139,86,25},11,pink,Justification::centredRight,true);
+    }
+    card(g,{725,478,306,273},slab);
+    word(g,"03   /   SAMPLE RACK",{741,485,145,26},13,light,Justification::centredLeft,true);
+    for(int i=0;i<types;++i) {
+        const int y=527+i*41;
+        const auto colour=ink[size_t(i)];
+        auto row=Rectangle<float>(736,float(y)-10,284,36);
+        g.setColour(colour.withAlpha(dropMaterial==i?.20f:.055f));g.fillRoundedRectangle(row,7);
+        g.setColour(colour.withAlpha(dropMaterial==i?.82f:.16f));g.drawRoundedRectangle(row,7,1);
+        g.setColour(colour);g.fillRoundedRectangle(740.f,float(y)-4,2.4f,24,1.2f);
+        word(g,names[size_t(i)],{755.f,float(y)-3,128,15},12,light,Justification::centredLeft,true);
+        word(g,dropMaterial==i?"Release to replace sample":captions[size_t(i)],{755.f,float(y)+11,128,16},10,dim);
+    }
+    if(p.palette==3) word(g,"ELECTRONIC LAYER",{741,727,147,16},10,dim);
+    else word(g,"90 FACTORY VOICES  /  DROP FILE ON A ROW",{741,728,277,15},10,dim);
+    card(g,{27,625,687,126},slab);
+    word(g,"04   /   TAKE TRAY",{42,630,210,25},13,light,Justification::centredLeft,true);
+    word(g,"24-BIT WAV  /  THIS SESSION",{407,630,213,25},10,dim,Justification::centredRight,true);
+    if(captures.empty()) {
+        g.setColour(line);g.drawRoundedRectangle(42,662,645,73,8,1);
+        word(g,"Your recordings land here",{56,672,405,27},15,light,Justification::centredLeft,true);
+        word(g,"Play or fire once, then preview or drag the WAV out.",{56,701,601,21},11,dim);
+        return;
+    }
+    for(int i=0;i<3;++i) {
+        auto* item=row(i);if(!item) break;
+        float y=659.f+29.f*i;
+        auto& c=*item;
+        const bool current=previews[size_t(i)].getToggleState() || (lastUiCursor>=0 && proc.audibleClip.load()==c.id);
+        g.setColour(current?Colour(0xff2a4534):Colour(0xff152019));g.fillRoundedRectangle(40,y+1,649,27,5);
+        if(takeArrival>=0. && page==0 && i==0) {
+            const auto t=float(jlimit(0.,1.,(Time::getMillisecondCounterHiRes()-takeArrival)/430.));
+            const float lightUp=1.f-t;
+            const float stripeX=43.f+std::pow(t,.51f)*643.f;
+            g.setGradientFill(ColourGradient(gold.withAlpha(.16f*lightUp),stripeX,y+13.f,
+                              gold.withAlpha(0.f),stripeX-108.f,y+13.f,true));
+            g.fillRoundedRectangle(41,y+1,646,26,5);
+            g.setColour(gold.withAlpha(.76f*lightUp));g.drawRoundedRectangle(41,y+1,646,26,5,1.f);
+        }
+        g.setColour(line);g.drawHorizontalLine(roundToInt(y),43,682);
+        word(g,"TAKE "+String(c.id).paddedLeft('0',2),{44,y+1,90,24},11,mint,Justification::centredLeft,true);
+        const bool trimmed=proc.get("exportstart")>.5 && c.trimSeconds>0.;
+        const auto caption=trimmed?fmt(c.seconds-c.trimSeconds,2)+"s / −"+String(roundToInt(c.trimSeconds*1000.))+"ms":
+                                   fmt(c.seconds,2)+"s / "+String(c.hits)+" hits";
+        word(g,caption,{369,y+1,119,24},11,dim,Justification::centredRight);
+        auto& wave=c.wave;g.setColour(mint.withAlpha(.68f));
+        for(size_t k=0;k<wave.size();++k) {float h=std::max(.55f,std::sqrt(wave[k])*17.f), x=133.f+float(k)*1.61f;g.drawLine(x,y+13-h,x,y+13+h,1);}
+    }
+}
+}

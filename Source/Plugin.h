@@ -1,0 +1,149 @@
+#pragma once
+#include <juce_audio_utils/juce_audio_utils.h>
+#include "Engine.h"
+#include "ClubGame.h"
+#include <optional>
+
+namespace rb {
+inline constexpr const char* kGlitchIds[]={"stutter","reverse","crush","ring","fxmix","chance","repeats","fxstep","crushamt","ringhz"};
+inline constexpr const char* kBreakIds[]={"breaktable","balls","couple","coupleamt","friction"};
+inline constexpr const char* kCouplingLabels[]={"Mix","AM","Ring","FM"};
+inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y"};
+inline constexpr const char* kGrooveLabels[]={"Natural","Syncopation","Triplet","Swing"};
+inline constexpr const char* kNoteLabels[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
+inline constexpr const char* kScaleLabels[]={"Root + Fifth","Major","Natural Minor","Minor Pentatonic"};
+inline constexpr const char* kBagLabels[]={"CUT","RING","SUCK"};
+inline constexpr const char* kBagAxes[3][2]={{"bag0x","bag0y"},{"bag1x","bag1y"},{"bag2x","bag2y"}};
+inline constexpr const char* kFillIds[]={"fill","accent","glass","prism","pocket","fillbeats","density"};
+inline constexpr const char* kFillLabels[]={"1/2 beat","1 beat","2 beats","4 beats"};
+inline constexpr const char* kLaneStepIds[]={"lane01","lane02","lane03","lane04","lane05","lane06","lane07","lane08",
+    "lane09","lane10","lane11","lane12","lane13","lane14","lane15","lane16"};
+inline constexpr const char* kLanePitchIds[]={"lanepitch01","lanepitch02","lanepitch03","lanepitch04","lanepitch05","lanepitch06","lanepitch07","lanepitch08","lanepitch09","lanepitch10","lanepitch11","lanepitch12","lanepitch13","lanepitch14","lanepitch15","lanepitch16"};
+inline constexpr const char* kLaneGainIds[]={"lanegain01","lanegain02","lanegain03","lanegain04","lanegain05","lanegain06","lanegain07","lanegain08","lanegain09","lanegain10","lanegain11","lanegain12","lanegain13","lanegain14","lanegain15","lanegain16"};
+inline constexpr const char* kLaneFxIds[]={"lanefx01","lanefx02","lanefx03","lanefx04","lanefx05","lanefx06","lanefx07","lanefx08","lanefx09","lanefx10","lanefx11","lanefx12","lanefx13","lanefx14","lanefx15","lanefx16"};
+inline constexpr const char* kLaneMixIds[]={"lanemix01","lanemix02","lanemix03","lanemix04","lanemix05","lanemix06","lanemix07","lanemix08","lanemix09","lanemix10","lanemix11","lanemix12","lanemix13","lanemix14","lanemix15","lanemix16"};
+inline constexpr const char* kLaneReverseIds[]={"lanerev01","lanerev02","lanerev03","lanerev04","lanerev05","lanerev06","lanerev07","lanerev08","lanerev09","lanerev10","lanerev11","lanerev12","lanerev13","lanerev14","lanerev15","lanerev16"};
+inline constexpr const char* kDrumIds[]{"drumkick","drumsnare","drumhat","drumpercussion"};
+inline constexpr const char* kDrumLabels[]{"KICK","SNARE","HAT","PERC"};
+inline constexpr const char* kLaneDivisionLabels[]={"1/8","1/16","1/32"};
+inline constexpr const char* kStepLabels[]={"1/8","1/16","1/32","1/64","1/128"};
+struct Clip {
+    Take take;
+    juce::File file;
+    int id=0;
+    bool sync=true;
+    uint64_t playGeneration=0;
+    juce::File trimmedFile;
+    size_t trimmedSamples=0;
+    size_t loopSamples=0;
+    std::array<std::vector<float>,2> loopAudio;
+};
+struct ClubReplay {
+    std::shared_ptr<const Clip> clip;
+    ClubRound before,after;
+    std::vector<ClubMark> marks;
+    double winTime=-1.;
+};
+struct Capture {
+    juce::File file;
+    int id=0, hits=0;
+    double seconds=0;
+    std::array<float,144> wave{};
+    juce::File trimmedFile;
+    double trimSeconds=0;
+    juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
+};
+class Processor final : public juce::AudioProcessor {
+public:
+    Processor();
+    ~Processor() override;
+    static juce::AudioProcessorValueTreeState::ParameterLayout layout();
+    juce::AudioProcessorValueTreeState state;
+    bool fire(bool random, uint32_t seed=0, bool reroll=false);
+    bool powerBreak();
+    bool shootClub(double angle,double power);
+    bool canShootClub() const;
+    bool resetClub();
+    ClubRound currentClub() const {juce::ScopedLock l(meta);return club;}
+    int clubPersonalBest() const {juce::ScopedLock l(meta);return clubBest;}
+    std::shared_ptr<const ClubReplay> latestClub() const {juce::ScopedLock l(meta);return clubReplay;}
+
+    bool rollPattern(uint32_t seed,int face);
+    bool loadFactoryLane(int index);
+    juce::String serialiseLanePreset() const;
+    bool loadLanePreset(const juce::String& xml);
+    bool undoRoll();
+    bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
+    void toggleLaneLock(int i);
+    uint16_t laneLocks() const {return uint16_t(get("lanelocks"));}
+    void setLaneGain(int slot,float db);
+    void clearLaneSlot(int slot);
+    void stop();
+    bool toggleTakePreview(int id);
+    int previewingTake() const {return previewTake.load();}
+    void toggleMaterialPreview(int material);
+    int previewingMaterial() const {return previewMaterial.load();}
+    void loadSample(int material, juce::File);
+    juce::String materialLabel(int m) const;
+    juce::String errorText() const { juce::ScopedLock l(meta); return error; }
+    std::shared_ptr<const Clip> latest() const;
+    std::vector<Capture> history() const;
+    std::atomic<bool> busy{false};
+    std::atomic<int> audibleClip{0}, playedSamples{-1};
+    double tempo() const { return hostBpm.load(); }
+    double get(const char* id) const { return state.getRawParameterValue(id)->load(); }
+    void set(const char* id,float v);
+    Params params() const;
+    void prepareToPlay(double, int) override;
+    void releaseResources() override;
+    bool isBusesLayoutSupported(const BusesLayout&) const override;
+    void processBlock(juce::AudioBuffer<float>&,juce::MidiBuffer&) override;
+    using AudioProcessor::processBlock;
+    juce::AudioProcessorEditor* createEditor() override;
+    bool hasEditor() const override {return true;}
+    const juce::String getName() const override {return "Fun Billiards";}
+    bool acceptsMidi() const override {return false;}
+    bool producesMidi() const override {return false;}
+    bool isMidiEffect() const override {return false;}
+    double getTailLengthSeconds() const override {return 19;}
+    int getNumPrograms() override {return 1;}
+    int getCurrentProgram() override {return 0;}
+    void setCurrentProgram(int) override {}
+    const juce::String getProgramName(int) override {return {};}
+    void changeProgramName(int,const juce::String&) override {}
+    void getStateInformation(juce::MemoryBlock&) override;
+    void setStateInformation(const void*,int) override;
+private:
+    const std::atomic<float>* const stepLaneEnabled;
+    Bank bank{}, synthBank{}, textureBank{};
+    Custom imported{};
+    mutable juce::CriticalSection meta;
+    std::array<juce::File,types> paths{};
+    juce::String error;
+    std::shared_ptr<const Clip> lastClip;
+    std::vector<Capture> captures;
+    std::optional<LaneSettings> laneUndo;
+    ClubRound club=newClubRound();
+    std::shared_ptr<const ClubReplay> clubReplay;
+    int clubSerial=0,clubBest=0;
+    void applyLaneRoll(const LaneSettings&,const LaneSettings&,int count);
+    juce::File session;
+    juce::ThreadPool pool{1};
+    std::atomic<double> hostRate{48000}, hostBpm{0};
+    int serial=0;
+    juce::SpinLock audioGate;
+    std::shared_ptr<const Clip> next; // owned and modified only off the audio thread
+    const Clip* active=nullptr; // protected by audioGate; lifetime pinned in next
+    bool playPending=false;
+    double cursor=0, boundary=-1, previousPpq=0, queuedTempo=0;
+    bool queued=false;
+    std::atomic<uint64_t> playGeneration{0};
+    std::atomic<int> previewTake{0};
+    std::atomic<uint64_t> materialPreviewGeneration{0};
+    std::atomic<int> previewMaterial{-1};
+    Ref materialPreview; // retained off the audio thread under audioGate
+    double materialCursor=0.;
+    void mixMaterialPreview(juce::AudioBuffer<float>&,double);
+    void publishPlayback(std::shared_ptr<const Clip>,int previewId=0);
+};
+}

@@ -1,0 +1,728 @@
+#include "Plugin.h"
+#include "Editor.h"
+#include "SelectiveDice.h"
+#include "CaptureStart.h"
+#include "LanePresets.h"
+#include <limits>
+#include <sstream>
+#include <locale>
+
+namespace rb {
+using namespace juce;
+AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
+    AudioProcessorValueTreeState::ParameterLayout l;
+    auto f=[&](const char* id,const char* title,float a,float b,float step,float value) {
+        l.add(std::make_unique<AudioParameterFloat>(ParameterID{id,1},title,NormalisableRange<float>(a,b,step),value));
+    };
+    f("angle","Angle",-180,180,1,-21); f("power","Force",.04f,1,.01f,.70f);
+    f("speed","Speed",.45f,2.5f,.01f,1.18f); f("elastic","Elasticity",.42f,.94f,.01f,.75f);
+    f("pitch","Pitch fall (semitones)",-24,12,.1f,-7);
+    f("volume","Volume decay",0,1,.01f,.53f); f("dark","High decay",0,1,.01f,.55f);
+    f("bpm","Manual BPM",40,240,1,120);
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"sync",1},"Sync to tempo",true));
+    l.add(std::make_unique<AudioParameterBool>(ParameterID{"shuffle",1},"Shuffle materials",false));
+    using B=AudioParameterBool;
+    l.add(std::make_unique<B>(ParameterID{"stutter",1},"Stutter",false));
+    l.add(std::make_unique<B>(ParameterID{"reverse",1},"Reverse",false));
+    l.add(std::make_unique<B>(ParameterID{"crush",1},"Bit Crush",false));
+    l.add(std::make_unique<B>(ParameterID{"ring",1},"Ring Mod",false));
+    f("fxmix","Glitch Mix",0,1,.01f,.78f);
+    f("chance","Glitch Chance",0,1,.01f,.80f);
+    f("repeats","Stutter Repeats",2,8,1,4);
+    f("crushamt","Crush Intensity",0,1,.01f,.66f);
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"ringhz",1},"Ring Frequency",
+      NormalisableRange<float>(30,3200,1,.47f),360));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fxstep",1},"Repeat Step",
+      StringArray{kStepLabels[0],kStepLabels[1],kStepLabels[2],kStepLabels[3],kStepLabels[4]},2));
+    l.add(std::make_unique<B>(ParameterID{"breaktable",1},"Break table",false));
+    f("balls","Rack balls",3,21,1,15);
+    f("coupleamt","Collision effect depth",0,1,.01f,.72f);
+    f("friction","Rolling friction",.25f,2.5f,.01f,.69f);
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"couple",1},"Ball collision sound",
+      StringArray{kCouplingLabels[0],kCouplingLabels[1],kCouplingLabels[2],kCouplingLabels[3]},0));
+    l.add(std::make_unique<B>(ParameterID{"fill",1},"Fill to Beat",false));
+    l.add(std::make_unique<B>(ParameterID{"accent",1},"Accent shaping",false));
+    l.add(std::make_unique<B>(ParameterID{"glass",1},"Glass Suck-In",false));
+    l.add(std::make_unique<B>(ParameterID{"prism",1},"Prism Gate",false));
+    l.add(std::make_unique<B>(ParameterID{"pocket",1},"Capture Pocket",false));
+    f("density","Fill hit budget",2,16,1,7);
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fillbeats",1},"Fill lead-in",
+      StringArray{kFillLabels[0],kFillLabels[1],kFillLabels[2],kFillLabels[3]},1));
+    l.add(std::make_unique<B>(ParameterID{"callpocket",1},"Call Your Pocket",false));
+    l.add(std::make_unique<B>(ParameterID{"keymode",1},"Tune tonal layers",false));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"target",1},"Called pocket",
+      StringArray{kBagLabels[0],kBagLabels[1],kBagLabels[2]},1));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"groove",1},"Groove",
+      StringArray{kGrooveLabels[0],kGrooveLabels[1],kGrooveLabels[2],kGrooveLabels[3]},0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"keyroot",1},"Key root",
+      StringArray{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"},0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"keyscale",1},"Key scale",
+      StringArray{kScaleLabels[0],kScaleLabels[1],kScaleLabels[2],kScaleLabels[3]},0));
+    f("groovemix","Groove strength",0,1,.01f,.70f);
+    constexpr const char* axesTitles[3][2]={{"Cut pocket X","Cut pocket Y"},{"Ring pocket X","Ring pocket Y"},{"Suck pocket X","Suck pocket Y"}};
+    for(int i=0;i<3;++i) {
+        f(kBagAxes[i][0],axesTitles[i][0],.028f,float(width-.028),.001f,float(pocketDefaults[size_t(i)].x));
+        f(kBagAxes[i][1],axesTitles[i][1],.028f,float(height-.028),.001f,float(pocketDefaults[size_t(i)].y));
+    }
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"palette",1},"Sound palette",
+        StringArray{paletteNames[0],paletteNames[1],paletteNames[2],paletteNames[3]},0));
+    f("palblend","Hybrid layer",0,1,.01f,.62f);
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"revstyle",1},"Reverse timing",
+        StringArray{"After Hit","Suck-In"},0));
+    l.add(std::make_unique<B>(ParameterID{"impactui",1},"Impact visuals",true));
+    l.add(std::make_unique<B>(ParameterID{"steplane",1},"Step Lane mode",false));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanecount",1},"Lane step count",StringArray{"8 Steps","16 Steps"},1));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanediv",1},"Lane note division",
+        StringArray{kLaneDivisionLabels[0],kLaneDivisionLabels[1],kLaneDivisionLabels[2]},1));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanetone",1},"Lane sample variation",0,65535,0));
+    StringArray laneVoices{"Rest"};
+    for(auto* name:names) laneVoices.add(name);
+    for(auto* name:names) laneVoices.add(String(name)+" Accent");
+    f("laneswing","Lane swing",50,75,1,50);
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanelocks",1},"Lane lock mask",0,65535,0));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanehandoff",1},"Lane break at step",0,16,0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"laneroll",1},"Dice scope",
+        StringArray{"Rhythm + Material","Material Only","Rhythm Only"},0));
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"exportstart",1},"Export start",
+        StringArray{"Keep Grid Start","Trim to First Sound"},0));
+    l.add(std::make_unique<B>(ParameterID{"drumsenabled",1},"Drum layer",false));
+    l.add(std::make_unique<B>(ParameterID{"lanemute",1},"Mute billiards layer",false));
+    StringArray kitNames;for(auto* name:drumKitNames) kitNames.add(name);
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"drumkit",1},"Drum kit",kitNames,0));
+    f("drumlevel","Drum level",0,1,.01f,.82f);
+    for(int i=0;i<4;++i)
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{kDrumIds[i],1},String("Drum row ")+kDrumLabels[i],0,65535,0));
+    const LaneSettings initial;
+    for(int i=0;i<16;++i)
+        l.add(std::make_unique<AudioParameterChoice>(ParameterID{kLaneStepIds[i],1},"Lane Step "+String(i+1),laneVoices,initial.steps[size_t(i)]));
+    for(int i=0;i<16;++i) {
+        const auto title="Lane Step "+String(i+1);
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{kLanePitchIds[i],1},title+" Pitch",-48,48,0));
+        l.add(std::make_unique<AudioParameterFloat>(ParameterID{kLaneGainIds[i],1},title+" Gain",NormalisableRange<float>(-36.f,6.f,.1f),0.f));
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{kLaneFxIds[i],1},title+" FX mask",-1,15,-1));
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{kLaneMixIds[i],1},title+" Wet mix",-1,100,-1));
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{kLaneReverseIds[i],1},title+" Reverse timing",-1,1,-1));
+    }
+    return l;
+}
+Processor::Processor()
+  :AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)),
+   state(*this,nullptr,"Ricochet",layout()),
+   stepLaneEnabled(state.getRawParameterValue("steplane")) {
+    session=File::getSpecialLocation(File::tempDirectory).getChildFile("FunBilliards-"+Uuid().toString());
+    session.createDirectory();
+    pool.addJob([this] {bank=makeBank();synthBank=makeAlternateBank(false);textureBank=makeAlternateBank(true);});
+}
+Processor::~Processor() {
+    pool.removeAllJobs(true,-1);
+    session.deleteRecursively();
+}
+std::shared_ptr<const Clip> Processor::latest() const {ScopedLock l(meta); return lastClip;}
+std::vector<Capture> Processor::history() const {ScopedLock l(meta); return captures;}
+void Processor::stop() {
+    const SpinLock::ScopedLockType lock(audioGate);
+    playGeneration.fetch_add(1);
+    previewTake.store(0);
+    materialPreviewGeneration.fetch_add(1);
+    previewMaterial.store(-1);
+}
+void Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId) {
+    const SpinLock::ScopedLockType lock(audioGate);
+    if(clip->playGeneration!=playGeneration.load()) return;
+    next.swap(clip);
+    active=nullptr;
+    playPending=true;
+    playedSamples.store(-1);
+    previewTake.store(previewId);
+}
+bool Processor::toggleTakePreview(int id) {
+    File file;
+    uint64_t generation;
+    {
+        const ScopedLock metadataLock(meta);
+        const auto capture=std::find_if(captures.begin(),captures.end(),[id](const Capture& c){return c.id==id;});
+        if(capture==captures.end()) return false;
+        file=capture->exportFile(get("exportstart")>.5);
+        {
+            const SpinLock::ScopedLockType lock(audioGate);
+            const bool stopping=previewTake.load()==id;
+            if(!stopping && file==File{}) return false;
+            generation=playGeneration.fetch_add(1)+1;
+            previewTake.store(stopping?0:id);
+            if(stopping) return true;
+        }
+        error.clear();
+    }
+    pool.addJob([this,id,file,generation] {
+        if(generation!=playGeneration.load()) return;
+        WavAudioFormat wav;
+        auto stream=file.createInputStream();
+        std::unique_ptr<AudioFormatReader> reader(stream?wav.createReaderFor(stream.release(),true):nullptr);
+        if(reader && reader->numChannels==2 && std::isfinite(reader->sampleRate) && reader->sampleRate>0 &&
+           reader->lengthInSamples>0 && reader->lengthInSamples<=std::numeric_limits<int>::max()) {
+            const int length=int(reader->lengthInSamples);
+            auto clip=std::make_shared<Clip>();
+            clip->sync=false;
+            clip->playGeneration=generation;
+            // Leave the clip ID at zero so auditioning does not animate the table or lane.
+            clip->take.rate=reader->sampleRate;
+            clip->take.left.resize(size_t(length));
+            clip->take.right.resize(size_t(length));
+            float* channels[]{clip->take.left.data(),clip->take.right.data()};
+            if(reader->read(channels,2,0,length)) {
+                publishPlayback(std::move(clip),id);
+                return;
+            }
+        }
+        auto message="Could not preview Take "+String(id).paddedLeft('0',2)+".";
+        const ScopedLock metadataLock(meta);
+        const SpinLock::ScopedLockType audioLock(audioGate);
+        if(generation==playGeneration.load()) {
+            previewTake.store(0);
+            error=std::move(message);
+        }
+    });
+    return true;
+}
+void Processor::toggleMaterialPreview(int material) {
+    if(material<0 || material>=types) return;
+    uint64_t generation;
+    Ref previous;
+    {
+        const SpinLock::ScopedLockType lock(audioGate);
+        const bool stopping=previewMaterial.load()==material;
+        generation=materialPreviewGeneration.fetch_add(1)+1;
+        previewMaterial.store(stopping?-1:material);
+        previous.swap(materialPreview);
+        materialCursor=0.;
+        if(stopping) return;
+    }
+    const int palette=int(get("palette"));
+    const int tone=get("steplane")>.5?int(get("lanetone")):0;
+    const auto blend=get("palblend");
+    pool.addJob([this,material,generation,palette,tone,blend] {
+        if(generation!=materialPreviewGeneration.load()) return;
+        const auto m=size_t(material);
+        auto sample=imported[m];
+        if(!sample) {
+            const auto variant=size_t(laneVariant(tone,material));
+            sample=factoryVoice(bank,&synthBank,&textureBank,m,variant,palette);
+            if(palette==3 && blend>0. && sample) {
+                const auto& layer=(laneUsesSynthLayer(tone,m)?synthBank:textureBank)[m][variant];
+                if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
+            }
+        }
+        const SpinLock::ScopedLockType lock(audioGate);
+        if(generation!=materialPreviewGeneration.load()) return;
+        if(!sample || sample->left.empty()) {
+            previewMaterial.store(-1);
+            return;
+        }
+        materialPreview=std::move(sample);
+    });
+}
+String Processor::materialLabel(int m) const {
+    ScopedLock l(meta);
+    if(paths[size_t(m)]!=File{}) return paths[size_t(m)].getFileName();
+    switch(int(get("palette"))) {
+        case 1:return synthNames[size_t(m)];
+        case 2:return textureNames[size_t(m)];
+        case 3:return "Material + electronic layer";
+        default:return "6 factory material hits";
+    }
+}
+void Processor::set(const char* id,float v) {
+    if(auto* param=state.getParameter(id)) {
+        param->beginChangeGesture();
+        param->setValueNotifyingHost(param->convertTo0to1(v));
+        param->endChangeGesture();
+    }
+}
+Params Processor::params() const {
+    Params p;
+    p.angle=get("angle");p.power=get("power");p.speed=get("speed");p.elasticity=get("elastic");
+    p.pitch=get("pitch");p.volume=get("volume");p.dark=get("dark");p.sync=get("sync")>.5;
+    p.shuffle=get("shuffle")>.5; p.bpm=tempo()>0?tempo():get("bpm");
+    auto& fx=p.glitch;
+    fx.stutter=get("stutter")>.5;fx.reverse=get("reverse")>.5;fx.crush=get("crush")>.5;fx.ring=get("ring")>.5;
+    fx.mix=get("fxmix");fx.chance=get("chance");fx.repeats=int(get("repeats"));fx.step=int(get("fxstep"));
+    fx.reverseLead=get("revstyle")>.5;fx.crushAmount=get("crushamt");fx.ringHz=get("ringhz");fx.bpm=p.sync?p.bpm:get("bpm");
+    p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(get("balls"));p.rack.mode=int(get("couple"));
+    p.rack.depth=get("coupleamt");p.rack.friction=get("friction");
+    p.fill.enabled=get("fill")>.5;p.fill.accent=get("accent")>.5;p.fill.glass=get("glass")>.5;
+    p.fill.prism=get("prism")>.5;p.fill.pocket=get("pocket")>.5;
+    p.fill.division=int(get("fillbeats"));p.fill.density=int(get("density"));
+    p.play.call=get("callpocket")>.5;p.play.target=int(get("target"));
+    p.play.groove=int(get("groove"));p.play.strength=get("groovemix");
+    p.play.key=get("keymode")>.5;p.play.root=int(get("keyroot"));p.play.scale=int(get("keyscale"));
+    for(int i=0;i<3;++i) p.play.pockets[size_t(i)]={get(kBagAxes[i][0]),get(kBagAxes[i][1])};
+    p.palette=int(get("palette"));p.paletteMix=get("palblend");
+    p.lane.enabled=get("steplane")>.5;
+    p.lane.length=get("lanecount")>.5?16:8;
+    p.lane.division=int(get("lanediv"));
+    p.lane.tone=int(get("lanetone"));
+    p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));
+    p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
+    p.lane.drumKit=int(get("drumkit"));p.lane.drumLevel=get("drumlevel");
+    if(p.lane.enabled) for(int i=0;i<4;++i) p.lane.drumMasks[size_t(i)]=uint16_t(get(kDrumIds[i]));
+    if(p.lane.enabled)
+        for(int i=0;i<16;++i) {
+            p.lane.steps[size_t(i)]=int(get(kLaneStepIds[i]));
+            p.lane.semitones[size_t(i)]=int(get(kLanePitchIds[i]));
+            p.lane.gainDb[size_t(i)]=get(kLaneGainIds[i]);
+            p.lane.fxMask[size_t(i)]=int(get(kLaneFxIds[i]));
+            p.lane.fxMix[size_t(i)]=int(get(kLaneMixIds[i]));
+            p.lane.fxReverse[size_t(i)]=int(get(kLaneReverseIds[i]));
+        }
+    return p;
+}
+namespace {
+template<class F> void forEachLanePresetDrumId(F&& f) {
+    for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
+    for(auto* id:kDrumIds) f(id);
+}
+template<class F> void forEachLanePresetId(F&& f) {
+    for(const auto* id:{"lanecount","lanediv","laneswing","lanetone","lanelocks","laneroll","lanehandoff","palette","palblend","revstyle"}) f(id);
+    for(auto* id:kGlitchIds) f(id);
+    for(int i=0;i<16;++i) {
+        f(kLaneStepIds[i]);f(kLanePitchIds[i]);f(kLaneGainIds[i]);
+        f(kLaneFxIds[i]);f(kLaneMixIds[i]);f(kLaneReverseIds[i]);
+    }
+}
+}
+bool Processor::loadFactoryLane(int index) {
+    if(index<0 || index>=int(std::size(factoryLaneNames))) return false;
+    const auto patch=factoryLane(size_t(index));
+    const auto& lane=patch.lane;const auto& fx=patch.fx;
+    set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
+    set("laneswing",float(lane.swing));set("lanehandoff",float(lane.handoff));
+    set("drumsenabled",patch.drums);set("lanemute",patch.laneMute);
+    set("drumkit",float(patch.kit));set("drumlevel",.82f);
+    for(int i=0;i<4;++i) set(kDrumIds[i],float(patch.drumMasks[size_t(i)]));
+    set("lanelocks",0);set("lanetone",0);set("laneroll",0);set("palette",float(patch.palette));set("palblend",.62f);
+    set("stutter",fx.stutter);set("reverse",fx.reverse);set("crush",fx.crush);set("ring",fx.ring);
+    set("fxmix",float(fx.mix));set("chance",float(fx.chance));
+    set("fxstep",float(fx.step));set("repeats",float(fx.repeats));
+    set("crushamt",float(fx.crushAmount));set("ringhz",float(fx.ringHz));set("revstyle",fx.reverseLead);
+    for(int i=0;i<16;++i) {
+        set(kLaneStepIds[i],float(lane.steps[size_t(i)]));set(kLanePitchIds[i],float(lane.semitones[size_t(i)]));
+        set(kLaneGainIds[i],float(lane.gainDb[size_t(i)]));set(kLaneFxIds[i],float(lane.fxMask[size_t(i)]));
+        set(kLaneMixIds[i],float(lane.fxMix[size_t(i)]));set(kLaneReverseIds[i],float(lane.fxReverse[size_t(i)]));
+    }
+    {ScopedLock guard(meta);laneUndo.reset();}
+    return true;
+}
+String Processor::serialiseLanePreset() const {
+    XmlElement e("FUN_BILLIARDS_LANE");
+    e.setAttribute("schema",2);
+    // No sample paths, transport state or temporary takes leave the session as part of a preset.
+    auto write=[&](const char* id){e.setAttribute(id,get(id));};
+    forEachLanePresetId(write);forEachLanePresetDrumId(write);
+    return e.toString();
+}
+bool Processor::loadLanePreset(const String& xml) {
+    if(xml.length()>65536) return false;
+    const auto tree=parseXML(xml);
+    if(!tree || !tree->hasTagName("FUN_BILLIARDS_LANE")) return false;
+    const int schema=tree->getIntAttribute("schema");
+    if(schema!=1 && schema!=2) return false;
+    std::vector<std::pair<const char*,float>> edits;
+    bool valid=true;
+    auto parse=[&](const char* id){
+        const auto sv=tree->getStringAttribute(id);
+        std::istringstream stream(sv.toStdString());
+        stream.imbue(std::locale::classic());float value=0.;
+        const bool number=(stream>>value) && stream.peek()==std::char_traits<char>::eof();
+        auto* param=state.getParameter(id);
+        if(!number || !std::isfinite(value) || !param ||
+           value<param->getNormalisableRange().start-1.e-5f || value>param->getNormalisableRange().end+1.e-5f) valid=false;
+        else edits.emplace_back(id,value);
+    };
+    forEachLanePresetId(parse);
+    if(schema==2) forEachLanePresetDrumId(parse);
+    else forEachLanePresetDrumId([&](const char* id) {
+        auto* param=state.getParameter(id);
+        edits.emplace_back(id,param->convertFrom0to1(param->getDefaultValue()));
+    });
+    if(!valid) return false;
+    for(const auto& edit:edits) set(edit.first,edit.second);
+    {ScopedLock guard(meta);laneUndo.reset();}
+    return true;
+}
+void Processor::setLaneGain(int slot,float db) {
+    if(slot<0 || slot>=16) return;
+    const int voice=int(get(kLaneStepIds[slot]));
+    if(voice<=0) return;
+    if(voice>types) set(kLaneStepIds[slot],float(voice-types)); // convert a legacy accent to explicit gain
+    set(kLaneGainIds[slot],db);
+}
+void Processor::clearLaneSlot(int slot) {
+    if(slot<0 || slot>=16) return;
+    set(kLaneStepIds[slot],0);set(kLanePitchIds[slot],0);set(kLaneGainIds[slot],0);
+}
+void Processor::toggleLaneLock(int i) {
+    if(i>=0 && i<16) set("lanelocks",float(laneLocks()^(uint16_t(1)<<i)));
+}
+void Processor::applyLaneRoll(const LaneSettings& from,const LaneSettings& to,int count) {
+    for(int i=0;i<count;++i) {
+        if(from.steps[size_t(i)]!=to.steps[size_t(i)]) set(kLaneStepIds[i],float(to.steps[size_t(i)]));
+        if(from.semitones[size_t(i)]!=to.semitones[size_t(i)]) set(kLanePitchIds[i],float(to.semitones[size_t(i)]));
+        if(from.gainDb[size_t(i)]!=to.gainDb[size_t(i)]) set(kLaneGainIds[i],float(to.gainDb[size_t(i)]));
+    }
+    if(from.tone!=to.tone) set("lanetone",float(to.tone));
+}
+bool Processor::rollPattern(uint32_t seed,int face) {
+    auto p=params();
+    if(!p.lane.enabled) return false;
+    const auto locks=laneLocks();
+    const int mode=int(get("laneroll"));
+    const auto rolled=locks==0 && mode==0?rollLane(p.lane,seed,face):selectiveRollLane(p.lane,seed,face,locks,mode);
+    if(rolled.steps==p.lane.steps && rolled.semitones==p.lane.semitones &&
+       rolled.gainDb==p.lane.gainDb && rolled.tone==p.lane.tone) return false;
+    {ScopedLock l(meta);laneUndo=p.lane;}
+    applyLaneRoll(p.lane,rolled,rolled.count());
+    return true;
+}
+bool Processor::undoRoll() {
+    const auto current=params().lane;
+    if(!current.enabled) return false;
+    std::optional<LaneSettings> restore;
+    {ScopedLock l(meta);restore=laneUndo;laneUndo.reset();}
+    if(!restore) return false;
+    applyLaneRoll(current,*restore,restore->count());
+    return true;
+}
+bool Processor::canShootClub() const {
+    if(busy.load()) return false;
+    ScopedLock l(meta);
+    if(club.won) return false;
+    if(!clubReplay || !clubReplay->clip) return true;
+    const auto& c=*clubReplay->clip;
+    if(c.playGeneration!=playGeneration.load()) return true;
+    if(audibleClip.load()!=c.id) return false; // published but the audio thread has not started it
+    const auto cursor=playedSamples.load();
+    return cursor<0 || double(cursor)/c.take.rate>=c.take.scene.stop;
+}
+bool Processor::resetClub() {
+    if(busy.load()) return false;
+    stop();ScopedLock l(meta);
+    club=newClubRound();clubReplay.reset();return true;
+}
+bool Processor::shootClub(double angle,double power) {
+    if(!canShootClub() || busy.exchange(true)) return false;
+    const auto sr=std::clamp(hostRate.load(),8000.,192000.);
+    const auto g=playGeneration.load();
+    const auto snapshot=currentClub();
+    const auto p=clubShotParams(angle,power,515921u+uint32_t(snapshot.shots)*773u);
+    pool.addJob([this,sr,g,snapshot,p] {
+        auto s=traceBreak(p,&snapshot.balls);
+        auto result=settleClubShot(snapshot,s);
+        auto c=std::make_shared<Clip>();
+        c->take=renderSingle(p,bank,{},sr,&s);
+        const auto ends=size_t(std::llround((s.stop+.18)*sr));
+        c->take.left.resize(std::max(ends,c->take.left.size()));
+        c->take.right.resize(c->take.left.size());
+        addClubPotSounds(c->take,result.marks);
+        addClubVictory(c->take,result.winTime);
+        c->id=-++clubSerial;c->sync=false;c->playGeneration=g;
+        auto r=std::make_shared<ClubReplay>();
+        r->clip=c;r->before=snapshot;r->after=std::move(result.next);
+        r->marks=std::move(result.marks);r->winTime=result.winTime;
+        {
+            ScopedLock l(meta);
+            club=r->after;
+            if(club.won) clubBest=std::max(clubBest,club.score);
+            clubReplay=r;
+            publishPlayback(c);
+        }
+        busy.store(false);
+    });
+    return true;
+}
+bool Processor::powerBreak() {
+    if(busy.load() || get("steplane")>.5) return false;
+    set("breaktable",1);set("angle",0);set("power",1);set("speed",1.55f);
+    return fire(false);
+}
+namespace {
+void prepareLaneLoop(Clip& clip) {
+    const auto& take=clip.take;
+    if(!take.lane.enabled || take.left.empty()) return;
+    const auto gridSamples=size_t(std::llround(take.scene.stop*take.rate));
+    if(gridSamples==0) return;
+    const auto cycles=(take.left.size()+gridSamples-1)/gridSamples;
+    clip.loopSamples=take.breakScene?cycles*gridSamples:gridSamples;
+    if(take.breakScene || cycles==1) return;
+
+    // Build up overlapping tails from the first repeat. The last cycle is the steady loop.
+    const auto foldTails=[&](const std::vector<float>& source,std::vector<float>& playback) {
+        playback=source;
+        playback.resize(cycles*gridSamples);
+        for(size_t i=gridSamples;i<playback.size();++i)
+            playback[i]=mixSaturated(playback[i],playback[i-gridSamples]);
+    };
+    foldTails(take.left,clip.loopAudio[0]);
+    foldTails(take.right,clip.loopAudio[1]);
+}
+}
+bool Processor::fire(bool random, uint32_t seed, bool reroll) {
+    auto p=params();
+    const auto locked=reroll?latest():std::shared_ptr<const Clip>{};
+    if(reroll && (!locked || p.lane.enabled || locked->take.lane.enabled)) return false;
+    if(busy.exchange(true)) return false;
+    const auto requestedGeneration=playGeneration.load();
+    auto sr=std::clamp(hostRate.load(),8000.,192000.);
+    std::shared_ptr<Scene> rolledScene;
+    if(p.lane.enabled) {
+        p.seed=(p.lane.handoff>0 && p.lane.handoff<=p.lane.count())?
+            (seed?seed:uint32_t(Random::getSystemRandom().nextInt())):0x51a7e244u;
+    } else {
+        auto& rng=Random::getSystemRandom();
+        p.seed=seed ? seed : uint32_t(rng.nextInt());
+        if(random) {
+            auto draw=[&] {
+                p.angle=double(rng.nextInt(360)-180);p.power=.01*double(40+rng.nextInt(61));
+            };
+            draw();
+            if(p.rack.enabled) {
+                // With extreme rolling friction a weak shot may stop before touching anything.
+                // Reject such trajectories, but publish and record exactly one audible shot.
+                for(int i=0;i<3;++i) {
+                    auto scene=traceBreak(p);
+                    if(!scene.hits.empty() || scene.called>=0) {
+                        rolledScene=std::make_shared<Scene>(std::move(scene));break;
+                    }
+                    draw();
+                }
+                if(!rolledScene) {p.angle=-180;p.power=1.;}
+            }
+            set("angle",float(p.angle)); set("power",float(p.power));
+        }
+    }
+    pool.addJob([this,p,sr,locked,rolledScene,requestedGeneration] {
+        auto c=std::make_shared<Clip>();
+        c->take=render(p,bank,imported,sr,locked?&locked->take.scene:rolledScene.get(),&synthBank,&textureBank);
+        c->id=++serial;c->sync=p.sync;c->playGeneration=requestedGeneration;
+        prepareLaneLoop(*c);
+        const auto base="Fun Billiards Take "+String(c->id).paddedLeft('0',3);
+        auto write=[&](const File& file,size_t offset) -> File {
+            if(c->take.left.empty() || offset>=c->take.left.size()) return {};
+            WavAudioFormat wav;
+            std::unique_ptr<OutputStream> stream=file.createOutputStream();
+            if(!stream) return {};
+            std::unique_ptr<AudioFormatWriter> w(wav.createWriterFor(stream.get(),sr,2,24,{},0));
+            if(!w) {stream.reset();file.deleteFile();return {};}
+            stream.release();
+            float* chans[]{c->take.left.data()+offset,c->take.right.data()+offset};
+            AudioBuffer<float> b(chans,2,int(c->take.left.size()-offset));
+            const bool ok=w->writeFromAudioSampleBuffer(b,0,b.getNumSamples());w.reset();
+            if(!ok || file.getSize()<45) {file.deleteFile();return {};}
+            return file;
+        };
+        c->trimmedSamples=captureStart(c->take,true);
+        c->file=write(session.getChildFile(base+".wav"),0);
+        c->trimmedFile=c->trimmedSamples>0?write(session.getChildFile(base+" - Trim.wav"),c->trimmedSamples):c->file;
+        {
+            ScopedLock m(meta);
+            if(c->take.left.empty()) {
+                error=p.lane.enabled?"Lane is empty. Enable a drum hit or add a ball.":"No impact. Try more force, speed, or a different angle.";
+            } else {
+                error=c->file==File{} || c->trimmedFile==File{}?"A temporary WAV could not be written.":String{};
+                publishPlayback(c);
+                lastClip=c;
+                captures.push_back({c->file,c->id,int(c->take.audibleHits),double(c->take.left.size())/sr,c->take.wave,c->trimmedFile,double(c->trimmedSamples)/sr});
+            }
+        }
+        busy.store(false);
+    });
+    return true;
+}
+void Processor::loadSample(int m, File f) {
+    if(m<0 || m>=types) return;
+    pool.addJob([this,m,f] {
+        Ref item;
+        String problem;
+        if(f!=File{}) {
+            AudioFormatManager af; af.registerBasicFormats();
+            std::unique_ptr<AudioFormatReader> reader(af.createReaderFor(f));
+            if(reader && reader->sampleRate>=8000 && reader->sampleRate<=384000 && reader->lengthInSamples>1 && reader->numChannels>0) {
+                const auto n=int(std::min<int64>(reader->lengthInSamples,int64(reader->sampleRate*3)));
+                AudioBuffer<float> buf(int(std::min(2u,reader->numChannels)),n);
+                buf.clear();
+                if(reader->read(&buf,0,n,0,true,buf.getNumChannels()>1)) {
+                    auto s=std::make_shared<Sample>(); s->rate=reader->sampleRate;
+                    auto channel=[&](int ch) {
+                        auto* ptr=buf.getReadPointer(ch); std::vector<float> dest(ptr,ptr+n);
+                        for(auto& x:dest) x=std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;
+                        return dest;
+                    };
+                    s->left=channel(0); if(buf.getNumChannels()==2) s->right=channel(1);
+                    item=std::move(s);
+                }
+            }
+            if(!item) {ScopedLock l(meta); error="Could not read "+f.getFileName()+". Factory/user assignment unchanged."; return;}
+        }
+        imported[size_t(m)]=std::move(item);
+        ScopedLock l(meta); paths[size_t(m)]=f; error=problem;
+    });
+}
+void Processor::prepareToPlay(double sr,int) {
+    hostRate.store(sr);
+    releaseResources();
+}
+void Processor::releaseResources() {
+    const SpinLock::ScopedLockType l(audioGate);
+    if(previewTake.exchange(0)!=0) playGeneration.fetch_add(1);
+    if(previewMaterial.exchange(-1)>=0) materialPreviewGeneration.fetch_add(1);
+    active=nullptr;playPending=false;queued=false;playedSamples.store(-1);
+}
+bool Processor::isBusesLayoutSupported(const BusesLayout& l) const {
+    return l.getMainOutputChannelSet()==AudioChannelSet::stereo() || l.getMainOutputChannelSet()==AudioChannelSet::mono();
+}
+namespace {
+float interpolateFrame(const std::vector<float>& source,size_t frame,size_t nextFrame,float fraction) {
+    const float following=nextFrame<source.size()?source[nextFrame]:0.f;
+    return source[frame]+(following-source[frame])*fraction;
+}
+}
+void Processor::mixMaterialPreview(AudioBuffer<float>& buffer,double rate) {
+    if(previewMaterial.load()<0 || !materialPreview) return;
+    const auto& sample=*materialPreview;
+    const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
+    const auto frames=sample.left.size();
+    const double increment=sample.rate/rate;
+    auto* left=buffer.getWritePointer(0);
+    auto* right=buffer.getNumChannels()>1?buffer.getWritePointer(1):nullptr;
+    for(int i=0;i<buffer.getNumSamples() && materialCursor<double(frames);++i,materialCursor+=increment) {
+        const auto frame=size_t(materialCursor);
+        const auto fraction=float(materialCursor-double(frame));
+        const auto following=std::min(frame+1,frames-1);
+        const auto x=interpolateFrame(sample.left,frame,following,fraction);
+        const auto y=interpolateFrame(sourceRight,frame,following,fraction);
+        left[i]=right?x:(x+y)*.5f;
+        if(right) right[i]=y;
+    }
+    if(materialCursor>=double(frames)) previewMaterial.store(-1);
+}
+void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
+    ScopedNoDenormals denormals;
+    b.clear();
+    if(b.getNumChannels()==0) return;
+    double bpm=0, ppq=0, barBeats=4., barStart=0.;
+    bool timing=false;
+    if(auto* h=getPlayHead()) if(auto pos=h->getPosition()) {
+        if(auto t=pos->getBpm(); t && std::isfinite(*t) && *t>0) bpm=*t;
+        if(auto q=pos->getPpqPosition(); q && std::isfinite(*q) && bpm>0 && pos->getIsPlaying()) {
+            ppq=*q; timing=true;
+            if(auto sig=pos->getTimeSignature(); sig && sig->numerator>0 && sig->denominator>0)
+                barBeats=4.*sig->numerator/sig->denominator;
+            barStart=std::floor(ppq/barBeats)*barBeats;
+            if(auto last=pos->getPpqPositionOfLastBarStart();last && std::isfinite(*last)) barStart=*last;
+        }
+    }
+    hostBpm.store(bpm);
+    const SpinLock::ScopedTryLockType l(audioGate);
+    if(!l.isLocked()) return;
+    const auto rate=hostRate.load();
+    mixMaterialPreview(b,rate);
+    const auto generation=playGeneration.load();
+    const auto canPlay=[&](const Clip& clip) {
+        return clip.playGeneration==generation && (!clip.loopSamples || stepLaneEnabled->load()>.5f);
+    };
+    if(active && !canPlay(*active)) {
+        active=nullptr;queued=false;playedSamples.store(-1);
+    }
+    auto schedule=[&]{
+        if(active->take.lane.enabled) return laneLaunch(ppq);
+        if(active->take.anchor>0.) return fillStart(ppq,barStart,barBeats,active->take.anchor*bpm/60.);
+        return std::ceil((ppq-1.e-9)*4.)/4.;
+    };
+    if(playPending) {
+        playPending=false;
+        if(canPlay(*next)) {
+            active=next.get();cursor=0;queued=active->sync && timing;
+            boundary=queued?schedule():-1;previousPpq=ppq;queuedTempo=bpm;
+            audibleClip.store(active->id);playedSamples.store(queued?-2:0);
+        }
+    }
+    if(!active) return;
+    int startIndex=0;
+    if(queued) {
+        if(timing) {
+            const double blockBeats=b.getNumSamples()*bpm/(60.*rate);
+            if(ppq+1.e-7<previousPpq || ppq-previousPpq>std::max(.20,blockBeats*5.) ||
+              (active->take.anchor>0. && std::abs(bpm-queuedTempo)>.001)) boundary=schedule();
+            previousPpq=ppq;queuedTempo=bpm;
+            startIndex=int(std::clamp(std::llround((boundary-ppq)*60.*rate/bpm),0LL,static_cast<long long>(b.getNumSamples())));
+            if(startIndex==b.getNumSamples()) return;
+        }
+        queued=false;
+    }
+    const auto& t=active->take;
+    const double inc=t.rate/rate;
+    const auto loop=active->loopSamples;
+    const auto& sourceLeft=active->loopAudio[0].empty()?t.left:active->loopAudio[0];
+    const auto& sourceRight=active->loopAudio[1].empty()?t.right:active->loopAudio[1];
+    const auto frames=std::max(sourceLeft.size(),loop);
+    auto* left=b.getWritePointer(0);
+    auto* right=b.getNumChannels()>1?b.getWritePointer(1):nullptr;
+    for(int i=startIndex;i<b.getNumSamples();++i,cursor+=inc) {
+        if(cursor>=double(frames)) {
+            if(!loop) break;
+            cursor=double(frames-loop)+std::fmod(cursor-double(frames),double(loop));
+        }
+        const auto k=size_t(cursor);
+        if(k>=sourceLeft.size()) continue; // Relay waits on the grid after the captured break.
+        const auto k1=k+1<frames?k+1:loop?frames-loop:k;
+        const auto f=float(cursor-double(k));
+        const float x=interpolateFrame(sourceLeft,k,k1,f), y=interpolateFrame(sourceRight,k,k1,f);
+        left[i]=mixSaturated(left[i],right?x:(x+y)*.5f);
+        if(right) right[i]=mixSaturated(right[i],y);
+    }
+    if(!loop && cursor>=double(frames)) {
+        if(active->id==0) previewTake.store(0);
+        active=nullptr;playedSamples.store(-1);
+    } else playedSamples.store(loop?int(size_t(cursor)%loop):int(cursor));
+}
+void Processor::getStateInformation(MemoryBlock& m) {
+    auto copy=state.copyState();
+    {ScopedLock l(meta); for(int i=0;i<types;++i) copy.setProperty("sample"+String(i),paths[size_t(i)].getFullPathName(),nullptr);}
+    if(auto xml=copy.createXml()) copyXmlToBinary(*xml,m);
+}
+void Processor::setStateInformation(const void* b,int n) {
+    if(auto xml=getXmlFromBinary(b,n)) if(xml->hasTagName(state.state.getType())) {
+        auto saved=ValueTree::fromXml(*xml);
+        auto restoreMissing=[&](const char* id) { if(!saved.getChildWithProperty("id",id).isValid()) {
+            if(auto* param=state.getParameter(id)) {
+                ValueTree restored("PARAM");
+                restored.setProperty("id",id,nullptr);
+                restored.setProperty("value",param->convertFrom0to1(param->getDefaultValue()),nullptr);
+                saved.appendChild(restored,nullptr);
+            }
+        }};
+        for(auto* id:kGlitchIds) restoreMissing(id);
+        for(auto* id:kBreakIds) restoreMissing(id);
+        for(auto* id:kFillIds) restoreMissing(id);
+        for(auto* id:kPlayIds) restoreMissing(id);
+        restoreMissing("palette");restoreMissing("palblend");restoreMissing("revstyle");restoreMissing("impactui");
+        restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
+        restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
+        restoreMissing("laneroll");restoreMissing("exportstart");
+        {ScopedLock l(meta);laneUndo.reset();}
+        for(auto* id:kLaneStepIds) restoreMissing(id);
+        for(auto* id:kLanePitchIds) restoreMissing(id);
+        for(auto* id:kLaneGainIds) restoreMissing(id);
+        for(auto* id:kLaneFxIds) restoreMissing(id);
+        for(auto* id:kLaneMixIds) restoreMissing(id);
+        for(auto* id:kLaneReverseIds) restoreMissing(id);
+        forEachLanePresetDrumId(restoreMissing);
+        state.replaceState(saved);
+        for(int i=0;i<types;++i) {
+            auto f=saved.getProperty("sample"+String(i)).toString();
+            loadSample(i,f.isNotEmpty() && File::isAbsolutePath(f)?File(f):File{});
+        }
+    }
+}
+AudioProcessorEditor* Processor::createEditor() {return new Editor(*this);}
+}
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {return new rb::Processor();}
