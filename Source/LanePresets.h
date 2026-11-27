@@ -35,6 +35,7 @@ struct Fill {
     int length, division, swing, palette, handoff, repeats, repeatStep;
     double ringHz, crush;
     Hit hits[5];
+    int breakEnd=0;
 };
 inline constexpr int S=LaneStutter, R=LaneReverse, C=LaneCrush, M=LaneRing;
 inline constexpr Fill fills[]{
@@ -59,7 +60,7 @@ inline constexpr Fill fills[]{
     {16,1,56,3,0,2,3, 440,.34, {{4,4,-5,-9,M,28},{8,1,0,-8},{13,1,7,-5,R,48,1},{15,4,12,-5,M,40}}},
     {16,1,50,3,0,3,4, 349.23,.48, {{3,1,0,-7},{6,4,-5,-9,M,24},{10,1,7,-5},{13,4,0,-9,R,42,1},{15,1,12,-4,S,39}}},
     {16,1,55,1,0,4,4, 207.65,.74, {{5,3,0,-8},{10,5,-7,-6,C,36},{13,3,3,-6},{15,3,7,-5,S|C,48},{16,1,12,-7}}},
-    {16,1,57,2,10,2,3, 261.63,.42, {{2,5,0,-8},{5,2,-5,-5},{7,4,7,-5,M,30},{9,1,12,-4,R,61,0}}},
+    {16,1,57,2,10,2,3, 261.63,.42, {{2,5,0,-8},{5,2,-5,-5},{7,4,7,-5,M,30},{9,1,12,-4,R,61,0},{15,1,7,-6,S,31,-1,18}},13},
     {16,1,63,0,0,2,3, 329.63,.39, {{3,2,0,-6},{7,4,7,-5},{11,2,3,-8},{15,4,12,-4,M,39}}},
     {8,1,50,3,0,3,4, 440,.41, {{4,2,-5,-7},{6,1,0,-8,R,52,1},{8,1,12,-2,R|S,67,0}}},
 };
@@ -124,6 +125,7 @@ inline FactoryLane factoryLane(size_t i) {
     using namespace lane_presets_detail;
     auto applyFill=[&](const Fill& f) {
         l.length=f.length;l.division=f.division;l.swing=f.swing;l.handoff=f.handoff;
+        l.breakEnd=f.breakEnd;
         p.palette=f.palette;p.fx.repeats=f.repeats;p.fx.step=f.repeatStep;
         p.fx.ringHz=f.ringHz;p.fx.crushAmount=f.crush;
         for(const auto& h:f.hits)
@@ -132,7 +134,7 @@ inline FactoryLane factoryLane(size_t i) {
     if(i>=factoryBeatStart && i<factoryBeatStart+factoryBeatCount) {
         const auto& beat=beats[i-factoryBeatStart];
         if(beat.fill>0) applyFill(fills[size_t(beat.fill-1)]);
-        l.length=16;l.division=1;l.handoff=0;l.swing=beat.swing;
+        l.length=16;l.division=1;l.handoff=0;l.breakEnd=0;l.swing=beat.swing;
         p.drums=true;p.kit=beat.kit;p.laneMute=beat.fill==0;
         p.drumMasks={beat.kick,beat.snare,beat.hat,beat.perc};
         return p;
@@ -170,9 +172,10 @@ inline FactoryLane factoryLane(size_t i) {
             l.pan[3]=-16;l.pan[11]=20;
             p.palette=2;p.fx.repeats=3;p.fx.step=4;break;
         default:
-            l.swing=61;l.handoff=9;
+            l.swing=61;l.handoff=9;l.breakEnd=12;
             b(2,2,0,-7);b(5,5,-3,-5,LaneCrush,35);
             b(7,1,7,-4,LaneStutter,45);b(8,1,12,-2,LaneReverse,68,1);
+            b(14,3,0,-7,LaneRing,26,-1,-18);b(16,1,7,-6,0,-1,-1,16);
             l.pan[1]=-12;l.pan[6]=22;l.pan[7]=-16;
             p.palette=3;p.fx.repeats=3;p.fx.step=3;break;
     }

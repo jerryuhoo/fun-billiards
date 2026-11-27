@@ -97,9 +97,11 @@ public:
     bool saveLane();
     bool loadFactoryLane(int index);
     bool loadInitLane();
+    bool setBreakTake(int captureId);
+    std::pair<int,juce::String> breakTakeSelection() const;
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
-    static constexpr int maxPresetBytes=128*1024*1024;
+    static constexpr int maxPresetBytes=160*1024*1024;
     bool undoRoll();
     bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
     void toggleLaneLock(int i);
@@ -153,6 +155,8 @@ private:
     const std::atomic<float>* const stepLaneEnabled;
     Bank bank{}, synthBank{}, textureBank{};
     SampleAssignments imported{};
+    SampleAssignment breakTake;
+    int breakTakeId=0;
     mutable juce::CriticalSection meta;
     juce::String error;
     std::shared_ptr<const Clip> lastClip;

@@ -758,7 +758,7 @@ int main(int argc,char** argv) {
             AudioBuffer<float> hostBlock(2,256);MidiBuffer midi;
             for(int i=0;i<210;++i) p.processBlock(hostBlock,midi);
             Component* handoffPicker=nullptr;
-            for(auto* child:ed->getChildren()) if(child->getComponentID()=="lane-handoff") handoffPicker=child;
+            for(auto* child:ed->getChildren()) if(child->getComponentID()=="lane-break-button") handoffPicker=child;
             check(handoffPicker!=nullptr,"Relay selector not created");
             Thread::sleep(30);Timer::callPendingTimersSynchronously();
             check(handoffPicker->isVisible(),"Relay should keep the grid visible until a ball drag finishes");
@@ -775,6 +775,41 @@ int main(int argc,char** argv) {
             rb::Processor recall;recall.setStateInformation(mem.getData(),int(mem.getSize()));
             check(recall.laneLocks()==(uint16_t(1)<<1 | uint16_t(1)<<3) && recall.params().lane.handoff==9 &&
                   recall.get("exportstart")==1 && recall.get("laneroll")==1,"New session settings not recalled");
+            p.stop();
+            p.set("exportstart",0);
+            auto* breakTab=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-tab"));
+            auto* from=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-handoff"));
+            auto* through=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-break-end"));
+            auto* source=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-break-source"));
+            check(breakTab && from && through && source,"Break controls missing");
+            breakTab->onClick();
+            check(from->isVisible() && through->isVisible() && source->isVisible() &&
+                  source->getItemText(1)=="Take 01","Break source should show the session's Take Tray");
+            from->setSelectedId(5,sendNotificationSync);
+            through->setSelectedId(9,sendNotificationSync);
+            source->setSelectedItemIndex(1,sendNotificationSync);
+            check(p.breakTakeSelection().first==capture.id && p.fire(false),"Take Tray Break could not play");
+            ready(p);
+            const auto bounded=p.latest();
+            check(bounded && bounded->take.breakUntil==.9375 && bounded->loopSamples==90000 &&
+                  !bounded->take.breakScene && bounded->take.scene.hits.back().stepIndex==15,
+                  "A Take Break should play within one loop and resume the ball grid at the end");
+            for(int i=0;i<90;++i) p.processBlock(hostBlock,midi);
+            Thread::sleep(40);Timer::callPendingTimersSynchronously();
+            check(p.playedSamples.load()/48000.>=bounded->take.breakAt &&
+                  p.playedSamples.load()/48000.<bounded->take.breakUntil && handoffPicker->isVisible(),
+                  "Playing a bounded Break must keep the Step Lane grid available");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Break Window.png"));
+            const auto preset=p.serialiseLanePreset();
+            p.getStateInformation(mem);recall.setStateInformation(mem.getData(),int(mem.getSize()));
+            recall.prepareToPlay(48000.,256);
+            check(recall.history().empty() && recall.breakTakeSelection().second=="Take 01" && recall.fire(false),
+                  "The project must embed the Break Take independently of the Take Tray");
+            ready(recall);
+            check(recall.latest()->take.left==bounded->take.left && recall.latest()->take.right==bounded->take.right,
+                  "Restoring the embedded Break Take changed its sound");
+            check(recall.loadLanePreset(preset) && recall.params().lane.breakEnd==8 &&
+                  recall.breakTakeSelection().second=="Take 01","The user preset must embed the Break source and interval");
         }
         {
             Host host;
@@ -1111,7 +1146,9 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Fun Billiards - Step Lane.png"));
             fileTarget->fileDragExit({"Demo.wav"});
             auto* handoff=static_cast<ComboBox*>(ed->findChildWithID("lane-handoff"));
-            check(handoff!=nullptr,"Missing menu under test");
+            auto* breaks=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-tab"));
+            check(handoff && breaks,"Missing Break menu under test");
+            breaks->onClick();
             handoff->setSelectedId(7,sendNotificationSync);
             check(p.get("lanehandoff")==6,"New menu renderer disrupted selection");
             auto& look=ed->getLookAndFeel();

@@ -375,6 +375,21 @@ int main() {
         const auto entirely=rb::render(p,bank,{},48000);
         check(entirely.breakAt==0 && entirely.scene.hits.empty() && entirely.left.size()>0,
             "Relay cannot launch at slot 1");
+        p.lane.handoff=4;p.lane.breakEnd=8;
+        const auto bounded=rb::render(p,bank,{},48000);
+        check(!bounded.breakScene && bounded.breakAt==.3796875 && bounded.breakUntil==.9375 &&
+              bounded.audibleHits>2 && bounded.scene.hits.size()==2 &&
+              bounded.scene.hits[0].stepIndex==1 && bounded.scene.hits[1].stepIndex==12,
+              "A bounded rack must replace only its swung interval and resume the remaining steps");
+        p.lane.steps.fill(0);
+        rb::Sample recorded;
+        recorded.rate=24000;recorded.left.assign(48000,.5f);recorded.right.assign(48000,.25f);
+        const auto clipped=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        const auto start=size_t(std::llround(clipped.breakAt*clipped.rate));
+        const auto end=size_t(std::llround(clipped.breakUntil*clipped.rate));
+        check(start==18225 && end==45000 && clipped.left.size()==end && clipped.left[start-1]==0.f &&
+              clipped.left[start]==.5f && clipped.right[start]==.25f && clipped.left.back()==0.f &&
+              clipped.audibleHits==1,"Take audio must resample in stereo and fade out inside the exact Break window");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);
@@ -398,7 +413,7 @@ int main() {
         p.lane.fxMix[1]=0;
         check(!rb::render(p,bank,{},48000).scene.hits[0].glitched,"Zero cell wet mix should be bypassed");
         check(std::size(rb::factoryLaneNames)>=50,"Factory library too small");
-        size_t beats=0,panned=0,centered=0;
+        size_t beats=0,panned=0,centered=0,breaks=0;
         for(size_t i=0;i<std::size(rb::factoryLaneNames);++i) {
             const auto f=rb::factoryLane(i);p.lane=f.lane;p.glitch=f.fx;
             const auto distributed=std::any_of(f.lane.pan.begin(),f.lane.pan.end(),[](int value){return value!=0;});
@@ -408,12 +423,21 @@ int main() {
             p.lane.drumsEnabled=f.drums;p.lane.drumKit=f.kit;p.lane.drumMasks=f.drumMasks;p.lane.laneMute=f.laneMute;
             auto take=rb::render(p,bank,{},48000);
             check(take.audibleHits>=1 && !take.left.empty() && take.lane.handoff==f.lane.handoff,"Factory preset must be playable");
+            if(f.lane.hasBreak()) {
+                ++breaks;
+                check(f.lane.breakEnd>=f.lane.handoff && f.lane.breakEnd<f.lane.count() &&
+                      take.breakUntil>take.breakAt &&
+                      std::any_of(take.scene.hits.begin(),take.scene.hits.end(),
+                          [&](const auto& hit){return hit.stepIndex>=f.lane.breakEnd;}),
+                      "Factory Break presets must define an interval and resume the ball pattern afterward");
+            }
             if(f.drums) {
                 ++beats;
                 check(take.drumHits>4 && (f.laneMute?take.scene.hits.empty():true),"Beat has no drums or solo leaks billiards");
             }
         }
         check(beats>=24,"Insufficient independent drum patterns");
+        check(breaks==2,"Both Break presets should be present");
         check(panned>=5 && centered>=5,"The preset library should include both spatial and centered patterns");
         p.lane=rb::LaneSettings{};
         p.lane.enabled=true;p.sync=true;p.bpm=128.;p.lane.length=8;p.lane.swing=62;

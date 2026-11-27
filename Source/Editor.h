@@ -61,7 +61,7 @@ private:
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stepAttach;
     juce::TextButton gameplayTab{"GAMEPLAY"}, effectsTab{"EFFECTS"};
     juce::TextButton motionTab{"SHOT"}, impactTab{"IMPACT"}, glitchTab{"GLITCH"}, fxPreset{"LOAD GLITCH"}, fxClear{"FX OFF"};
-    enum class Panel { motion, rack, play, impact, glitch, fill, laneFx, drums };
+    enum class Panel { motion, rack, play, impact, glitch, fill, laneFx, drums, laneBreak };
     juce::TextButton laneControlsHeading{"02   /   CONTROLS"}, sampleRackHeading{"03   /   SAMPLE RACK"}, laneFxTab{"FX"};
     bool sampleRackExpanded=true;
     void setSampleRackExpanded(bool expanded);
@@ -189,6 +189,11 @@ private:
     void drawClub(juce::Graphics&);
     bool launch();
     juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
+    juce::ComboBox breakSource, breakEnd;
+    juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"};
+    std::pair<int,juce::String> shownBreakSource{-1,{}};
+    size_t shownBreakCaptures=0;
+    void updateBreakControls(const LaneSettings&);
     juce::ComboBox lanePresets, fxTarget, fxCellReverse, drumKitMenu;
     juce::TextButton previousPreset, nextPreset;
     int factoryPresetIndex=-1;

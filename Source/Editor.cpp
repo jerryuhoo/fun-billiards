@@ -1011,12 +1011,54 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     undoDice.setTooltip("Restore the pattern before the latest roll");
     undoDice.onClick=[this]{if(proc.undoRoll()) {refreshLaneInspector(proc.params().lane);repaint();}};
     handoff.addItem("Break Off",1);
-    for(int i=1;i<=16;++i) handoff.addItem("Break @ "+String(i).paddedLeft('0',2),i+1);
+    breakEnd.addItem("Full shot",1);
+    for(int i=1;i<=16;++i) {
+        const auto step="Step "+String(i).paddedLeft('0',2);
+        handoff.addItem(step,i+1);breakEnd.addItem(step,i+1);
+    }
     handoff.setComponentID("lane-handoff");
-    handoff.setTitle("Grid-to-physics handoff");
-    handoff.setTooltip("Launch a random physical rack at this swung slot, replacing this and later triggers");
-    handoff.onChange=[this]{if(handoff.getSelectedId()>0) proc.set("lanehandoff",float(handoff.getSelectedId()-1));};
-    for(auto* c:std::array<Component*,4>{&diceScope,&handoff,&lockTool,&undoDice}) addChildComponent(*c);
+    handoff.setTitle("Start of Break");
+    handoff.setTooltip("The first step replaced by the Break clip. Select Break Off to disable it.");
+    handoff.onChange=[this]{
+        const int start=handoff.getSelectedId()-1;
+        if(start<0) return;
+        const auto lane=proc.params().lane;
+        if(start>0 && (!lane.hasBreak() || lane.breakEnd>0))
+            proc.set("lanebreakend",float(lane.breakEnd>0?std::max(start,lane.breakEnd):lane.count()));
+        proc.set("lanehandoff",float(start));
+        updateBreakControls(proc.params().lane);
+        repaint();
+    };
+    breakEnd.setComponentID("lane-break-end");breakEnd.setTitle("Last step of Break");
+    breakEnd.setTooltip("The clip stops at the end of this step, before the next trigger.");
+    breakEnd.onChange=[this]{
+        const int end=breakEnd.getSelectedId()-1;
+        if(end>=0) proc.set("lanebreakend",float(end));
+        updateBreakControls(proc.params().lane);
+        repaint();
+    };
+    breakSource.setComponentID("lane-break-source");breakSource.setTitle("Break audio source");
+    breakSource.setTooltip("Choose a random rack or reuse a Take from its first sound.");
+    breakSource.onChange=[this]{
+        const int id=breakSource.getSelectedId();
+        if(id==1 || id>=100) {
+            if(proc.setBreakTake(id==1?0:id-100)) {
+                const auto lane=proc.params().lane;
+                if(id>=100 && lane.breakEnd==0) proc.set("lanebreakend",float(lane.count()));
+                if(id>=100 && !lane.hasBreak())
+                    proc.set("lanehandoff",float(lane.count()/2+1));
+            }
+        }
+        updateBreakControls(proc.params().lane);
+        repaint();
+    };
+    breakTab.setComponentID("lane-break-tab");breakButton.setComponentID("lane-break-button");
+    breakButton.setTitle("Edit Break clip");
+    breakButton.setTooltip("Edit the Break source and step range in Controls.");
+    auto showBreak=[this]{setSampleRackExpanded(false);tab(Panel::laneBreak);};
+    breakTab.onClick=showBreak;breakButton.onClick=showBreak;
+    for(auto* c:std::array<Component*,8>{&diceScope,&handoff,&breakEnd,&breakSource,&breakTab,&breakButton,&lockTool,&undoDice})
+        addChildComponent(*c);
     exportStart.addItemList({"Keep Grid Start","Trim to First Sound"},1);exportStart.setTitle("WAV export start");
     exportStart.setTooltip("Sets the start of the WAV you preview or drag from the Take Tray.");
     addAndMakeVisible(exportStart);
@@ -1194,7 +1236,7 @@ void Editor::modeChanged(bool on) {
     shot.setButtonText(on?"PLAY LANE":"FIRE");
     shot.setTitle(on?"Play Step Lane":"Fire a shot");
     shot.setTooltip(on?"Loop the pattern until Stop. With Sync, start on the next host beat.":"Fire at the selected angle and force");
-    tab(!on?freePage:panel==Panel::laneFx||panel==Panel::drums?panel:Panel::motion);
+    tab(!on?freePage:panel==Panel::laneFx||panel==Panel::drums||panel==Panel::laneBreak?panel:Panel::motion);
 }
 void Editor::showLaneControls(bool on) {
     for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneSwing}) c->setVisible(on);
@@ -1202,8 +1244,34 @@ void Editor::showLaneControls(bool on) {
     laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
     for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
     for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
-    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&diceScope,&handoff,&lockTool,&undoDice})
+    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&lanePitch,&laneGain,&lanePan,&diceScope,&breakButton,&lockTool,&undoDice})
         c->setVisible(on && panel!=Panel::drums);
+}
+void Editor::updateBreakControls(const LaneSettings& lane) {
+    const auto source=proc.breakTakeSelection();
+    if(source!=shownBreakSource || captures.size()!=shownBreakCaptures) {
+        shownBreakSource=source;shownBreakCaptures=captures.size();
+        breakSource.clear(dontSendNotification);
+        breakSource.addItem("Random rack",1);
+        if(source.first==0 && source.second.isNotEmpty())
+            breakSource.addItem(source.second+" (saved)",2);
+        for(auto item=captures.rbegin();item!=captures.rend();++item)
+            breakSource.addItem("Take "+String(item->id).paddedLeft('0',2),100+item->id);
+    }
+    breakSource.setSelectedId(source.first>0?100+source.first:source.second.isNotEmpty()?2:1,dontSendNotification);
+    for(int i=1;i<=16;++i) {
+        handoff.setItemEnabled(i+1,i<=lane.count());
+        breakEnd.setItemEnabled(i+1,i>=lane.handoff && i<=lane.count());
+    }
+    const bool legacy=lane.breakEnd==0 && lane.hasBreak() && source.second.isEmpty();
+    breakEnd.setItemEnabled(1,legacy);
+    breakEnd.setEnabled(lane.hasBreak());
+    handoff.setSelectedId(lane.handoff+1,dontSendNotification);
+    breakEnd.setSelectedId(legacy?1:lane.breakLastStep()+1,dontSendNotification);
+    const auto first=String(lane.handoff).paddedLeft('0',2);
+    const auto last=String(lane.breakLastStep()).paddedLeft('0',2);
+    breakButton.setButtonText(lane.hasBreak()?(legacy?"BREAK @ "+first:"BREAK "+first+String::fromUTF8("–")+last):"BREAK OFF");
+    breakButton.setToggleState(lane.hasBreak(),dontSendNotification);
 }
 void Editor::selectFactoryPreset(int index) {
     if(proc.loadFactoryLane(index)) showLoadedPreset(factoryLaneNames[index],index);
@@ -1333,6 +1401,7 @@ void Editor::tab(Panel next) {
     const bool glitch=!clubOn&&next==Panel::glitch, motion=!clubOn&&next==Panel::motion;
     const bool fill=free&&next==Panel::fill, play=free&&next==Panel::play, impact=free&&next==Panel::impact;
     const bool laneFx=lane&&next==Panel::laneFx, drums=lane&&next==Panel::drums;
+    const bool editingBreak=lane&&next==Panel::laneBreak;
     const bool effects=free&&(glitch||fill||impact), gameplay=free&&!effects;
     if(free) {
         freePage=next;
@@ -1343,8 +1412,12 @@ void Editor::tab(Panel next) {
     motionTab.setVisible(gameplay||lane);rackTab.setVisible(gameplay||lane);playTab.setVisible(gameplay);
     impactTab.setVisible(effects);glitchTab.setVisible(effects);fillTab.setVisible(effects);
     laneFxTab.setVisible(lane);laneFxTab.setToggleState(laneFx,dontSendNotification);
+    breakTab.setVisible(lane);breakTab.setToggleState(editingBreak,dontSendNotification);
+    handoff.setVisible(editingBreak);breakEnd.setVisible(editingBreak);breakSource.setVisible(editingBreak);
+    if(lane) updateBreakControls(proc.params().lane);
     if(lane) {
-        motionTab.setBounds(741,135,88,24);rackTab.setBounds(834,135,88,24);laneFxTab.setBounds(927,135,89,24);
+        motionTab.setBounds(741,135,65,24);rackTab.setBounds(811,135,65,24);
+        laneFxTab.setBounds(881,135,65,24);breakTab.setBounds(951,135,65,24);
     } else {
         motionTab.setBounds(741,143,88,24);rackTab.setBounds(834,143,88,24);playTab.setBounds(927,143,89,24);
         impactTab.setBounds(741,143,88,24);glitchTab.setBounds(834,143,88,24);fillTab.setBounds(927,143,89,24);
@@ -1521,7 +1594,9 @@ void Editor::resized() {
     laneClear.setBounds(571,196,84,26);
     laneSwing.setBounds(412,197,145,25);
     diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,91,24);
-    undoDice.setBounds(352,255,93,24);handoff.setBounds(520,255,135,24);
+    undoDice.setBounds(352,255,93,24);breakButton.setBounds(520,255,135,24);
+    breakSource.setBounds(742,195,274,28);
+    handoff.setBounds(742,255,132,26);breakEnd.setBounds(884,255,132,26);
     exportStart.setBounds(221,631,163,24);
     lanePitch.setBounds(190,483,145,25);
     laneGain.setBounds(349,483,145,25);
@@ -1666,8 +1741,7 @@ void Editor::timerCallback() {
             relayShowing=isBreak;showLaneControls(!isBreak);hoverSlot=-1;dirty=true;
         }
         undoDice.setEnabled(!busy && proc.canUndoRoll());
-        for(int i=1;i<=16;++i) handoff.setItemEnabled(i+1,i<=p.lane.count());
-        handoff.setSelectedId(p.lane.handoff+1,dontSendNotification);
+        updateBreakControls(p.lane);
     }
     fillSwitch[3].setEnabled(p.rack.enabled);fillSwitch[4].setEnabled(p.rack.enabled&&!p.play.call);
     for(int i=0;i<3;++i) {
@@ -2134,6 +2208,15 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     if(time>=0) {
         g.setColour(mint.withAlpha(.61f));g.drawLine(view(laneStart).x,now.y,now.x,now.y,2.f);
     }
+    if(lane.hasBreak()) {
+        const auto x1=view(laneSlot(lane.handoff-1,count)).x;
+        const auto x2=view(laneSlot(lane.breakLastStep(),count)).x;
+        const bool playingBreak=time>=0 && playingClip->take.breakUntil>time && playingClip->take.breakAt<=time;
+        const Rectangle<float> band{x1,laneGrid.getY()+4.f,x2-x1,laneGrid.getHeight()-8.f};
+        g.setColour(pink.withAlpha(playingBreak?.20f:.085f));g.fillRoundedRectangle(band,4.f);
+        g.setColour(pink.withAlpha(playingBreak?.88f:.46f));g.drawRoundedRectangle(band,4.f,1.f);
+        word(g,"BREAK",band.withHeight(15.f),9,pink,Justification::centred,true);
+    }
     const auto locks=proc.laneLocks();
     for(int i=0;i<count;++i) {
         const auto q=view(laneSlot(i,count));
@@ -2141,12 +2224,8 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         const auto ball=q.translated(0,v>0?lanePanOffset(lane.pan[size_t(i)]):0.f);
         const auto ballOutline=Rectangle<float>(count==16?30.f:42.f,40.f).withCentre(ball);
         const bool locked=(locks&(uint16_t(1)<<i))!=0;
-        const bool replaced=lane.handoff>0 && lane.handoff<=count && i+1>=lane.handoff;
+        const bool replaced=lane.breakCovers(i);
         const auto mask=lane.fxMask[size_t(i)];
-        if(lane.handoff==i+1) {
-            g.setColour(pink.withAlpha(.70f));g.drawVerticalLine(roundToInt(q.x),291,laneGrid.getBottom()-3.f);
-            word(g,"BREAK",{q.x-19,laneGrid.getY(),38,11},9,pink,Justification::centred,true);
-        }
         if(locked) smallLock(g,q.x-(mask>0?7.f:0.f),laneBadgeY,gold);
         if(panel==Panel::laneFx && i==selectedFxStep()) {
             g.setColour(gold.withAlpha(.43f));g.drawRoundedRectangle(ballOutline,8,1);
@@ -2495,16 +2574,25 @@ void Editor::paint(Graphics& g) {
         }
     } else if(panel==Panel::impact) {
         if(!p.rack.enabled) word(g,"BALL-TO-BALL EFFECTS USE MOVING BALLS.",{742,445,274,14},9,dim);
+    } else if(panel==Panel::laneBreak && p.lane.enabled) {
+        word(g,"SOURCE",{742,171,274,20},10,dim,Justification::centredLeft,true);
+        word(g,"START",{742,231,132,20},10,dim,Justification::centredLeft,true);
+        word(g,"THROUGH",{884,231,132,20},10,dim,Justification::centredLeft,true);
+        if(p.lane.hasBreak()) {
+            const auto beats=(p.lane.gridIndex(p.lane.breakLastStep())-p.lane.gridIndex(p.lane.handoff-1))*p.lane.beatStep();
+            const auto summary=breakEnd.getSelectedId()==1?String("FULL SHOT"):fmt(beats,2)+" BEATS";
+            word(g,summary,{742,293,274,23},13,pink,Justification::centredLeft,true);
+            word(g,"BREAK REPLACES BALLS IN THE HIGHLIGHTED STEPS.",{742,321,274,20},9,dim);
+            word(g,"THE DRUM GRID PLAYS THROUGH.",{742,347,274,20},9,dim);
+        } else {
+            word(g,p.lane.handoff>0?"START IS OUTSIDE THIS GRID.":"CHOOSE A START STEP TO PLACE THE BREAK.",
+                 {742,293,274,24},10,dim);
+        }
     } else if(panel==Panel::motion && p.lane.enabled) {
         word(g,p.sync?"STARTS ON THE NEXT BEAT IF THE HOST IS PLAYING.":"PLAY AT THE MANUAL BPM BELOW.",{741,190,274,23},10,dim);
         word(g,"LOOPS UNTIL YOU PRESS STOP.",{741,218,274,23},10,dim);
-        const bool hasBreak=p.lane.handoff>0 && p.lane.handoff<=p.lane.count();
-        word(g,hasBreak?"RELAY: GRID HANDS OFF TO THE PHYSICAL RACK.":"BREAK @ SENDS THE CUE INTO THE RACK.",
-             {741,280,274,23},10,hasBreak?gold:dim);
         word(g,p.sync?"HOST TEMPO IS READ WHEN YOU PRESS PLAY.":"MANUAL BPM CAN CHANGE DURING PLAYBACK.",
              {741,330,274,23},10,dim);
-        if(p.lane.handoff>p.lane.count())
-            word(g,"BREAK STEP IS OUTSIDE THIS GRID.",{741,356,274,22},10,gold);
     }
     card(g,{725,float(rackY),306.f,float(sidebarBottom-rackY)},slab);
     if(rackOpen) {
