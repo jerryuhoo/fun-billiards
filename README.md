@@ -12,6 +12,7 @@
 ## 0.15：预设和逐格效果
 
 - 在 **STEP LANE → LOAD PRESET** 选 Pocket Dust、Glass Pickup、Rust Ratchet、Neon Replies、Rubber Swing 或 After Hours Relay。预设写入图案、音色库、Swing 和效果，不改当前 BPM、同步选择或自定义采样文件。
+- 预设菜单顶部的 **Init Preset** 把球和鼓还原到空白 16 步，重置效果、混音和锁定，保留当前 BPM、Sync 和已加载的自定义采样。
 - 预设菜单右侧并排的箭头可循环浏览内置预设。循环中选预设时，声音会在当前拍点换成新图案。停止时只载入设置，点播放再试听。
 - 在 **02 / Controls → FX** 选择 **Global** 编辑全局效果，或选 **Step 01–16** 编辑某一格（包括空格）。**Use Global** 恢复跟随全局，**Dry** 让该格保持干声。每格可叠加 Stutter、Reverse、Bit Crush、Ring Mod，并单独设 Wet Mix 和 Reverse Timing。重复次数、分拍、碎化强度和 Ring 频率在 **Shared FX Settings** 共享。
 - FX 骰子按所选范围随机效果组合和 Wet Mix。选 **Global** 下方的 **All occupied steps** 可给有球的格子分别掷骰。这时点击 01 区的球，FX 菜单会切到那一步。点 **03 / Sample Rack** 展开采样架，紧凑的 FX 区可以滚动。点上方标签可再次展开控制区。

@@ -964,6 +964,13 @@ int main(int argc,char** argv) {
                 check(preset.getNumBytesAsUTF8()>65536 && presetFile.replaceWithText(preset),
                       "Preset should support embedded samples larger than the legacy XML limit");
                 saveImage(*ed,out.getChildFile("Fun Billiards - Custom Drum Samples.png"));
+                auto* presets=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
+                check(presets!=nullptr,"Missing preset menu");
+                presets->setSelectedItemIndex(0,sendNotificationSync);
+                ready(p);
+                check(presets->getTextWhenNothingSelected()=="Init Preset" &&
+                      p.materialLabel(0)==glass.getFileName() && p.drumSampleLabel(0)==kick.getFileName(),
+                      "Init must retain installed material and drum samples");
             }
             check(glass.moveFileTo(out.getNonexistentChildFile("Moved glass fixture",".wav")) &&
                   kick.moveFileTo(out.getNonexistentChildFile("Moved kick fixture",".wav")),
@@ -1271,8 +1278,12 @@ int main(int argc,char** argv) {
             auto* next=dynamic_cast<TextButton*>(ed->findChildWithID("next-preset"));
             check(menu && savePreset && savePreset->isVisible() && savePreset->getRight()<menu->getX() &&
                 previous && next && previous->isVisible() && next->isVisible() &&
-                menu->getNumItems()==56 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
+                menu->getNumItems()==57 && previous->getX()>menu->getRight() && next->getX()>previous->getRight(),
                 "Preset save and navigation controls must flank the selector in section 01");
+            check(menu->getItemText(0)=="Init Preset","Init Preset must be the first menu item");
+            menu->setSelectedItemIndex(0,sendNotificationSync);
+            check(menu->getTextWhenNothingSelected()=="Init Preset" && !p.latest() && p.takeCount()==0,
+                  "Loading Init while stopped must leave playback stopped");
             next->onClick();
             check(menu->getTextWhenNothingSelected()=="Pocket Dust" && p.get("drumsenabled")==0 && !p.latest() && p.takeCount()==0,
                   "Next preset should start at the first factory preset without starting playback");
@@ -1412,6 +1423,26 @@ int main(int argc,char** argv) {
             check(drumEdit && drumEdit->id!=layers->id && std::abs(drumEdit->take.lane.drumLevel-.20)<1.e-4 &&
                 drumEdit->take.left!=layers->take.left && drumEdit->take.lane.steps==layers->take.lane.steps,
                 "Drum volume did not update independently during paired playback");
+            p.set("lanecount",0);p.set("lanelocks",1);p.set("kicksolo",1);p.set("reverse",1);
+            p.set(rb::kLaneStepIds[15],2);p.set(rb::kLanePanIds[15],-50);p.set(rb::kLaneFxIds[15],rb::LaneRing);
+            const auto initPhase=p.playedSamples.load();
+            menu->setSelectedItemIndex(0,sendNotificationSync);ready(p);
+            const auto initClip=p.latest();
+            const auto init=p.params();
+            const rb::LaneSettings defaults;
+            check(menu->getTextWhenNothingSelected()=="Init Preset" && init.lane.count()==16 &&
+                  init.lane.steps==std::array<int,16>{} && !init.lane.drumsEnabled && init.lane.drumMasks==defaults.drumMasks,
+                  "Init must clear both grids");
+            check(init.lane.pan==defaults.pan && init.lane.semitones==defaults.semitones &&
+                  std::all_of(init.lane.gainDb.begin(),init.lane.gainDb.end(),[](double gain){return std::abs(gain)<1.e-4;}),
+                  "Init must reset per-ball controls");
+            check(init.lane.fxMask==defaults.fxMask && init.lane.fxMix==defaults.fxMix &&
+                  init.lane.fxReverse==defaults.fxReverse && !init.glitch.enabled() && p.laneLocks()==0 && p.get("kicksolo")==0,
+                  "Init must reset FX, locks and mixer controls");
+            check(p.get("bpm")==128 && !init.sync,"Init must preserve tempo settings");
+            check(initClip && initClip!=drumEdit && initClip->take.audibleHits==0 && initClip->take.left.empty() &&
+                  p.audibleClip.load()==initClip->id && p.playedSamples.load()==initPhase && p.takeCount()==takes+1,
+                  "Loading Init while playing must immediately replace the old loop with silence at the current phase");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);

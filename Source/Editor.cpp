@@ -21,6 +21,8 @@ const Rectangle<float> laneGrid{79.f,288.f,580.f,124.f};
 constexpr float laneBadgeY=383.f, laneStepLabelY=393.f;
 float lanePanOffset(int pan) {return .20f*float(std::clamp(pan,-100,100));}
 constexpr int sidebarTop=98, sidebarBottom=751, rackOpenY=478, rackClosedY=707;
+constexpr int initPresetItem=98, openPresetItem=99, savePresetItem=100;
+constexpr const char* initPresetName="Init Preset";
 Rectangle<int> sampleRackRow(int row) {return {736,517+41*row,284,36};}
 Rectangle<int> drumSampleRow(int row) {return {741,273+32*row,275,29};}
 Rectangle<int> drumGridRow(int row) {return {76,int(drumY+drumRowH*row),574,40};}
@@ -1035,16 +1037,25 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         else byKit[size_t(factoryLane(size_t(i)).kit)].addItem(i+1,factoryLaneNames[i]);
     }
     for(size_t i=0;i<byKit.size();++i) drumPatterns.addSubMenu(drumKitNames[i],byKit[i]);
+    lanePresets.addItem(initPresetName,initPresetItem);
+    lanePresets.addSeparator();
     auto* rootMenu=lanePresets.getRootMenu();
     rootMenu->addSubMenu("Original fills",classics);
     rootMenu->addSubMenu("More fills",fills);
     rootMenu->addSubMenu("Drum grooves",drumPatterns);
-    lanePresets.addSeparator();lanePresets.addItem("Open preset file...",99);lanePresets.addItem("Save preset file...",100);
+    lanePresets.addSeparator();
+    lanePresets.addItem("Open preset file...",openPresetItem);
+    lanePresets.addItem("Save preset file...",savePresetItem);
     addChildComponent(lanePresets);
     lanePresets.onChange=[this] {
         const int id=lanePresets.getSelectedId();lanePresets.setSelectedId(0,dontSendNotification);
-        if(id==99 || id==100) {chooseLanePresetFile(id==100);return;}
-        selectFactoryPreset(id-1);
+        if(id==initPresetItem) {
+            if(proc.loadInitLane()) showLoadedPreset(initPresetName,-1);
+        } else if(id==openPresetItem || id==savePresetItem) {
+            chooseLanePresetFile(id==savePresetItem);
+        } else {
+            selectFactoryPreset(id-1);
+        }
     };
     fxTarget.setComponentID("step-fx-picker");
     fxTarget.setTitle("FX target");

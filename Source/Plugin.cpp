@@ -536,8 +536,16 @@ Params Processor::params() const {
     return p;
 }
 bool Processor::loadFactoryLane(int index) {
-    if(index<0 || index>=int(std::size(factoryLaneNames)) || busy.load()) return false;
-    const auto patch=factoryLane(size_t(index));
+    if(index<0 || index>=int(std::size(factoryLaneNames))) return false;
+    return applyBuiltInLane(factoryLane(size_t(index)));
+}
+bool Processor::loadInitLane() {
+    FactoryLane patch;
+    patch.lane.steps.fill(0);
+    return applyBuiltInLane(patch);
+}
+bool Processor::applyBuiltInLane(const FactoryLane& patch) {
+    if(busy.load()) return false;
     const auto& lane=patch.lane;const auto& fx=patch.fx;
     set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
     set("laneswing",float(lane.swing));set("lanehandoff",float(lane.handoff));

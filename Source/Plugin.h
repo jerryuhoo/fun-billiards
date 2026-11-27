@@ -77,6 +77,7 @@ struct SampleAssignment {
     juce::String name, encoded;
 };
 using SampleAssignments=std::array<SampleAssignment,types+drumRows>;
+struct FactoryLane;
 class Processor final : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
     Processor();
@@ -95,6 +96,7 @@ public:
     bool rollPattern(uint32_t seed,int face);
     bool saveLane();
     bool loadFactoryLane(int index);
+    bool loadInitLane();
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
     static constexpr int maxPresetBytes=128*1024*1024;
@@ -147,6 +149,7 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*,int) override;
 private:
+    bool applyBuiltInLane(const FactoryLane&);
     const std::atomic<float>* const stepLaneEnabled;
     Bank bank{}, synthBank{}, textureBank{};
     SampleAssignments imported{};
