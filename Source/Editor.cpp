@@ -2174,9 +2174,10 @@ void Editor::paint(Graphics& g) {
         auto* item=row(i);if(!item) break;
         float y=659.f+29.f*i;
         auto& c=*item;
+        const Rectangle<float> rowBounds(40.f,y+1.f,649.f,27.f);
         const bool current=previews[size_t(i)].getToggleState() ||
             (c.sourceClip>0 && lastUiCursor>=0 && proc.audibleClip.load()==c.sourceClip);
-        g.setColour(current?Colour(0xff2a4534):Colour(0xff152019));g.fillRoundedRectangle(40,y+1,649,27,5);
+        g.setColour(current?Colour(0xff2a4534):Colour(0xff152019));g.fillRoundedRectangle(rowBounds,5.f);
         if(takeArrival>=0. && page==0 && i==0) {
             const auto t=float(jlimit(0.,1.,(Time::getMillisecondCounterHiRes()-takeArrival)/430.));
             const float lightUp=1.f-t;
@@ -2192,8 +2193,16 @@ void Editor::paint(Graphics& g) {
         const auto caption=trimmed?fmt(c.seconds-c.trimSeconds,2)+"s / −"+String(roundToInt(c.trimSeconds*1000.))+"ms":
                                    fmt(c.seconds,2)+"s / "+String(c.hits)+" hits";
         word(g,caption,{399,y+1,128,24},11,dim,Justification::centredRight);
-        auto& wave=c.wave;g.setColour(mint.withAlpha(.68f));
-        for(size_t k=0;k<wave.size();++k) {float h=std::max(.55f,std::sqrt(wave[k])*17.f), x=133.f+float(k)*1.81f;g.drawLine(x,y+13-h,x,y+13+h,1);}
+        const auto waveform=Rectangle<float>(132.f,rowBounds.getY()+3.f,262.f,rowBounds.getHeight()-6.f);
+        Graphics::ScopedSaveState keep(g);
+        g.reduceClipRegion(waveform.toNearestInt());
+        g.setColour(mint.withAlpha(.68f));
+        const auto centre=waveform.getCentreY(), peakHeight=waveform.getHeight()*.5f-.5f;
+        for(size_t k=0;k<c.wave.size();++k) {
+            const auto peak=std::clamp(c.wave[k],0.f,1.f);
+            const auto h=std::max(.55f,std::sqrt(peak)*peakHeight), x=133.f+float(k)*1.81f;
+            g.drawLine(x,centre-h,x,centre+h,1.f);
+        }
     }
 }
 }

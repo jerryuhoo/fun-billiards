@@ -222,6 +222,25 @@ int main(int argc,char** argv) {
                     for(int j=0;j<105;++j) rack.processBlock(b,midi);
                     std::unique_ptr<AudioProcessorEditor> ui(rack.createEditor());
                     ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Break.png"));
+                    const auto takes=rack.history();
+                    const Rectangle<int> waveformArea{132,655,263,90};
+                    const auto thumbnails=ui->createComponentSnapshot(waveformArea,true,2.f);
+                    const auto hasWaveform=[&](int y) {
+                        for(int x=0;x<thumbnails.getWidth();++x) {
+                            const auto pixel=thumbnails.getPixelAt(x,(y-waveformArea.getY())*2);
+                            if(pixel.getGreen()>100 && pixel.getGreen()>pixel.getRed()+20 && pixel.getGreen()>pixel.getBlue()+15)
+                                return true;
+                        }
+                        return false;
+                    };
+                    for(int row=0;row<3;++row) {
+                        const auto& wave=takes[takes.size()-1-size_t(row)].wave;
+                        check(*std::max_element(wave.begin(),wave.end())>.8f,"Expected loud Takes for the waveform check");
+                        const auto top=659+29*row;
+                        check(hasWaveform(top+14),"Take waveform must remain visible");
+                        for(int y=top-2;y<=top+3;++y)
+                            check(!hasWaveform(y),"A loud waveform entered the gutter between Take Tray rows");
+                    }
                     MemoryBlock blob;rack.getStateInformation(blob);
                     rb::Processor recall;recall.setStateInformation(blob.getData(),int(blob.getSize()));
                     check(recall.get("breaktable")==1 && recall.get("balls")==21 && recall.get("couple")==3,"Break project recall failed");
