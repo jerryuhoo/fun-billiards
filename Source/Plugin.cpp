@@ -148,6 +148,7 @@ template<class F> void forEachLaneMixerId(F&& f) {
 }
 template<class F> void forEachLiveLaneParameter(F&& f) {
     f("sync");f("bpm");f(breakEndId);
+    for(auto* id:kBreakPlaybackIds) f(id);
     forEachLaneSoundId(f);
     forEachLanePresetDrumId(f);
     forEachLaneMixerId(f);
@@ -227,6 +228,11 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanelocks",1},"Lane lock mask",0,65535,0));
     l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanehandoff",1},"Lane break at step",0,16,0));
     l.add(std::make_unique<AudioParameterInt>(ParameterID{breakEndId,4},"Lane break through step",0,16,0));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{kBreakIn,5},"Break source in (%)",0,99,0));
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{kBreakOut,5},"Break source out (%)",1,100,100));
+    l.add(std::make_unique<AudioParameterFloat>(ParameterID{kBreakSpeed,5},"Break speed",
+                                               NormalisableRange<float>(.25f,4.f,.01f,.5f),1.f));
+    l.add(std::make_unique<B>(ParameterID{kBreakReverse,5},"Reverse break",false));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"laneroll",1},"Dice scope",
         StringArray{"Rhythm + Material","Material Only","Rhythm Only"},0));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"exportstart",1},"Export start",
@@ -484,6 +490,10 @@ std::pair<int,String> Processor::breakTakeSelection() const {
     const ScopedLock lock(meta);
     return {breakTakeId,breakTake.name};
 }
+Ref Processor::breakTakeAudio() const {
+    const ScopedLock lock(meta);
+    return breakTake.audio;
+}
 bool Processor::setBreakTake(int captureId) {
     SampleAssignment selected;
     if(captureId>0) {
@@ -558,6 +568,7 @@ Params Processor::params() const {
     p.lane.division=int(get("lanediv"));
     p.lane.tone=int(get("lanetone"));
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
+    p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),get(kBreakSpeed),get(kBreakReverse)>.5};
     p.lane.drumsEnabled=get("drumsenabled")>.5;p.lane.laneMute=get("lanemute")>.5;
     p.lane.drumKit=int(get("drumkit"));p.lane.drumLevel=get("drumlevel");
     if(p.lane.enabled) {
@@ -600,6 +611,8 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
     set("laneswing",float(lane.swing));set("lanehandoff",float(lane.handoff));
     set(breakEndId,float(lane.breakEnd));
+    set(kBreakIn,float(lane.breakPlayback.in));set(kBreakOut,float(lane.breakPlayback.out));
+    set(kBreakSpeed,float(lane.breakPlayback.speed));set(kBreakReverse,float(lane.breakPlayback.reverse));
     set("drumsenabled",patch.drums);set("lanemute",patch.laneMute);
     forEachLaneMixerId([&](const char* id){set(id,0.f);});
     set("drumkit",float(patch.kit));set("drumlevel",.82f);
@@ -633,6 +646,7 @@ String Processor::serialiseLanePreset() const {
     auto write=[&](const char* id){e.setAttribute(id,get(id));};
     forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
     write(breakEndId);
+    for(auto* id:kBreakPlaybackIds) write(id);
     for(auto* id:kLanePanIds) write(id);
     SampleAssignments samples;
     SampleAssignment take;
@@ -673,6 +687,10 @@ bool Processor::loadLanePreset(const String& xml) {
     };
     if(tree->hasAttribute(breakEndId)) parse(breakEndId);
     else useDefault(breakEndId);
+    for(auto* id:kBreakPlaybackIds) {
+        if(tree->hasAttribute(id)) parse(id);
+        else useDefault(id);
+    }
     if(schema>=2) forEachLanePresetDrumId(parse);
     else forEachLanePresetDrumId(useDefault);
     forEachLaneMixerId([&](const char* id) {
@@ -1193,6 +1211,7 @@ void Processor::setStateInformation(const void* b,int n) {
         restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
         restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
         restoreMissing(breakEndId);
+        for(auto* id:kBreakPlaybackIds) restoreMissing(id);
         restoreMissing("laneroll");restoreMissing("exportstart");
         for(auto* id:kLaneStepIds) restoreMissing(id);
         for(auto* id:kLanePitchIds) restoreMissing(id);

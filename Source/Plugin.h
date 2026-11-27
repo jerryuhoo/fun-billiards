@@ -28,6 +28,9 @@ inline constexpr const char* kLanePanIds[]={"lanepan01","lanepan02","lanepan03",
 inline constexpr const char* kLaneFxIds[]={"lanefx01","lanefx02","lanefx03","lanefx04","lanefx05","lanefx06","lanefx07","lanefx08","lanefx09","lanefx10","lanefx11","lanefx12","lanefx13","lanefx14","lanefx15","lanefx16"};
 inline constexpr const char* kLaneMixIds[]={"lanemix01","lanemix02","lanemix03","lanemix04","lanemix05","lanemix06","lanemix07","lanemix08","lanemix09","lanemix10","lanemix11","lanemix12","lanemix13","lanemix14","lanemix15","lanemix16"};
 inline constexpr const char* kLaneReverseIds[]={"lanerev01","lanerev02","lanerev03","lanerev04","lanerev05","lanerev06","lanerev07","lanerev08","lanerev09","lanerev10","lanerev11","lanerev12","lanerev13","lanerev14","lanerev15","lanerev16"};
+inline constexpr const char* kBreakIn="lanebreakin", *kBreakOut="lanebreakout",
+                           *kBreakSpeed="lanebreakspeed", *kBreakReverse="lanebreakreverse";
+inline constexpr const char* kBreakPlaybackIds[]{kBreakIn,kBreakOut,kBreakSpeed,kBreakReverse};
 inline constexpr const char* kDrumIds[]{"drumkick","drumsnare","drumhat","drumpercussion"};
 inline constexpr const char* kDrumLabels[]{"KICK","SNARE","HAT","PERC"};
 inline constexpr const char* kLaneGroupMixIds[]{"lanemute","lanesolo"};
@@ -99,6 +102,7 @@ public:
     bool loadInitLane();
     bool setBreakTake(int captureId);
     std::pair<int,juce::String> breakTakeSelection() const;
+    Ref breakTakeAudio() const;
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
     static constexpr int maxPresetBytes=160*1024*1024;

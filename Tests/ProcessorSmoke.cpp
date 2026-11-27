@@ -799,6 +799,37 @@ int main(int argc,char** argv) {
             check(p.playedSamples.load()/48000.>=bounded->take.breakAt &&
                   p.playedSamples.load()/48000.<bounded->take.breakUntil && handoffPicker->isVisible(),
                   "Playing a bounded Break must keep the Step Lane grid available");
+            const auto x=[&](int edge){return rb::table::project(rb::laneSlot(edge-1,16)).x;};
+            const auto drag=[&](Point<float> start,Point<float> finish,int expectFrom,int expectThrough) {
+                const auto now=Time::getCurrentTime();
+                const auto event=[&](Point<float> at,int mods,bool dragged) {
+                    return MouseEvent(mouse,at,ModifierKeys(mods),0.f,0.f,0.f,0.f,0.f,
+                                      ed.get(),ed.get(),now,start,now,1,dragged);
+                };
+                ed->mouseDown(event(start,ModifierKeys::leftButtonModifier,false));
+                ed->mouseDrag(event(finish,ModifierKeys::leftButtonModifier,true));
+                check(from->getSelectedId()==expectFrom+1 && through->getSelectedId()==expectThrough+1,
+                      "Break range menus should update during a drag");
+                ed->mouseUp(event(finish,0,true));
+            };
+            drag({(x(4)+x(9))*.5f,299.f},{(x(6)+x(11))*.5f,299.f},6,10);
+            drag({x(6),299.f},{x(5),299.f},5,10);
+            drag({x(11),299.f},{x(9),299.f},5,8);
+            auto* in=dynamic_cast<Slider*>(ed->findChildWithID("lane-break-in"));
+            auto* outPoint=dynamic_cast<Slider*>(ed->findChildWithID("lane-break-out"));
+            auto* speed=dynamic_cast<Slider*>(ed->findChildWithID("lane-break-speed"));
+            auto* reverse=dynamic_cast<ToggleButton*>(ed->findChildWithID("lane-break-reverse"));
+            auto* dice=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-dice"));
+            check(in && outPoint && speed && reverse && dice,"Missing Break source editing controls");
+            drag({742.f+274.f*.30f,333.f},{742.f+274.f*.25f,333.f},5,8);
+            check(in->getValue()==25.,"Dragging the waveform must update the In control");
+            outPoint->setValue(80.,sendNotificationSync);
+            speed->setValue(3.15,sendNotificationSync);
+            reverse->setToggleState(true,dontSendNotification);reverse->onClick();
+            const auto edited=waitForLoopEdit(p,bounded);
+            check(edited && edited!=bounded && edited->take.left!=bounded->take.left &&
+                  edited->take.lane.breakPlayback.in==25 && edited->take.lane.breakPlayback.reverse,
+                  "Break source edits must reach the running loop");
             saveImage(*ed,out.getChildFile("Fun Billiards - Break Window.png"));
             const auto preset=p.serialiseLanePreset();
             p.getStateInformation(mem);recall.setStateInformation(mem.getData(),int(mem.getSize()));
@@ -806,10 +837,18 @@ int main(int argc,char** argv) {
             check(recall.history().empty() && recall.breakTakeSelection().second=="Take 01" && recall.fire(false),
                   "The project must embed the Break Take independently of the Take Tray");
             ready(recall);
-            check(recall.latest()->take.left==bounded->take.left && recall.latest()->take.right==bounded->take.right,
-                  "Restoring the embedded Break Take changed its sound");
+            check(recall.latest()->take.left==edited->take.left && recall.latest()->take.right==edited->take.right,
+                  "Restoring the embedded Break Take and edits changed its sound");
             check(recall.loadLanePreset(preset) && recall.params().lane.breakEnd==8 &&
-                  recall.breakTakeSelection().second=="Take 01","The user preset must embed the Break source and interval");
+                  recall.params().lane.handoff==5 && recall.params().lane.breakPlayback.out==80 &&
+                  std::abs(recall.params().lane.breakPlayback.speed-3.15)<1.e-4 &&
+                  recall.params().lane.breakPlayback.reverse && recall.breakTakeSelection().second=="Take 01",
+                  "The user preset must embed the Break source, interval and editing controls");
+            dice->onClick();
+            const auto rolledBreak=p.params().lane;
+            check(rolledBreak.handoff==5 && rolledBreak.breakEnd==8 && p.breakTakeSelection().first==capture.id &&
+                  rolledBreak.breakPlayback.in<rolledBreak.breakPlayback.out && rolledBreak.breakPlayback.speed<=2.,
+                  "Break dice must randomize a valid source slice while keeping its grid placement and source");
         }
         {
             Host host;

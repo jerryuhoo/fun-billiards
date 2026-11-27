@@ -390,6 +390,18 @@ int main() {
         check(start==18225 && end==45000 && clipped.left.size()==end && clipped.left[start-1]==0.f &&
               clipped.left[start]==.5f && clipped.right[start]==.25f && clipped.left.back()==0.f &&
               clipped.audibleHits==1,"Take audio must resample in stereo and fade out inside the exact Break window");
+        for(size_t i=0;i<recorded.left.size();++i)
+            recorded.left[i]=float(i)/float(recorded.left.size());
+        p.lane.breakPlayback={25,75,2.,false};
+        const auto forward=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        p.lane.breakPlayback.reverse=true;
+        const auto reverse=rb::render(p,bank,{},48000,nullptr,nullptr,nullptr,{},&recorded);
+        check(forward.breakUntil==clipped.breakUntil && reverse.breakUntil==clipped.breakUntil &&
+              forward.left.size()==start+24000 && reverse.left.size()==forward.left.size() &&
+              forward.left[start+500]==recorded.left[12000+500] &&
+              reverse.left[start+500]==recorded.left[35999-500] &&
+              forward.left.back()==0.f && reverse.left.back()==0.f,
+              "Source trimming, speed and reverse must stay within the selected clip slice and grid window");
     }
     {
         rb::Params p;p.lane.enabled=true;p.lane.steps.fill(0);
