@@ -87,7 +87,14 @@ struct SampleAssignment {
     Ref audio;
     juce::String name, encoded;
 };
-using SampleAssignments=std::array<SampleAssignment,types+drumRows>;
+struct MaterialSamples {
+    std::array<SampleAssignment,materialSlotCount> samples;
+    int selected=-1;
+};
+struct SampleAssignments {
+    std::array<MaterialSamples,types> materials;
+    std::array<SampleAssignment,drumRows> drums;
+};
 struct StoredRackBreak {
     std::shared_ptr<const RackBreak> rack;
     juce::String encoded;
@@ -122,7 +129,7 @@ public:
     BreakWave breakRackWave(bool fromImpact) const;
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
-    static constexpr int maxPresetBytes=160*1024*1024;
+    static constexpr int maxPresetBytes=720*1024*1024;
     bool undoRoll();
     bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
     void toggleLaneLock(int i);
@@ -141,6 +148,9 @@ public:
     int previewingDrum() const;
     bool previewingBreak() const;
     void loadSample(int material, juce::File);
+    void loadMaterialSample(int material,int slot,const juce::File&);
+    void selectMaterialSlot(int material,int slot);
+    int selectedMaterialSlot(int material) const;
     void loadDrumSample(int row, juce::File);
     juce::String materialLabel(int m) const;
     juce::String drumSampleLabel(int row) const;
@@ -247,7 +257,7 @@ private:
     std::optional<uint64_t> beginSamplePreview(int slot);
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void toggleSamplePreview(int slot);
-    void setSample(int slot,const juce::File&);
+    Custom selectedMaterialAudio(Params&) const;
     StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;
     std::shared_ptr<const RackBreak> generateRackBreak(Params,const Custom&,double rate,unsigned materials,uint64_t sourceEpoch);
     Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);

@@ -90,26 +90,44 @@ std::optional<SampleAssignment> readSampleFile(const File& file,int seconds=samp
 }
 void appendSamples(XmlElement& root,const SampleAssignments& samples) {
     auto* assets=root.createNewChildElement(sampleAssetsTag);
-    assets->setAttribute("version",1);
-    for(size_t i=0;i<samples.size();++i) {
-        if(!samples[i].audio) continue;
+    assets->setAttribute("version",2);
+    const auto write=[&](const SampleAssignment& sample,int index,int variant) {
+        if(!sample.audio) return;
         auto* slot=assets->createNewChildElement("SAMPLE");
-        slot->setAttribute("slot",int(i));
-        slot->setAttribute("name",samples[i].name);
-        slot->setAttribute("data",samples[i].encoded);
+        slot->setAttribute("slot",index);
+        if(variant>=0) slot->setAttribute("variant",variant);
+        slot->setAttribute("name",sample.name);
+        slot->setAttribute("data",sample.encoded);
+    };
+    for(int i=0;i<types;++i) {
+        const auto& row=samples.materials[size_t(i)];
+        assets->setAttribute("selected"+String(i),row.selected);
+        for(int slot=0;slot<materialSlotCount;++slot) write(row.samples[size_t(slot)],i,slot);
     }
+    for(int row=0;row<drumRows;++row) write(samples.drums[size_t(row)],types+row,-1);
 }
 std::optional<SampleAssignments> readSamples(const XmlElement& assets) {
-    if(assets.getIntAttribute("version")!=1) return std::nullopt;
+    const auto version=assets.getIntAttribute("version");
+    if(version!=1 && version!=2) return std::nullopt;
     SampleAssignments samples;
+    if(version==2) for(int i=0;i<types;++i) {
+        const auto value=assets.getIntAttribute("selected"+String(i),-1);
+        if(value< -1 || value>=materialSlotCount) return std::nullopt;
+        samples.materials[size_t(i)].selected=value;
+    }
     for(const auto* slot:assets.getChildIterator()) {
         const int index=slot->getIntAttribute("slot",-1);
-        if(!slot->hasTagName("SAMPLE") || index<0 || index>=int(samples.size()) || samples[size_t(index)].audio)
-            return std::nullopt;
+        if(!slot->hasTagName("SAMPLE") || index<0 || index>=types+drumRows) return std::nullopt;
+        const auto variant=version==1?factorySampleCount:slot->getIntAttribute("variant",-1);
+        if(index<types && (variant<0 || variant>=materialSlotCount)) return std::nullopt;
+        auto& sample=index<types?samples.materials[size_t(index)].samples[size_t(variant)]:
+                                  samples.drums[size_t(index-types)];
+        if(sample.audio) return std::nullopt;
         auto encoded=slot->getStringAttribute("data");
         auto audio=decodeSample(encoded);
         if(!audio) return std::nullopt;
-        samples[size_t(index)]={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),std::move(encoded)};
+        sample={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),std::move(encoded)};
+        if(version==1 && index<types) samples.materials[size_t(index)].selected=variant;
     }
     return samples;
 }
@@ -566,19 +584,24 @@ void Processor::toggleSamplePreview(int slot) {
     pool.addJob([this,slot,generation=*generation,palette,tone,blend,kit,rate] {
         if(generation!=samplePreviewGeneration.load()) return;
         Ref sample;
+        int variant=-1;
         {
             const ScopedLock lock(meta);
-            sample=imported[size_t(slot)].audio;
+            if(slot<types) {
+                const auto& row=imported.materials[size_t(slot)];
+                variant=row.selected;
+                if(variant>=0) sample=row.samples[size_t(variant)].audio;
+            } else sample=imported.drums[size_t(slot-types)].audio;
         }
         if(!sample && slot>=types) {
             auto voice=renderDrumVoice(kit,slot-types,rate);
             sample=std::make_shared<Sample>(Sample{rate,std::move(voice.left),std::move(voice.right)});
-        } else if(!sample) {
+        } else if(!sample && variant<factorySampleCount) {
             const auto material=size_t(slot);
-            const auto variant=size_t(laneVariant(tone,slot));
-            sample=factoryVoice(bank,&synthBank,&textureBank,material,variant,palette);
+            const auto voice=size_t(variant>=0?variant:laneVariant(tone,slot));
+            sample=factoryVoice(bank,&synthBank,&textureBank,material,voice,palette);
             if(palette==3 && blend>0. && sample) {
-                const auto& layer=(laneUsesSynthLayer(tone,material)?synthBank:textureBank)[material][variant];
+                const auto& layer=(laneUsesSynthLayer(tone,material)?synthBank:textureBank)[material][voice];
                 if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
             }
         }
@@ -608,7 +631,7 @@ void Processor::toggleBreakPreview() {
             const ScopedLock lock(meta);
             if(epoch!=breakSourceEpoch) {publishSamplePreview(generation,{});return;}
             audio=breakTake.audio;rack=breakRack.rack;
-            for(size_t i=0;i<materials.size();++i) materials[i]=imported[i].audio;
+            materials=selectedMaterialAudio(p);
         }
         if(!audio && !rack) {
             p.seed=uint32_t(Random::getSystemRandom().nextInt());
@@ -626,8 +649,13 @@ void Processor::toggleBreakPreview() {
 }
 String Processor::materialLabel(int m) const {
     const ScopedLock lock(meta);
-    const auto& sample=imported[size_t(m)];
-    if(sample.audio) return sample.name;
+    const auto& row=imported.materials[size_t(m)];
+    if(row.selected>=0) {
+        const auto& sample=row.samples[size_t(row.selected)];
+        if(sample.audio) return sample.name;
+        if(row.selected>=factorySampleCount) return "Empty slot";
+        return "Factory "+String(row.selected+1).paddedLeft('0',2);
+    }
     switch(int(get("palette"))) {
         case 1:return synthNames[size_t(m)];
         case 2:return textureNames[size_t(m)];
@@ -637,7 +665,7 @@ String Processor::materialLabel(int m) const {
 }
 String Processor::drumSampleLabel(int row) const {
     const ScopedLock lock(meta);
-    const auto& sample=imported[size_t(types+row)];
+    const auto& sample=imported.drums[size_t(row)];
     return sample.audio?sample.name:"Factory kit";
 }
 std::pair<int,String> Processor::breakTakeSelection() const {
@@ -718,7 +746,7 @@ bool Processor::regenerateBreakRack() {
         epoch=++breakSourceEpoch;
         p.seed=uint32_t(Random::getSystemRandom().nextInt());
         if(breakRack.rack && p.seed==breakRack.rack->recipe.seed) ++p.seed;
-        for(size_t i=0;i<custom.size();++i) custom[i]=imported[i].audio;
+        custom=selectedMaterialAudio(p);
     }
     const auto rate=std::clamp(hostRate.load(),8000.,192000.);
     const auto audible=laneAudibility(p.lane).materials;
@@ -741,6 +769,15 @@ bool Processor::regenerateBreakRack() {
     });
     return true;
 }
+Custom Processor::selectedMaterialAudio(Params& p) const {
+    Custom custom;
+    for(size_t i=0;i<custom.size();++i) {
+        const auto& row=imported.materials[i];
+        if(row.selected>=0) custom[i]=row.samples[size_t(row.selected)].audio;
+        p.materialVariants[i]=row.selected<factorySampleCount?row.selected:-1;
+    }
+    return custom;
+}
 Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sourceEpoch) {
     Custom materials;
     DrumSamples drums;
@@ -748,8 +785,8 @@ Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sou
     std::shared_ptr<const RackBreak> rack;
     {
         const ScopedLock lock(meta);
-        for(size_t i=0;i<materials.size();++i) materials[i]=imported[i].audio;
-        for(size_t i=0;i<drums.size();++i) drums[i]=imported[materials.size()+i].audio;
+        materials=selectedMaterialAudio(p);
+        for(size_t i=0;i<drums.size();++i) drums[i]=imported.drums[i].audio;
         breakAudio=breakTake.audio;
         rack=breakRack.rack;
     }
@@ -1288,12 +1325,50 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
     return true;
 }
 void Processor::loadSample(int material,File file) {
-    if(material>=0 && material<types) setSample(material,file);
+    loadMaterialSample(material,-1,file);
+}
+void Processor::loadMaterialSample(int material,int slot,const File& file) {
+    if(material<0 || material>=types || slot< -1 || slot>=materialSlotCount) return;
+    auto sample=readSampleFile(file);
+    {
+        const ScopedLock lock(meta);
+        if(!sample) {error="Could not read "+file.getFileName()+".";return;}
+        auto& row=imported.materials[size_t(material)];
+        if(!sample->audio) row={};
+        else {
+            if(slot<0) {
+                const auto free=std::find_if(row.samples.begin()+factorySampleCount,row.samples.end(),
+                                             [](const auto& item){return !item.audio;});
+                if(free==row.samples.end()) {error="Sample row full. Choose a slot to replace.";return;}
+                slot=int(free-row.samples.begin());
+            }
+            row.samples[size_t(slot)]=std::move(*sample);
+            row.selected=slot;
+        }
+        error.clear();
+        laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+    }
+    if(previewingMaterial()==material) toggleSamplePreview(material);
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+}
+int Processor::selectedMaterialSlot(int material) const {
+    const ScopedLock lock(meta);
+    return material>=0 && material<types?imported.materials[size_t(material)].selected:-1;
+}
+void Processor::selectMaterialSlot(int material,int slot) {
+    if(material<0 || material>=types || slot< -1 || slot>=materialSlotCount) return;
+    {
+        const ScopedLock lock(meta);
+        auto& selected=imported.materials[size_t(material)].selected;
+        if(selected==slot) return;
+        selected=slot;
+        laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+    }
+    if(previewingMaterial()==material) toggleSamplePreview(material);
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 void Processor::loadDrumSample(int row,File file) {
-    if(row>=0 && row<drumRows) setSample(types+row,file);
-}
-void Processor::setSample(int slot,const File& file) {
+    if(row<0 || row>=drumRows) return;
     auto sample=readSampleFile(file);
     {
         const ScopedLock lock(meta);
@@ -1301,7 +1376,7 @@ void Processor::setSample(int slot,const File& file) {
             error="Could not read "+file.getFileName()+".";
             return;
         }
-        imported[size_t(slot)]=std::move(*sample);
+        imported.drums[size_t(row)]=std::move(*sample);
         error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
@@ -1534,7 +1609,10 @@ void Processor::setStateInformation(const void* b,int n) {
             const auto path=xml->getStringAttribute("sample"+String(i));
             if(path.isEmpty() || !File::isAbsolutePath(path)) continue;
             const auto file=File(path);
-            if(auto sample=readSampleFile(file)) samples[size_t(i)]=std::move(*sample);
+            if(auto sample=readSampleFile(file)) {
+                samples.materials[size_t(i)].samples[factorySampleCount]=std::move(*sample);
+                samples.materials[size_t(i)].selected=factorySampleCount;
+            }
             else sampleError="Could not find or read "+file.getFileName()+".";
         }
         for(int i=0;i<types;++i) xml->removeAttribute("sample"+String(i));

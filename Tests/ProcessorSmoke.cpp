@@ -198,8 +198,32 @@ int main(int argc,char** argv) {
                   std::abs(buffer.getSample(1,0)+.375f)<2.e-7f,"Custom stereo preview did not replace the factory sample");
             p.processBlock(buffer,midi);
             check(p.previewingMaterial()==-1 && p.history().size()==takeCount,"Sample preview did not finish or created a Take");
+            auto* previous=dynamic_cast<TextButton*>(ed->findChildWithID("previous-sample-1"));
+            auto* next=dynamic_cast<TextButton*>(ed->findChildWithID("next-sample-1"));
+            check(previous && next && p.selectedMaterialSlot(1)==7,"A second import must use the next free slot");
+            previous->onClick();
+            check(p.selectedMaterialSlot(1)==6 && p.materialLabel(1)==clipFile.getFileName(),
+                  "The Previous arrow should recover the first imported sound");
+            next->onClick();
+            check(p.materialLabel(1)==sampleFile.getFileName(),"The Next arrow should recover the second imported sound");
+            p.loadSample(1,clipFile);p.loadSample(1,sampleFile);p.loadSample(1,clipFile);
+            check(p.selectedMaterialSlot(1)==9 && p.materialLabel(1)==sampleFile.getFileName(),
+                  "The ten-slot rack must preserve earlier sounds when the row is full");
+            MemoryBlock rackState;p.getStateInformation(rackState);
+            rb::Processor recovered;
+            recovered.setStateInformation(rackState.getData(),int(rackState.getSize()));
+            check(recovered.selectedMaterialSlot(1)==9 && recovered.materialLabel(1)==sampleFile.getFileName(),
+                  "The selected rack slot and sample should survive project restore");
+            recovered.selectMaterialSlot(1,6);
+            check(recovered.materialLabel(1)==clipFile.getFileName() && recovered.loadLanePreset(p.serialiseLanePreset()) &&
+                  recovered.selectedMaterialSlot(1)==9,"User presets must also restore the entire selected rack");
             Timer::callPendingTimersSynchronously();
             saveImage(*ed,out.getChildFile("Fun Billiards - Sample Rack.png"),{721,474,314,280},2.f);
+            static_cast<TextButton*>(ed->findChildWithID("sample-restore-1"))->onClick();
+            p.selectMaterialSlot(1,6);
+            check(p.materialLabel(1)=="Empty slot","Restore should remove all user samples from the material row");
+            p.selectMaterialSlot(1,0);
+            check(p.materialLabel(1)=="Factory 01","Restore should return factory variants to the row");
         }
         {
             rb::Processor rack;

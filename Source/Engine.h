@@ -13,7 +13,7 @@
 namespace rb {
 constexpr double pi = 3.14159265358979323846, width = 1.6, height = 1., radius = .019;
 constexpr int types = 5;
-inline constexpr int rackBallLimit=21;
+inline constexpr int rackBallLimit=21,factorySampleCount=6,materialSlotCount=10;
 constexpr std::array<const char*, types> names {"Glass", "Wood", "Iron", "Ceramic", "Rubber"};
 struct V {
     double x{}, y{};
@@ -214,7 +214,7 @@ inline V laneSlot(int i,int count) {
 inline double laneLaunch(double ppq) {
     return std::ceil(ppq-1.e-8);
 }
-struct Params { int palette=0; double paletteMix=defaultHybridMix; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; };
+struct Params { int palette=0; double paletteMix=defaultHybridMix; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; std::array<int,types> materialVariants{-1,-1,-1,-1,-1}; };
 using Bank = std::array<std::array<Ref,6>, types>;
 using Custom = std::array<Ref,types>;
 inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* texture,size_t material,size_t variant,int palette) {
@@ -828,7 +828,9 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         if(followsRack && custom[m]) return custom[m].get();
         const auto palette=followsRack?p.palette:overridePalette;
         const auto blend=followsRack?p.paletteMix:defaultHybridMix;
-        const auto v=p.lane.enabled?size_t(laneVariant(p.lane.tone,int(m))):size_t(rng()%6);
+        const auto chosen=p.lane.enabled?size_t(laneVariant(p.lane.tone,int(m))):size_t(rng()%6);
+        const auto variant=p.materialVariants[m];
+        const auto v=followsRack && variant>=0 && variant<factorySampleCount?size_t(variant):chosen;
         const auto& first=factoryVoice(bank,synth,texture,m,v,palette);
         if(palette==3 && first && blend>0) {
             auto* layer=(p.lane.enabled?laneUsesSynthLayer(p.lane.tone,m):paletteRng()%100<64)?synth:texture;

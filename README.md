@@ -81,7 +81,9 @@ Aim by moving the mouse, pull back and release, or press **Shoot**. Pocket six b
 
 ## Samples and WAV export
 
-The Sample Rack has five materials with original Material, Synth, and Texture voices. **Hybrid** preserves the material attack and blends in an electronic tail. Rows in the Sample Rack and Drum Rack have audition, load, and restore controls. You can drop WAV, AIFF, FLAC, OGG, or MP3 files onto a row, including from a DAW that provides the underlying file. Each row uses up to the first three seconds of mono or stereo audio. Imported samples are embedded in the project and user preset.
+Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
+
+The rack has Material, Synth, and Texture banks. **Hybrid** preserves the material attack and adds an electronic tail. Sample Rack and Drum Rack accept WAV, AIFF, FLAC, OGG, and MP3, including drops from DAWs that provide the underlying file. Each sample uses up to the first three seconds of mono or stereo audio. The slot contents and selection are embedded in the project and user preset.
 
 The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid Start** retains leading rests. **Trim to First Sound** removes the leading silence while retaining the start of the audible event. Use the arrows to page through recordings, the play icon to audition them, and **Drag WAV** to move one into your session. In Ableton Live, **Collect All and Save** can keep the imported WAV with the project.
 

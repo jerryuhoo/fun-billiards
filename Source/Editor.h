@@ -130,6 +130,8 @@ private:
     juce::TextButton shot{"FIRE"}, halt{"STOP"}, saveTake{"SAVE TAKE"}, older, newer;
     bool savingTake=false;
     std::array<juce::TextButton,types> samplePreviews, imports, reset;
+    std::array<juce::TextButton,types> previousSample,nextSample;
+    std::array<int,types> materialSlots{-1,-1,-1,-1,-1};
     struct DrumSampleButtons {juce::TextButton preview,load,restore;};
     std::array<DrumSampleButtons,drumRows> drumSampleButtons;
     struct EditorTooltips final : juce::TooltipWindow {
@@ -184,7 +186,7 @@ private:
     void cancelAim();
     void timerCallback() override;
     void import(int);
-    void loadSampleIntoSlot(int,const juce::File&);
+    void loadSampleIntoSlot(int,const juce::File&,int variant=-1);
     void drag(int);
     bool tableShotPlaying() const;
     juce::Point<float> view(V) const;

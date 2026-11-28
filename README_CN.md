@@ -79,7 +79,9 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 
 ## 采样与 WAV 导出
 
-采样架提供五种材质，分别有原创的 Material、Synth 和 Texture 音色。**Hybrid** 保留材质起音并混入电子尾声。Sample Rack 和 Drum Rack 的行都支持试听、载入和恢复。可拖入 WAV、AIFF、FLAC、OGG 或 MP3，也可从能提供底层文件的 DAW 拖入。每行使用最多前三秒的单声道或立体声音频，导入的采样会嵌入工程和用户预设。
+采样架的每种材质有 **10 个音色槽**，用左右箭头浏览。01–06 初始为内置音色，07–10 初始为空。**Auto** 使用内置音色变体。用播放图标试听，用文件夹载入所选槽，也可拖文件到这一行填充可用的用户槽。回转箭头清除该材质的自定义音色并恢复内置槽。
+
+采样架提供 Material、Synth 和 Texture 音色，**Hybrid** 保留材质起音并混入电子尾声。Sample Rack 和 Drum Rack 支持 WAV、AIFF、FLAC、OGG 或 MP3，也可从能提供底层文件的 DAW 拖入。每个样本使用最多前三秒的单声道或立体声音频，槽位内容和当前选择都会随工程与用户预设保存。
 
 **Take Tray** 在当前会话内存放 24 位立体声 WAV。**Keep Grid Start** 保留起始休止，**Trim to First Sound** 裁去前导静音并保留起音。用左右箭头翻页，用播放图标试听，再用 **Drag WAV** 拖进工程。在 Ableton Live 中可用 **Collect All and Save** 把导入的 WAV 一起保存在工程里。
 
