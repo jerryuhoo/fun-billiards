@@ -90,7 +90,7 @@ The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid St
 
 ## Settings and updates
 
-Open the gear in the header to see the build version, Blue Wings Music branding, and the Impact FX setting. Builds configured with a public GitHub release repository offer a manual update check and an opt-in startup check. An available update opens the release page for manual download.
+Open the gear in the header to see the build version, Blue Wings Music branding, and **Impact Visuals**. The switch controls collision flashes, ball trails, and scoring animations. Builds configured with a public GitHub release repository offer a manual update check and an opt-in startup check. An available update opens the release page for manual download.
 
 ## Build from source
 

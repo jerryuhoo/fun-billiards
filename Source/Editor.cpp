@@ -779,7 +779,7 @@ public:
         close.setTooltip("Close settings (Esc)");
         close.onClick=[this]{owner.setSettingsVisible(false);};
         impact.setComponentID("settings-impact-fx");
-        impact.setTooltip("Show artwork when balls collide.");
+        impact.setTooltip("Show collision flashes, ball trails, and scoring effects.");
         impactAttach=std::make_unique<BAttach>(owner.proc.state,"impactui",impact);
         autoCheck.setComponentID("settings-auto-update");
         autoCheck.setTooltip("Check for a published Fun Billiards update when the plug-in editor opens.");
@@ -863,7 +863,7 @@ private:
     std::unique_ptr<Drawable> wingsLogo;
     Rectangle<int> panel;
     TextButton close,check{"CHECK FOR UPDATES"},release{"VIEW RELEASE"};
-    ToggleButton impact{"IMPACT FX"},autoCheck{"CHECK ON STARTUP"};
+    ToggleButton impact{"IMPACT VISUALS"},autoCheck{"CHECK ON STARTUP"};
     std::unique_ptr<BAttach> impactAttach;
     UpdateCheck updates;
     String updateStatus;
@@ -1102,9 +1102,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     reverseTiming.setTitle("Reverse timing");
     reverseTiming.setTooltip("After Hit reverses the slice. Suck-In rises before the collision and keeps the original attack.");
     fxBody.addChildComponent(reverseTiming);
-    addAndMakeVisible(visualsToggle);
-    visualsToggle.setTooltip("Enable event-based impact art; this does not affect audio");
-    visualsAttach=std::make_unique<BAttach>(proc.state,"impactui",visualsToggle);
     auto addSampleButtons=[this](TextButton& preview,TextButton& load,TextButton& restore,int slot,
                                 const String& suffix,const String& name) {
         preview.setComponentID("sample-preview-"+suffix);
@@ -2058,7 +2055,7 @@ void Editor::resized() {
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
     saveLanePreset.setBounds(263,103,30,26);
-    freeTableReset.setBounds(546,103,28,24);
+    freeTableReset.setBounds(669,103,28,24);
     laneControlsHeading.setBounds(735,102,284,28);
     drumMaster.setBounds(742,173,274,26);
     laneGroupMix.setBounds(282,154,24,24);drumGroupMix.setBounds(391,154,24,24);
@@ -2090,7 +2087,6 @@ void Editor::resized() {
     lanePitch.setBounds(190,483,145,25);
     laneGain.setBounds(349,483,145,25);
     lanePan.setBounds(508,483,143,25);
-    visualsToggle.setBounds(581,105,116,20);
     paletteLayer.slide.setBounds(896,725,120,19);
     gameplayTab.setBounds(741,107,135,29);effectsTab.setBounds(881,107,135,29);
     callPocket.setBounds(742,181,274,29);
@@ -3052,7 +3048,7 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
 void Editor::drawClub(Graphics& g) {
     card(g,{27,98,687,516},slab);
     word(g,"01   /   CLUB GAME",{42,103,235,25},13,light,Justification::centredLeft,true);
-    word(g,"MOVE TO AIM / PULL BACK + RELEASE",{308,103,260,25},10,dim,Justification::centredRight,true);
+    word(g,"MOVE TO AIM / PULL BACK + RELEASE",{437,103,260,25},10,dim,Justification::centredRight,true);
     if(!tableTexture.isValid()) tableTexture=makeTableTexture();
     g.drawImageAt(tableTexture,0,0);
     double time=-1.;
@@ -3206,7 +3202,7 @@ void Editor::paint(Graphics& g) {
     const bool relay=p.lane.enabled && relayShowing;
     word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   MOVING BALLS":"01   /   FIXED TARGETS",{42,103,310,25},13,light,Justification::centredLeft,true);
     const auto tableHint=p.rack.enabled&&p.play.call?"CLICK OR DRAG A POCKET":"CLICK TO AIM / PULL BACK TO SHOOT";
-    if(!p.lane.enabled) word(g,tableHint,{253,103,280,25},10,dim,Justification::centredRight,true);
+    if(!p.lane.enabled) word(g,tableHint,{377,103,280,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
     if(p.lane.enabled) {

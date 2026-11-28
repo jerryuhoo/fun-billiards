@@ -1531,6 +1531,10 @@ int main(int argc,char** argv) {
             auto* settingsButton=dynamic_cast<TextButton*>(ed->findChildWithID("plugin-settings"));
             auto* settings=ed->findChildWithID("plugin-settings-panel");
             check(settingsButton && settings && !settings->isVisible(),"The settings icon should open a closed panel");
+            for(const auto* child:ed->getChildren())
+                if(const auto* toggle=dynamic_cast<const ToggleButton*>(child))
+                    check(toggle->getButtonText()!="IMPACT FX" && toggle->getButtonText()!="IMPACT VISUALS",
+                          "Impact Visuals should be available only in Settings");
             settingsButton->onClick();
             auto* impact=dynamic_cast<ToggleButton*>(settings->findChildWithID("settings-impact-fx"));
             auto* autoUpdate=settings->findChildWithID("settings-auto-update");
@@ -1538,6 +1542,7 @@ int main(int argc,char** argv) {
             check(settings->isVisible() && impact && autoUpdate && checkUpdate &&
                   autoUpdate->isEnabled()==rb::UpdateCheck::configured() &&
                   checkUpdate->isEnabled()==rb::UpdateCheck::configured(),"Settings should reflect the configured release channel");
+            check(impact->getButtonText()=="IMPACT VISUALS","Settings should label the switch as a visual preference");
             const bool showImpact=p.get("impactui")>.5;
             impact->setToggleState(!showImpact,sendNotificationSync);
             check((p.get("impactui")>.5)!=showImpact,"The settings Impact FX toggle should update the project parameter");

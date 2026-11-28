@@ -88,9 +88,7 @@ private:
     juce::TextButton settingsButton;
     void setSettingsVisible(bool visible);
     juce::ComboBox reverseTiming;
-    juce::ToggleButton visualsToggle{"IMPACT FX"};
     std::unique_ptr<CAttach> reverseAttach;
-    std::unique_ptr<BAttach> visualsAttach;
     std::vector<float> uiParams;
     double lastUiTempo=-1;
     int lastUiCursor=-999;
