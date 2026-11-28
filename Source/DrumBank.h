@@ -155,7 +155,8 @@ inline DrumLayer renderDrums (const std::array<std::uint16_t, 4>& masks, int kit
         {
             if (!(masks[role] & (std::uint16_t { 1 } << i)))
                 continue;
-            if (!std::isfinite (seconds[i]) || seconds[i] < 0.0 || seconds[i] > 120.0)
+            // Six beats per dotted whole note, 16 steps, and a minimum tempo of 30 BPM.
+            if (!std::isfinite (seconds[i]) || seconds[i] < 0.0 || seconds[i] > 192.0)
                 continue;
             if (voice.left.empty())
                 voice = renderDrumVoice (kit, role, rate, samples[role]);

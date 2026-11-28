@@ -504,6 +504,27 @@ int main() {
         check(beats>=24,"Insufficient independent drum patterns");
         check(breaks==2,"Both Break presets should be present");
         check(panned>=5 && centered>=5,"The preset library should include both spatial and centered patterns");
+        rb::LaneSettings extended;
+        extended.length=7;extended.division=11;extended.swing=75.;
+        extended.handoff=5;extended.breakEnd=7;
+        extended.steps.fill(1);
+        const auto triplets=rb::traceLane(extended,120.);
+        const auto boundary=rb::breakWindow(extended,120.,48000.);
+        check(std::abs(triplets.stop-7./6.)<1.e-9 && std::abs(triplets.hits[1].t-.25)<1.e-9 &&
+              extended.startsOnBeat(3) && !extended.startsOnBeat(2) &&
+              boundary.start==32000 && boundary.end==56000 && boundary.loop==56000,
+              "Swung triplets and Break must share the exact odd-length loop boundary");
+        extended.division=16;
+        check(extended.beatStep()==6. && extended.startsOnBeat(1),"Dotted whole note lost its beat markers");
+        rb::Params slowDrums;
+        slowDrums.lane=extended;slowDrums.lane.enabled=true;slowDrums.lane.length=16;
+        slowDrums.lane.steps.fill(0);slowDrums.lane.handoff=0;
+        slowDrums.lane.drumsEnabled=true;slowDrums.lane.drumMasks[0]=1u<<15;
+        slowDrums.bpm=30.;
+        const auto lateDrum=rb::render(slowDrums,bank,{},1000.);
+        check(lateDrum.drumHits==1 && lateDrum.scene.stop==192.,"Long divisions dropped the last drum hit");
+        extended.length=1;
+        check(rb::rollLane(extended,42,1).steps[0]>0,"Rolling a full one-step grid must terminate with a ball");
         p.lane=rb::LaneSettings{};
         p.lane.enabled=true;p.sync=true;p.bpm=128.;p.lane.length=8;p.lane.swing=62;
         p.lane.steps.fill(0);p.lane.drumsEnabled=true;

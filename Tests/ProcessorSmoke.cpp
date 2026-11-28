@@ -500,6 +500,40 @@ int main(int argc,char** argv) {
             check(!p.latest()->take.lane.enabled && !p.latest()->take.scene.bodies.empty(),"Physics lost after switching mode");
         }
         {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* grid=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-count"));
+            auto* division=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-division"));
+            check(grid && division && grid->getNumItems()==rb::maxLaneSteps &&
+                  division->getNumItems()==int(rb::laneDivisions.size()),"The expanded grid menus are incomplete");
+            grid->setSelectedId(12,sendNotificationSync);
+            division->setSelectedId(12,sendNotificationSync); // 1/8 triplet
+            check(p.params().lane.count()==12 && division->getText()=="1/8 T","The triplet grid selection failed");
+            check(p.fire(false),"Could not play the triplet grid");ready(p);
+            const auto triplet=p.latest();
+            check(triplet && triplet->loopSamples==96000,"Twelve 1/8 triplets must loop over one 4/4 bar");
+            AudioBuffer<float> audio(2,256);MidiBuffer midi;p.processBlock(audio,midi);
+            division->setSelectedId(21,sendNotificationSync); // Dotted 1/16
+            const auto dotted=waitForLoopEdit(p,triplet);
+            check(dotted && dotted!=triplet && dotted->loopSamples==108000 && p.takeCount()==0,
+                  "A live division edit should replace the loop without saving a take");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Expanded Grid.png"));
+
+            MemoryBlock project;p.getStateInformation(project);
+            rb::Processor recall;recall.setStateInformation(project.getData(),int(project.getSize()));
+            check(recall.params().lane.count()==12 && recall.params().lane.division==20,
+                  "The host project lost the extended grid");
+            const auto preset=p.serialiseLanePreset();
+            check(recall.loadInitLane() && recall.params().lane.count()==16 && recall.params().lane.division==1 &&
+                  recall.loadLanePreset(preset) && recall.params().lane.count()==12 && recall.params().lane.division==20,
+                  "Init or preset recall failed to restore grid settings");
+            auto legacy=parseXML(preset);
+            legacy->removeAttribute("lanesteps");legacy->removeAttribute("lanedivext");
+            legacy->setAttribute("lanecount",0);legacy->setAttribute("lanediv",2);
+            check(recall.loadLanePreset(legacy->toString()) && recall.params().lane.count()==8 &&
+                  recall.params().lane.division==2,"Legacy presets must clear grid overrides");
+        }
+        {
             rb::Processor p;p.prepareToPlay(48000.,257);p.set("steplane",1);
             std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
             auto* sync=dynamic_cast<ToggleButton*>(editor->findChildWithID("tempo-sync"));

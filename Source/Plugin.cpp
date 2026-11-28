@@ -249,8 +249,12 @@ template<class F> void forEachLaneMixerId(F&& f) {
     for(const auto& ids:kLaneMaterialMixIds) for(auto* id:ids) f(id);
     for(const auto& ids:kDrumRowMixIds) for(auto* id:ids) f(id);
 }
+constexpr const char* extraLaneSteps="lanesteps";
+constexpr const char* extraLaneDivision="lanedivext";
+constexpr const char* extraLaneGridIds[]{extraLaneSteps,extraLaneDivision};
 template<class F> void forEachLiveLaneParameter(F&& f) {
     f("sync");f("bpm");f(breakEndId);
+    for(auto* id:extraLaneGridIds) f(id);
     for(auto* id:kBreakSettingIds) f(id);
     forEachLaneSoundId(f);
     forEachLanePresetDrumId(f);
@@ -328,7 +332,12 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<B>(ParameterID{"steplane",1},"Step Lane mode",true));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanecount",1},"Lane step count",StringArray{"8 Steps","16 Steps"},1));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanediv",1},"Lane note division",
-        StringArray{kLaneDivisionLabels[0],kLaneDivisionLabels[1],kLaneDivisionLabels[2]},1));
+        StringArray{laneDivisions[0].label,laneDivisions[1].label,laneDivisions[2].label},1));
+    // Keep the original parameters and their normalised values stable for saved host automation.
+    l.add(std::make_unique<AudioParameterInt>(ParameterID{extraLaneSteps,11},"Grid length override",0,maxLaneSteps,0));
+    StringArray divisions{"Follow lane note division"};
+    for(size_t i=legacyLaneDivisionCount;i<laneDivisions.size();++i) divisions.add(laneDivisions[i].label);
+    l.add(std::make_unique<AudioParameterChoice>(ParameterID{extraLaneDivision,11},"Extended lane note division",divisions,0));
     l.add(std::make_unique<AudioParameterInt>(ParameterID{"lanetone",1},"Lane sample variation",0,65535,0));
     StringArray laneVoices{"Rest"};
     for(auto* name:names) laneVoices.add(name);
@@ -829,8 +838,9 @@ Params Processor::params() const {
     for(int i=0;i<3;++i) p.play.pockets[size_t(i)]={get(kBagAxes[i][0]),get(kBagAxes[i][1])};
     p.palette=int(get("palette"));p.paletteMix=get("palblend");
     p.lane.enabled=get("steplane")>.5;
-    p.lane.length=get("lanecount")>.5?16:8;
-    p.lane.division=int(get("lanediv"));
+    p.lane.length=laneStepCount();
+    const int divisionOverride=int(get(extraLaneDivision));
+    p.lane.division=divisionOverride>0?divisionOverride+legacyLaneDivisionCount-1:int(get("lanediv"));
     p.lane.tone=int(get("lanetone"));
     p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
     p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),
@@ -865,6 +875,24 @@ Params Processor::params() const {
         }
     return p;
 }
+int Processor::laneStepCount() const {
+    const int count=int(get(extraLaneSteps));
+    return count>0?count:get("lanecount")>.5?16:8;
+}
+void Processor::setLaneStepCount(int count) {
+    count=std::clamp(count,1,maxLaneSteps);
+    if(count==8 || count==16) {
+        set("lanecount",count==16?1.f:0.f);
+        set(extraLaneSteps,0.f);
+    } else set(extraLaneSteps,float(count));
+}
+void Processor::setLaneDivision(int division) {
+    division=std::clamp(division,0,int(laneDivisions.size())-1);
+    if(division<legacyLaneDivisionCount) {
+        set("lanediv",float(division));
+        set(extraLaneDivision,0.f);
+    } else set(extraLaneDivision,float(division-legacyLaneDivisionCount+1));
+}
 bool Processor::loadFactoryLane(int index) {
     if(index<0 || index>=int(std::size(factoryLaneNames))) return false;
     return applyBuiltInLane(factoryLane(size_t(index)));
@@ -877,7 +905,7 @@ bool Processor::loadInitLane() {
 bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     if(busy.load()) return false;
     const auto& lane=patch.lane;const auto& fx=patch.fx;
-    set("lanecount",lane.count()==16?1.f:0.f);set("lanediv",float(lane.division));
+    setLaneStepCount(lane.count());setLaneDivision(lane.division);
     set("laneswing",float(lane.swing));set("lanehandoff",float(lane.handoff));
     set(breakEndId,float(lane.breakEnd));
     set(kBreakIn,float(lane.breakPlayback.in));set(kBreakOut,float(lane.breakPlayback.out));
@@ -918,6 +946,7 @@ String Processor::serialiseLanePreset() const {
     e.setAttribute("schema",3);
     auto write=[&](const char* id){e.setAttribute(id,get(id));};
     forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
+    for(auto* id:extraLaneGridIds) write(id);
     write(breakEndId);
     for(auto* id:kBreakSettingIds) write(id);
     for(auto* id:kLanePanIds) write(id);
@@ -964,6 +993,10 @@ bool Processor::loadLanePreset(const String& xml) {
     };
     if(tree->hasAttribute(breakEndId)) parse(breakEndId);
     else useDefault(breakEndId);
+    for(auto* id:extraLaneGridIds) {
+        if(tree->hasAttribute(id)) parse(id);
+        else useDefault(id);
+    }
     for(auto* id:kBreakSettingIds) {
         if(tree->hasAttribute(id)) parse(id);
         else useDefault(id);
@@ -1637,6 +1670,7 @@ void Processor::setStateInformation(const void* b,int n) {
         for(const auto& target:kTargetIds) for(auto* id:target) restoreMissing(id);
         restoreMissing("palette");restoreMissing("palblend");restoreMissing("revstyle");restoreMissing("impactui");
         restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
+        for(auto* id:extraLaneGridIds) restoreMissing(id);
         restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
         restoreMissing(breakEndId);
         for(auto* id:kBreakSettingIds) restoreMissing(id);

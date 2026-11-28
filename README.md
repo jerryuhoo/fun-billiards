@@ -23,9 +23,9 @@ Fun Billiards is a billiard-inspired instrument and step sequencer built with JU
 
 ## Step Lane
 
-Choose an 8- or 16-step grid with 1/8, 1/16, or 1/32 note divisions. A 16-step grid at 1/16 spans one bar in 4/4. **Swing** runs from 50% to 75% and delays the second step of each pair.
+**Grid** sets the pattern length from 1 to 16 steps. **Division** offers straight, triplet (T), and dotted (D) values from whole notes (1/1) to 1/128. At 4/4, 16 steps of straight 1/16 or 12 steps of triplet 1/8 fill one bar. Step Lane, Drum Rack, and Break share this timing. **Swing** runs from 50% to 75% and delays the second step of each pair.
 
-- Click an empty step to place a ball or click an existing ball to select it. Use the material buttons below the grid to choose a sound or recolour the selected ball. Shift-click applies the currently selected material. Right-click clears a step. **Clear** applies to the visible grid. Steps 9–16 are retained when you switch to 8 steps.
+- Click an empty step to place a ball or click an existing ball to select it. Use the material buttons below the grid to choose a sound or recolour the selected ball. Shift-click applies the current material. Right-click clears a step. **Clear** applies to the visible grid, and steps outside a shortened grid are retained.
 - **Semitones** ranges from −48 to +48. **Volume** ranges from −36 to +6 dB. Drag a ball up or down to adjust its level. Ball size reflects volume.
 - **Pan** ranges from L100 to R100. Left-panned balls sit above the grid line and right-panned balls sit below it. Double-click the Pan slider to center it.
 - Use the selected ball’s **Bank** menu to pick **Rack**, **Material**, **Synth**, **Texture**, or **Hybrid**. **Rack** uses the Sample Rack’s current bank and any custom sample assigned to that material. An explicit bank uses its built-in voice for that ball. Two Glass steps can therefore use different sound banks in the same loop.

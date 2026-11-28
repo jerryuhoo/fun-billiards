@@ -1175,11 +1175,29 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         else if(panel==Panel::drums) tab(Panel::motion);
     };
     clubMode.onClick=[this]{if(!clubOn)setClubMode(true);};
-    laneCount.addItem("8 Steps",1);laneCount.addItem("16 Steps",2);laneCount.setTitle("Lane step count");
+    for(int count=1;count<=maxLaneSteps;++count)
+        laneCount.addItem(String(count)+(count==1?" Step":" Steps"),count);
+    laneCount.setTitle("Lane step count");
     laneCount.setComponentID("lane-count");
-    for(int i=0;i<3;++i) laneDivision.addItem(kLaneDivisionLabels[i],i+1);
+    laneCount.setTooltip("Set the number of steps shared by Step Lane and Drum Rack.");
+    laneCount.onChange=[this]{proc.setLaneStepCount(laneCount.getSelectedId());repaint();};
+    std::array<PopupMenu,3> rhythmMenus;
+    for(int note=1;note<=128;note*=2)
+        for(size_t i=0;i<laneDivisions.size();++i) {
+            const auto& division=laneDivisions[i];
+            if(division.note==note) rhythmMenus[size_t(division.feel)].addItem(int(i)+1,division.label);
+        }
+    const std::array<const char*,3> rhythmNames{"Straight","Triplet","Dotted"};
+    for(size_t i=0;i<rhythmMenus.size();++i)
+        laneDivision.getRootMenu()->addSubMenu(rhythmNames[i],rhythmMenus[i]);
+    laneDivision.setComponentID("lane-division");
     laneDivision.setTitle("Lane note division");
-    laneClear.setTooltip("Clear the visible steps. Steps 9–16 are retained when using 8 steps.");
+    laneDivision.setTooltip("Set the duration of one step. T = triplet, D = dotted.");
+    laneDivision.onChange=[this]{
+        if(const auto id=laneDivision.getSelectedId();id>0) proc.setLaneDivision(id-1);
+        repaint();
+    };
+    laneClear.setTooltip("Clear the visible steps. Hidden steps stay available when you expand the grid.");
     laneClear.onClick=[this]{
         for(int i=0;i<proc.params().lane.count();++i) proc.clearLaneSlot(i);
         if(selectedLane>=0) selectedLane=-1;
@@ -1241,8 +1259,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         }
     };
     for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneClear}) addChildComponent(*c);
-    laneCountAttach=std::make_unique<CAttach>(proc.state,"lanecount",laneCount);
-    laneDivisionAttach=std::make_unique<CAttach>(proc.state,"lanediv",laneDivision);
     diceScope.addItemList({"Rhythm + Material","Material Only","Rhythm Only"},1);
     diceScope.setTitle("Dice scope");
     diceScopeAttach=std::make_unique<CAttach>(proc.state,"laneroll",diceScope);
@@ -1491,7 +1507,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     for(size_t i=0;i<drumRowMixer.size();++i)
         addMixButtons(drumRowMixer[i],kDrumRowMixIds[i],"drum-row-"+String(int(i)),kDrumLabels[i]);
     clearDrumGrid.onClick=[this]{
-        const auto hidden=proc.params().lane.count()==8?uint16_t(0xff00):uint16_t(0);
+        const auto hidden=uint16_t(~((1u<<proc.laneStepCount())-1u));
         for(auto* id:kDrumIds) proc.set(id,float(uint16_t(proc.get(id))&hidden));
         repaint();
     };
@@ -2164,6 +2180,8 @@ void Editor::timerCallback() {
     auto p=proc.params();
     updateTableControls(p);
     if(laneOn && !clubOn) {
+        laneCount.setSelectedId(p.lane.count(),dontSendNotification);
+        laneDivision.setSelectedId(p.lane.division+1,dontSendNotification);
         refreshLaneInspector(p.lane);
         if(panel==Panel::laneFx) refreshCellFx(p.lane);
         const bool isBreak=selectedLane!=breakSelection && !p.lane.breakMuted &&
@@ -2415,7 +2433,7 @@ void Editor::mouseMove(const MouseEvent& e) {
     if(laneOn)
         setMouseCursor(handle?(*handle==BreakHandle::move?MouseCursor::PointingHandCursor:MouseCursor::LeftRightResizeCursor):
                              MouseCursor::NormalCursor);
-    const int hover=onLane&&!handle?laneSlotAt(e.position,proc.get("lanecount")>.5?16:8):-1;
+    const int hover=onLane&&!handle?laneSlotAt(e.position,proc.laneStepCount()):-1;
     if(hover!=hoverSlot) {hoverSlot=hover;repaint(laneGrid.toNearestInt());}
 }
 void Editor::mouseExit(const MouseEvent&) {
@@ -2747,7 +2765,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     const bool showingTake=playingClip && playingClip->take.lane.enabled && cursor!=-1;
     const auto& lane=p.lane;
     const auto audible=laneAudibility(lane);
-    const int count=lane.count(), perBeat=int(std::lround(1./lane.beatStep()));
+    const int count=lane.count();
     const bool selectedBreak=selectedLane==breakSelection && lane.hasBreak();
     const bool sameGrid=showingTake && playingClip->take.lane.count()==count && playingClip->take.lane.division==lane.division;
     const double time=sameGrid&&cursor>=0?double(cursor)/playingClip->take.rate:-1.;
@@ -2826,7 +2844,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
             g.reduceClipRegion(clip.toNearestInt());
             g.beginTransparencyLayer(.32f);
         }
-        if(i%perBeat==0) {
+        if(lane.startsOnBeat(i)) {
             g.setColour(brass.withAlpha(.43f));g.drawVerticalLine(roundToInt(q.x),301,377);
         }
         const float r=laneBallRadius(lane,i);
@@ -2848,7 +2866,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
         } else {
             oval(g,q,5.4f,Colour(0xff20382e));g.setColour(dim.withAlpha(.38f));g.drawEllipse(q.x-5,q.y-5,10,10,1.f);
         }
-        word(g,String(i+1).paddedLeft('0',2),{q.x-15,laneStepLabelY,30,15},10,i%perBeat==0?gold:dim,Justification::centred,true);
+        word(g,String(i+1).paddedLeft('0',2),{q.x-15,laneStepLabelY,30,15},10,lane.startsOnBeat(i)?gold:dim,Justification::centred,true);
         if(replaced) g.endTransparencyLayer();
     }
     if(time>=0 && proc.get("impactui")>.5) {
@@ -2909,7 +2927,7 @@ void Editor::beginDrumStroke(Point<float> point,int steps,bool erase) {
 }
 void Editor::dragDrumStroke(Point<float> point) {
     auto& stroke=*drumStroke;
-    const int visibleSteps=proc.get("lanecount")>.5?16:8;
+    const int visibleSteps=proc.laneStepCount();
     if(stroke.steps!=visibleSteps || proc.get("steplane")<.5) {drumStroke.reset();return;}
     if(stroke.last==point || (!stroke.dragging && stroke.last.getDistanceFrom(point)<2.f)) return;
     editDrumGrid({stroke.last,point},stroke.steps,stroke.erase?DrumEdit::erase:DrumEdit::write);
@@ -2969,7 +2987,7 @@ void Editor::drawDrums(Graphics& g,const Params& p) {
             const auto pad=drumCell(row,i,count);
             const auto base=on?Colour(0xff213a2b).interpolatedWith(c,plays?.34f:.12f):Colour(0xff112b21);
             g.setColour(base);g.fillRoundedRectangle(pad,6.f);
-            g.setColour(i==play?chalk.withAlpha(.85f):c.withAlpha(on?.65f:i%int(1/lane.beatStep())==0?.30f:.14f));
+            g.setColour(i==play?chalk.withAlpha(.85f):c.withAlpha(on?.65f:lane.startsOnBeat(i)?.30f:.14f));
             g.drawRoundedRectangle(pad,6.f,1.f);
             if(on) oval(g,pad.getCentre(),4.f,c.withAlpha(plays?1.f:.38f));
             if(row==3)

@@ -51,7 +51,6 @@ inline constexpr const char* kLaneMaterialMixIds[types][2]={
 inline constexpr const char* kDrumRowMixIds[4][2]={
     {"kickmute","kicksolo"},{"snaremute","snaresolo"},{"hatmute","hatsolo"},{"percmute","percsolo"}
 };
-inline constexpr const char* kLaneDivisionLabels[]={"1/8","1/16","1/32"};
 inline constexpr const char* kStepLabels[]={"1/8","1/16","1/32","1/64","1/128"};
 struct Clip {
     Take take;
@@ -164,6 +163,9 @@ public:
     double tempo() const { return hostBpm.load(); }
     double get(const char* id) const { return state.getRawParameterValue(id)->load(); }
     void set(const char* id,float v);
+    int laneStepCount() const;
+    void setLaneStepCount(int count);
+    void setLaneDivision(int division);
     Params params() const;
     void prepareToPlay(double, int) override;
     void releaseResources() override;

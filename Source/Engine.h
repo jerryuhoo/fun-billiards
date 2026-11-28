@@ -87,6 +87,34 @@ struct BreakPlayback {
         return in==other.in && out==other.out && speed==other.speed && reverse==other.reverse;
     }
 };
+enum class DivisionFeel { straight, triplet, dotted };
+struct LaneDivision {
+    const char* label;
+    int note;
+    DivisionFeel feel=DivisionFeel::straight;
+    constexpr int numerator() const {
+        return feel==DivisionFeel::triplet?8:feel==DivisionFeel::dotted?6:4;
+    }
+    constexpr int denominator() const {
+        return note*(feel==DivisionFeel::triplet?3:1);
+    }
+};
+// The first three entries retain the original preset and automation indices.
+inline constexpr std::array<LaneDivision,24> laneDivisions{{
+    {"1/8",8},{"1/16",16},{"1/32",32},
+    {"1/1",1},{"1/2",2},{"1/4",4},{"1/64",64},{"1/128",128},
+    {"1/1 T",1,DivisionFeel::triplet},{"1/2 T",2,DivisionFeel::triplet},
+    {"1/4 T",4,DivisionFeel::triplet},{"1/8 T",8,DivisionFeel::triplet},
+    {"1/16 T",16,DivisionFeel::triplet},{"1/32 T",32,DivisionFeel::triplet},
+    {"1/64 T",64,DivisionFeel::triplet},{"1/128 T",128,DivisionFeel::triplet},
+    {"1/1 D",1,DivisionFeel::dotted},{"1/2 D",2,DivisionFeel::dotted},
+    {"1/4 D",4,DivisionFeel::dotted},{"1/8 D",8,DivisionFeel::dotted},
+    {"1/16 D",16,DivisionFeel::dotted},{"1/32 D",32,DivisionFeel::dotted},
+    {"1/64 D",64,DivisionFeel::dotted},{"1/128 D",128,DivisionFeel::dotted}
+}};
+inline constexpr int legacyLaneDivisionCount=3;
+inline constexpr int maxLaneSteps=16;
+
 struct LaneSettings {
     bool enabled=false;
     int length=16, division=1, tone=0, handoff=0; // 0 = off; otherwise the one-based first physics slot
@@ -115,7 +143,7 @@ struct LaneSettings {
         return gainDb[size_t(i)]+(steps[size_t(i)]>types?20.*.34*std::log10(1./.48):0.);
     }
     std::array<int,16> steps{2,0,0,0,0,0,1,0,0,0,3,0,0,4,0,6};
-    int count() const {return length==8?8:16;}
+    int count() const {return std::clamp(length,1,maxLaneSteps);}
     bool hasBreak() const {return handoff>0 && handoff<=count();}
     bool playsBreak() const {return hasBreak() && !breakMuted;}
     int breakLastStep() const {return breakEnd>0?std::min(breakEnd,count()):count();}
@@ -126,11 +154,18 @@ struct LaneSettings {
         return breakWraps()?afterStart||throughEnd:afterStart&&throughEnd;
     }
     double gridIndex(int index) const {
-        return index+(index%2?(std::clamp(swing,50.,75.)-50.)*.02:0.);
+        return index+(index%2 && index<count()?(std::clamp(swing,50.,75.)-50.)*.02:0.);
+    }
+    const LaneDivision& noteDivision() const {
+        return laneDivisions[size_t(std::clamp(division,0,int(laneDivisions.size())-1))];
     }
     double beatStep() const {
-        constexpr double beats[]{.5,.25,.125};
-        return beats[std::clamp(division,0,2)];
+        const auto& timing=noteDivision();
+        return double(timing.numerator())/timing.denominator();
+    }
+    bool startsOnBeat(int step) const {
+        const auto& timing=noteDivision();
+        return step*timing.numerator()%timing.denominator()==0;
     }
 };
 struct LaneAudibility { unsigned materials,drums; };
@@ -190,7 +225,7 @@ inline LaneSettings rollLane(LaneSettings current,uint32_t seed,int face) {
     }
     bool sameRhythm=true;
     for(int i=0;i<count;++i) if(active[i]!=(current.steps[size_t(i)]>0)) sameRhythm=false;
-    if(sameRhythm) {
+    if(sameRhythm && std::find(active,active+count,false)!=active+count) {
         const int start=int(dice()%count);
         int dest=start;
         while(active[dest]) dest=(dest+1)%count;

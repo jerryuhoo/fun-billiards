@@ -286,7 +286,6 @@ private:
     void setLaneMaterial(int material);
     void refreshLaneInspector(const LaneSettings&);
 
-    std::unique_ptr<CAttach> laneCountAttach,laneDivisionAttach;
     bool laneOn=false;
     void modeChanged(bool);
     void drawLane(juce::Graphics&,const Params&);
