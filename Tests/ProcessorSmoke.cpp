@@ -1398,12 +1398,13 @@ int main(int argc,char** argv) {
             auto* fixed=button("fixed-targets","FIXED TARGETS");
             auto* through=button("target-through","PASS THROUGH");
             auto* targetPicker=dynamic_cast<ComboBox*>(ed->findChildWithID("target-picker"));
+            auto* targetSize=dynamic_cast<Slider*>(ed->findChildWithID("target-size"));
             auto control=[&](const char* name)->Component* {
                 for(auto* child:ed->getChildren()) if(child->getTitle()==name) return child;
                 return nullptr;
             };
             auto* angleControl=control("Angle");auto* pitchControl=control("Pitch fall");
-            check(gameplay && effects && tableTab && moving && fixed && through && targetPicker && angleControl && pitchControl &&
+            check(gameplay && effects && tableTab && moving && fixed && through && targetPicker && targetSize && angleControl && pitchControl &&
                   gameplay->getToggleState() && angleControl->isVisible() && !pitchControl->isVisible(),"Gameplay should show the shot controls");
             check(moving->getX()<fixed->getX() && moving->getToggleState() && !fixed->getToggleState() &&
                   p.get("breaktable")==1,"Free Table must start on the first, Moving Balls, option");
@@ -1413,28 +1414,48 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Fun Billiards - Free Table Effects.png"));
             gameplay->onClick();tableTab->onClick();
             moving->onClick();
-            check(moving->getToggleState() && p.params().rack.enabled && !targetPicker->isVisible(),"Moving Balls did not hide fixed-target options");
+            check(moving->getToggleState() && p.params().rack.enabled && !targetPicker->isVisible() && !targetSize->isVisible(),
+                  "Moving Balls did not hide fixed-target options");
             saveImage(*ed,out.getChildFile("Fun Billiards - Moving Balls.png"));
             fixed->onClick();
             auto& woodIds=rb::kTargetIds[1];
+            p.moveTarget(1,{.42,rb::pads[1].r+rb::radius});
+            p.resizeTarget(1,200);
+            check(p.get(woodIds[3])==100.,"Target resizing should stop at the table edge");
+            p.moveTarget(1,rb::pads[1].p);
+            button("shot-tab","SHOT")->onClick();
             const auto wood=rb::table::project(p.params().targets[1].p);
             const auto destination=wood.translated(35.f,-26.f);
             ed->mouseDown(event(wood,wood,ModifierKeys::leftButtonModifier,false));
             ed->mouseDrag(event(wood,destination,ModifierKeys::leftButtonModifier,true));
             ed->mouseUp(event(wood,destination,0,true));
-            check(targetPicker->getSelectedId()==2 && p.history().empty() && !p.busy.load() &&
+            check(targetPicker->getSelectedId()==2 && targetSize->isVisible() && p.history().empty() && !p.busy.load() &&
                   (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
                   "Dragging a fixed target should select and move it without firing");
+            targetSize->setValue(150.,sendNotificationSync);
+            check(std::abs(p.params().targets[1].r-rb::pads[1].r*1.5)<1.e-8 &&
+                  p.params().targets[0].r==rb::pads[0].r,"Size must apply only to the selected target");
+            targetPicker->setSelectedId(1,sendNotificationSync);
+            check(targetSize->getValue()==100.,"Selecting another target should display its own size");
+            targetPicker->setSelectedId(2,sendNotificationSync);
+            check(targetSize->getValue()==150.,"Selecting the resized target should recall its size");
             through->onClick();
             check(through->getToggleState() && p.get(woodIds[2])==1 && !p.params().targets[0].passThrough,
                   "Pass-through should apply only to the selected target");
             MemoryBlock targetState;p.getStateInformation(targetState);
-            p.set(woodIds[2],0);p.moveTarget(1,rb::pads[1].p);p.set("breaktable",1);p.set("steplane",1);
+            p.set(woodIds[2],0);p.set(woodIds[3],100);p.moveTarget(1,rb::pads[1].p);p.set("breaktable",1);p.set("steplane",1);
             p.setStateInformation(targetState.getData(),int(targetState.getSize()));
-            check(p.get("steplane")==0 && p.get("breaktable")==0 && p.params().targets[1].passThrough &&
+            check(p.get("steplane")==0 && p.get("breaktable")==0 && p.get(woodIds[3])==150. &&
+                  p.params().targets[1].passThrough &&
                   (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
                   "Saved Free Table mode and target settings did not survive state restore");
             saveImage(*ed,out.getChildFile("Fun Billiards - Fixed Target Setup.png"));
+            const auto previousXml=AudioProcessor::getXmlFromBinary(targetState.getData(),int(targetState.getSize()));
+            auto earlier=ValueTree::fromXml(*previousXml);
+            earlier.removeChild(earlier.getChildWithProperty("id",woodIds[3]),nullptr);
+            AudioProcessor::copyXmlToBinary(*earlier.createXml(),targetState);
+            p.setStateInformation(targetState.getData(),int(targetState.getSize()));
+            check(p.params().targets[1].r==rb::pads[1].r,"Projects created before target sizing should restore the default radius");
             button("shot-tab","SHOT")->onClick();
             const auto down=rb::table::project({.30,.4}), to=down.translated(45,20);
             const auto angle=p.get("angle");

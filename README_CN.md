@@ -64,7 +64,7 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 
 ## Free Table 自由台
 
-在 **Gameplay → Shot** 点台面瞄准，按住向后拉确定力度，松开击球。也可以在右侧直接调 Angle 和 Force 后按播放。用 **Gameplay → Table** 切换 **Moving Balls** 和 **Fixed Targets**。固定靶可以直接拖动，**Solid** 会反弹母球，**Pass Through** 会在母球进入时发声。
+在 **Gameplay → Shot** 点台面瞄准，按住向后拉确定力度，松开击球。也可以在右侧直接调 Angle 和 Force 后按播放。用 **Gameplay → Table** 切换 **Moving Balls** 和 **Fixed Targets**。点击或拖动固定靶选中它，在右侧调 **Size**。每个靶的大小和位置都会随工程保存。**Solid** 会反弹母球，**Pass Through** 会在母球进入时发声。
 
 - **Power Break** 用新球架开球。速度、弹性和滚动阻力共同决定碰撞轨迹。在 **Effects → Impact** 可选 **Mix、AM、Ring、FM** 来改变球间撞击音色。Key Mode 用于调节 FM 载波和共振尾音的调性。
 - **Gameplay → Pockets** 可叫袋，触发 **Cut、Ring 或 Suck** 结尾。活动球台面的 Prism Gate 会给后续撞击染色，Capture Pocket 会把一击变成颗粒尾音。

@@ -992,7 +992,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     };
     glassShot.setTooltip("Load a one-beat Glass Suck-In, then play a full-power shot");
 
-    for(auto* control:std::array<Component*,6>{&movingBalls,&fixedTargets,&targetPicker,&solidTarget,&throughTarget,&powerShot})
+    for(auto* control:std::array<Component*,7>{&movingBalls,&fixedTargets,&targetPicker,&targetSize,&solidTarget,&throughTarget,&powerShot})
         addChildComponent(control);
     fixedTargets.setComponentID("fixed-targets");movingBalls.setComponentID("moving-balls");
     solidTarget.setComponentID("target-solid");throughTarget.setComponentID("target-through");
@@ -1005,6 +1005,20 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         targetPicker.addItem(String(int(i+1)).paddedLeft('0',2)+"  /  "+names[size_t(pads[i].material)],int(i+1));
     targetPicker.setSelectedId(1,dontSendNotification);
     targetPicker.onChange=[this]{updateTableControls(proc.params());repaint();};
+    targetSize.setComponentID("target-size");targetSize.setTitle("Selected target size");
+    targetSize.setTooltip("Resize the selected target within the available space. Double-click for the default size.");
+    targetSize.setSliderStyle(Slider::LinearHorizontal);
+    targetSize.setRange(kTargetMinSize,kTargetMaxSize,1);
+    targetSize.setTextValueSuffix(" %");
+    targetSize.setTextBoxStyle(Slider::TextBoxRight,false,55,22);
+    targetSize.setDoubleClickReturnValue(true,100.);
+    targetSize.onValueChange=[this]{
+        const int selected=targetPicker.getSelectedId()-1;
+        if(selected<0) return;
+        proc.resizeTarget(size_t(selected),roundToInt(targetSize.getValue()));
+        updateTableControls(proc.params());
+        repaint();
+    };
     auto setTargetCollision=[this](bool passThrough) {
         const int selected=targetPicker.getSelectedId()-1;
         if(selected>=0) proc.set(kTargetIds[selected][2],passThrough?1.f:0.f);
@@ -1930,10 +1944,12 @@ void Editor::updateTableControls(const Params& p) {
     fixedTargets.setToggleState(!p.rack.enabled,dontSendNotification);
     movingBalls.setToggleState(p.rack.enabled,dontSendNotification);
     const bool fixed=table&&!p.rack.enabled;
-    targetPicker.setVisible(fixed);solidTarget.setVisible(fixed);throughTarget.setVisible(fixed);
+    targetPicker.setVisible(fixed);targetSize.setVisible(fixed);
+    solidTarget.setVisible(fixed);throughTarget.setVisible(fixed);
     const auto selected=size_t(std::max(0,targetPicker.getSelectedId()-1));
     solidTarget.setToggleState(!p.targets[selected].passThrough,dontSendNotification);
     throughTarget.setToggleState(p.targets[selected].passThrough,dontSendNotification);
+    if(fixed) targetSize.setValue(roundToInt(p.targets[selected].r*100./pads[selected].r),dontSendNotification);
     powerShot.setVisible(table);
     for(size_t i=0;i<rackKnobs.size();++i) {
         const bool show=i==1?impact:table&&p.rack.enabled;
@@ -2004,7 +2020,8 @@ void Editor::resized() {
     glassShot.setBounds(742,407,145,37);reroll.setBounds(894,407,122,37);
     movingBalls.setBounds(742,180,132,30);fixedTargets.setBounds(883,180,133,30);
     targetPicker.setBounds(843,232,173,26);
-    solidTarget.setBounds(742,292,132,29);throughTarget.setBounds(883,292,133,29);
+    targetSize.setBounds(843,266,173,26);
+    solidTarget.setBounds(742,322,132,29);throughTarget.setBounds(883,322,133,29);
     rackKnobs[0].label.setBounds(740,232,97,24);rackKnobs[0].slide.setBounds(839,232,178,24);
     couplingLabel.setBounds(740,310,97,26);coupling.setBounds(843,310,174,26);
     rackKnobs[1].label.setBounds(740,342,97,24);rackKnobs[1].slide.setBounds(839,342,178,24);
@@ -2454,7 +2471,8 @@ void Editor::mouseDown(const MouseEvent& e) {
                 draggingTarget=selected;
                 targetDragOffset=p.targets[size_t(selected)].p-table::unproject(e.position);
                 targetPicker.setSelectedId(selected+1,dontSendNotification);
-                updateTableControls(p);
+                if(panel==Panel::rack) updateTableControls(p);
+                else tab(Panel::rack);
                 setMouseCursor(MouseCursor::DraggingHandCursor);
                 repaint();
             }
@@ -3128,9 +3146,10 @@ void Editor::paint(Graphics& g) {
         } else {
             const auto& target=p.targets[size_t(std::max(0,targetPicker.getSelectedId()-1))];
             word(g,"Target",{742,232,95,26},12,light);
-            word(g,"COLLISION",{742,269,274,18},10,dim,Justification::centredLeft,true);
-            word(g,target.passThrough?"PLAYS ON ENTRY. THE CUE BALL CONTINUES.":"THE CUE BALL BOUNCES OFF THIS TARGET.",{742,330,274,20},10,dim);
-            word(g,"DRAG A TARGET TO REPOSITION IT.",{742,353,274,20},10,mint);
+            word(g,"Size",{742,266,95,26},12,light);
+            word(g,"COLLISION",{742,302,274,18},10,dim,Justification::centredLeft,true);
+            word(g,target.passThrough?"PLAYS ON ENTRY. THE CUE BALL CONTINUES.":"THE CUE BALL BOUNCES OFF THIS TARGET.",{742,356,274,20},10,dim);
+            word(g,"DRAG A TARGET TO REPOSITION IT.",{742,378,274,20},10,mint);
         }
     } else if(panel==Panel::impact) {
         if(!p.rack.enabled) word(g,"BALL-TO-BALL EFFECTS USE MOVING BALLS.",{742,445,274,14},9,dim);

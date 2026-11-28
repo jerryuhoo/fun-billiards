@@ -105,6 +105,7 @@ private:
     juce::TextButton rackTab{"TABLE"}, powerShot{"POWER BREAK"};
     juce::TextButton fixedTargets{"FIXED TARGETS"}, movingBalls{"MOVING BALLS"};
     juce::ComboBox targetPicker;
+    juce::Slider targetSize;
     juce::TextButton solidTarget{"SOLID"}, throughTarget{"PASS THROUGH"};
     int draggingTarget=-1;
     V targetDragOffset{};

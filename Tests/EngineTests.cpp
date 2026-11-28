@@ -35,6 +35,12 @@ int main() {
           through.hits[0].t==solid.hits[0].t && through.hits[1].p.x>wood.p.x+wood.r &&
           std::abs((through.hits[1].p.x-through.hits[0].p.x)/(through.hits[1].t-through.hits[0].t)-launchSpeed)<1.e-8,
           "Pass-through target retriggered, deflected or slowed the cue ball on entry");
+    auto resized=targets;
+    resized.targets[1].r*=1.5;
+    const auto wider=rb::trace(resized);
+    check(!wider.hits.empty() && wider.hits[0].material==wood.material &&
+          std::abs((through.hits[0].t-wider.hits[0].t)*launchSpeed-(resized.targets[1].r-wood.r))<1.e-8,
+          "Resizing a fixed target should change where its collision fires");
     for(int angle=-180;angle<180;++angle) {
         auto q=p; q.angle=angle;q.elasticity=.93;q.power=.9;
         auto s=rb::trace(q);

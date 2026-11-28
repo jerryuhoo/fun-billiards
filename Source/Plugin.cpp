@@ -340,6 +340,8 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
         l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[0],2},label+" X",NormalisableRange<float>(edge,float(width)-edge,.001f),float(pads[i].p.x)));
         l.add(std::make_unique<AudioParameterFloat>(ParameterID{ids[1],2},label+" Y",NormalisableRange<float>(edge,float(height)-edge,.001f),float(pads[i].p.y)));
         l.add(std::make_unique<B>(ParameterID{ids[2],2},label+" Pass Through",false));
+        l.add(std::make_unique<AudioParameterInt>(ParameterID{ids[3],9},label+" Size",
+                                                  kTargetMinSize,kTargetMaxSize,100));
     }
     auto addMixerSwitch=[&](const char* id,const String& title) {
         l.add(std::make_unique<B>(ParameterID{id,3},title,false));
@@ -761,6 +763,7 @@ Params Processor::params() const {
         const auto& ids=kTargetIds[i];
         p.targets[i].p={get(ids[0]),get(ids[1])};
         p.targets[i].passThrough=get(ids[2])>.5;
+        p.targets[i].r=pads[i].r*(get(ids[3])/100.);
     }
     p.fill.enabled=get("fill")>.5;p.fill.accent=get("accent")>.5;p.fill.glass=get("glass")>.5;
     p.fill.prism=get("prism")>.5;p.fill.pocket=get("pocket")>.5;
@@ -968,6 +971,22 @@ void Processor::moveTarget(size_t index,V position) {
     const auto& ids=kTargetIds[index];
     if(std::abs(position.x-target.p.x)>=.0005) set(ids[0],float(position.x));
     if(std::abs(position.y-target.p.y)>=.0005) set(ids[1],float(position.y));
+}
+void Processor::resizeTarget(size_t index,int percent) {
+    if(index>=pads.size()) return;
+    const auto targets=params().targets;
+    const auto centre=targets[index].p;
+    double clearance=std::min({centre.x,width-centre.x,centre.y,height-centre.y,
+                               (centre-start).len()-.002})-radius;
+    for(size_t i=0;i<targets.size();++i)
+        if(i!=index) clearance=std::min(clearance,(centre-targets[i].p).len()-targets[i].r-.002);
+    const auto limit=int(std::floor(100.*clearance/pads[index].r+1.e-4));
+    const auto* id=kTargetIds[index][3];
+    const auto current=int(get(id));
+    // Allow a target to shrink if host automation has already moved it into a tight space.
+    const auto maximum=std::min(kTargetMaxSize,std::max(limit,current));
+    const auto size=std::clamp(percent,kTargetMinSize,maximum);
+    if(size!=current) set(id,float(size));
 }
 void Processor::toggleLaneLock(int i) {
     if(i>=0 && i<16) set("lanelocks",float(laneLocks()^(uint16_t(1)<<i)));

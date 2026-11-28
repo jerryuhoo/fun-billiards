@@ -14,9 +14,11 @@ inline constexpr const char* kNoteLabels[]={"C","C#","D","D#","E","F","F#","G","
 inline constexpr const char* kScaleLabels[]={"Root + Fifth","Major","Natural Minor","Minor Pentatonic"};
 inline constexpr const char* kBagLabels[]={"CUT","RING","SUCK"};
 inline constexpr const char* kBagAxes[3][2]={{"bag0x","bag0y"},{"bag1x","bag1y"},{"bag2x","bag2y"}};
-inline constexpr const char* kTargetIds[pads.size()][3]={
-    {"pad0x","pad0y","pad0through"},{"pad1x","pad1y","pad1through"},{"pad2x","pad2y","pad2through"},
-    {"pad3x","pad3y","pad3through"},{"pad4x","pad4y","pad4through"},{"pad5x","pad5y","pad5through"}
+inline constexpr int kTargetMinSize=50,kTargetMaxSize=200;
+inline constexpr const char* kTargetIds[pads.size()][4]={
+    {"pad0x","pad0y","pad0through","pad0size"},{"pad1x","pad1y","pad1through","pad1size"},
+    {"pad2x","pad2y","pad2through","pad2size"},{"pad3x","pad3y","pad3through","pad3size"},
+    {"pad4x","pad4y","pad4through","pad4size"},{"pad5x","pad5y","pad5through","pad5size"}
 };
 inline constexpr const char* kFillIds[]={"fill","accent","glass","prism","pocket","fillbeats","density"};
 inline constexpr const char* kFillLabels[]={"1/2 beat","1 beat","2 beats","4 beats"};
@@ -125,6 +127,7 @@ public:
     void setLaneGain(int slot,float db);
     void clearLaneSlot(int slot);
     void moveTarget(size_t index,V position);
+    void resizeTarget(size_t index,int percent);
     void stop();
     bool toggleTakePreview(int id);
     int previewingTake() const {return previewTake.load();}
