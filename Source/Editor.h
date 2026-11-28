@@ -104,7 +104,8 @@ private:
     std::array<Knob,3> rackKnobs;
     juce::TextButton rackTab{"TABLE"}, powerShot{"POWER BREAK"};
     juce::TextButton fixedTargets{"FIXED TARGETS"}, movingBalls{"MOVING BALLS"};
-    juce::ComboBox targetPicker;
+    juce::ComboBox targetPicker,rackMaterial;
+    int selectedRackBall=-1;
     juce::Slider targetSize;
     juce::TextButton solidTarget{"SOLID"}, throughTarget{"PASS THROUGH"};
     int draggingTarget=-1;

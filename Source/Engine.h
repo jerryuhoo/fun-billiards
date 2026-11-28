@@ -13,6 +13,7 @@
 namespace rb {
 constexpr double pi = 3.14159265358979323846, width = 1.6, height = 1., radius = .019;
 constexpr int types = 5;
+inline constexpr int rackBallLimit=21;
 constexpr std::array<const char*, types> names {"Glass", "Wood", "Iron", "Ceramic", "Rubber"};
 struct V {
     double x{}, y{};
@@ -36,7 +37,10 @@ struct Glitch {
         return 60./std::clamp(bpm,30.,320.)*quarterFractions[size_t(std::clamp(step,0,4))];
     }
 };
-struct BreakSettings { bool enabled=false; int balls=15; int mode=0; double depth=.72, friction=.69; };
+struct BreakSettings {
+    bool enabled=false; int balls=15; int mode=0; double depth=.72, friction=.69;
+    std::array<int,rackBallLimit> ballMaterials{}; // Zero follows the rack; 1–5 override the ball's sound.
+};
 struct FillSettings {
     bool enabled=false, accent=false, glass=false, prism=false, pocket=false;
     int division=1, density=7;
@@ -220,7 +224,7 @@ inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* te
 }
 struct Hit { double t; V p; int material; double impact; bool glitched=false; int other=-1; bool pair=false; int a=-1,b=-1; bool capture=false, prism=false, anchor=false; int payoff=-1; int stepIndex=-1; int transpose=0; double gainDb=0.; int pan=0; };
 struct PathPoint { double t; V p; };
-constexpr int maxBodies=22;
+constexpr int maxBodies=rackBallLimit+1;
 constexpr V breakStart{.22,.50};
 constexpr double prismX=.695, prismLow=.30, prismHigh=.70, pocketRadius=.102;
 constexpr V pocketCenter{1.465,.79};
@@ -302,21 +306,23 @@ inline Scene trace(Params p) {
     }
     s.stop=elapsed; return s;
 }
-inline std::vector<Body> setupBreak(int count) {
+inline std::vector<Body> setupBreak(int count,const std::array<int,rackBallLimit>* overrides=nullptr) {
     constexpr std::array<double,types> density{1.1,.84,1.63,1.26,.77};
     std::vector<Body> bodies{{breakStart,{},.032,2.0,3}};
     for(int row=0,i=0;i<std::clamp(count,3,maxBodies-1);++row) {
         for(int col=0;col<=row && i<count && i<maxBodies-1;++col,++i) {
-            const int m=(i*3+row)%types;
+            const int material=(i*3+row)%types;
+            const int choice=overrides?(*overrides)[size_t(i)]:0;
+            const auto sound=choice>=1 && choice<=types?choice-1:material;
             const double r=.020+.002*(i%3);
-            bodies.push_back({{.89+row*.052,.50+(col-row*.5)*.057},{},r,density[size_t(m)]*(r*r/(.022*.022)),m});
+            bodies.push_back({{.89+row*.052,.50+(col-row*.5)*.057},{},r,density[size_t(material)]*(r*r/(.022*.022)),sound});
         }
     }
     return bodies;
 }
 inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
     Scene s;
-    auto bs=gameBodies?*gameBodies:setupBreak(p.rack.balls);
+    auto bs=gameBodies?*gameBodies:setupBreak(p.rack.balls,&p.rack.ballMaterials);
     if(bs.empty() || bs.size()>maxBodies) return s;
     s.bodies=bs;
     s.hasPrism=p.fill.prism;

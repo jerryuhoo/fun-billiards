@@ -7,6 +7,9 @@
 namespace rb {
 inline constexpr const char* kGlitchIds[]={"stutter","reverse","crush","ring","fxmix","chance","repeats","fxstep","crushamt","ringhz"};
 inline constexpr const char* kBreakIds[]={"breaktable","balls","couple","coupleamt","friction"};
+inline constexpr const char* kRackBallMaterialIds[rackBallLimit]={
+    "rackmat01","rackmat02","rackmat03","rackmat04","rackmat05","rackmat06","rackmat07","rackmat08","rackmat09","rackmat10","rackmat11",
+    "rackmat12","rackmat13","rackmat14","rackmat15","rackmat16","rackmat17","rackmat18","rackmat19","rackmat20","rackmat21"};
 inline constexpr const char* kCouplingLabels[]={"Mix","AM","Ring","FM"};
 inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y"};
 inline constexpr const char* kGrooveLabels[]={"Natural","Syncopation","Triplet","Swing"};

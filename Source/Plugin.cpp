@@ -137,6 +137,9 @@ void appendRackBreak(XmlElement& root,const StoredRackBreak& stored) {
     asset->setAttribute("bpm",std::clamp(p.bpm,30.,320.));asset->setAttribute("sync",int(p.sync));
     asset->setAttribute("speed",p.speed);asset->setAttribute("elasticity",p.elasticity);
     asset->setAttribute("balls",p.rack.balls);asset->setAttribute("friction",p.rack.friction);
+    StringArray ballMaterials;
+    for(const auto material:p.rack.ballMaterials) ballMaterials.add(String(material));
+    asset->setAttribute("ballMaterials",ballMaterials.joinIntoString(","));
     asset->setAttribute("prism",int(p.fill.prism));asset->setAttribute("pocket",int(p.fill.pocket));
     asset->setAttribute("materials",int(rack.materials));asset->setAttribute("hits",int(rack.audibleHits));
     StringArray frameList;
@@ -169,6 +172,15 @@ std::optional<StoredRackBreak> readRackBreak(const XmlElement& root) {
     p.bpm=asset->getDoubleAttribute("bpm");p.sync=asset->getBoolAttribute("sync");
     p.speed=asset->getDoubleAttribute("speed");p.elasticity=asset->getDoubleAttribute("elasticity");
     p.rack.balls=asset->getIntAttribute("balls");p.rack.friction=asset->getDoubleAttribute("friction");
+    if(asset->hasAttribute("ballMaterials")) {
+        const auto choices=StringArray::fromTokens(asset->getStringAttribute("ballMaterials"),",","");
+        if(choices.size()!=rackBallLimit) return std::nullopt;
+        for(int i=0;i<rackBallLimit;++i) {
+            const auto choice=choices[i].getIntValue();
+            if(choice<0 || choice>types || String(choice)!=choices[i]) return std::nullopt;
+            p.rack.ballMaterials[size_t(i)]=choice;
+        }
+    }
     p.fill.prism=asset->getBoolAttribute("prism");p.fill.pocket=asset->getBoolAttribute("pocket");
     if(!inRange(p.bpm,30.,320.) || !inRange(p.speed,.44,2.51) ||
        !inRange(p.elasticity,.41,.95) || !inRange(p.rack.friction,.24,2.51) ||
@@ -256,6 +268,11 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
       StringArray{kStepLabels[0],kStepLabels[1],kStepLabels[2],kStepLabels[3],kStepLabels[4]},2));
     l.add(std::make_unique<B>(ParameterID{"breaktable",1},"Break table",true));
     f("balls","Rack balls",3,21,1,15);
+    StringArray rackMaterials{"Rack"};
+    for(auto* material:names) rackMaterials.add(material);
+    for(int i=0;i<rackBallLimit;++i)
+        l.add(std::make_unique<AudioParameterChoice>(ParameterID{kRackBallMaterialIds[i],10},
+              "Rack Ball "+String(i+1)+" Material",rackMaterials,0));
     f("coupleamt","Collision effect depth",0,1,.01f,.72f);
     f("friction","Rolling friction",.25f,2.5f,.01f,.69f);
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"couple",1},"Ball collision sound",
@@ -758,6 +775,7 @@ Params Processor::params() const {
     fx.mix=get("fxmix");fx.chance=get("chance");fx.repeats=int(get("repeats"));fx.step=int(get("fxstep"));
     fx.reverseLead=get("revstyle")>.5;fx.crushAmount=get("crushamt");fx.ringHz=get("ringhz");fx.bpm=p.sync?p.bpm:get("bpm");
     p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(get("balls"));p.rack.mode=int(get("couple"));
+    for(int i=0;i<rackBallLimit;++i) p.rack.ballMaterials[size_t(i)]=int(get(kRackBallMaterialIds[i]));
     p.rack.depth=get("coupleamt");p.rack.friction=get("friction");
     for(size_t i=0;i<p.targets.size();++i) {
         const auto& ids=kTargetIds[i];
@@ -1535,6 +1553,7 @@ void Processor::setStateInformation(const void* b,int n) {
         }};
         for(auto* id:kGlitchIds) restoreMissing(id);
         for(auto* id:kBreakIds) restoreMissing(id);
+        for(auto* id:kRackBallMaterialIds) restoreMissing(id);
         for(auto* id:kFillIds) restoreMissing(id);
         for(auto* id:kPlayIds) restoreMissing(id);
         for(const auto& target:kTargetIds) for(auto* id:target) restoreMissing(id);

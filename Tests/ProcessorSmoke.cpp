@@ -1416,6 +1416,17 @@ int main(int argc,char** argv) {
             moving->onClick();
             check(moving->getToggleState() && p.params().rack.enabled && !targetPicker->isVisible() && !targetSize->isVisible(),
                   "Moving Balls did not hide fixed-target options");
+            const auto beforeRack=rb::setupBreak(p.params().rack.balls);
+            const auto objectBall=rb::table::project(beforeRack[1].p);
+            ed->mouseDown(event(objectBall,objectBall,ModifierKeys::leftButtonModifier,false));
+            ed->mouseUp(event(objectBall,objectBall,0,false));
+            auto* rackMaterial=dynamic_cast<ComboBox*>(ed->findChildWithID("rack-ball-material"));
+            check(rackMaterial && rackMaterial->isVisible(),"Clicking an object ball should expose its material selector");
+            rackMaterial->setSelectedId(rb::types+1,sendNotificationSync);
+            const auto soundingRack=rb::traceBreak(p.params()).bodies;
+            check(soundingRack[1].material==rb::types-1 && soundingRack[1].mass==beforeRack[1].mass &&
+                  soundingRack[2].material==beforeRack[2].material && p.history().empty(),
+                  "Changing a ball's material must change its own sound without firing or changing its physics");
             saveImage(*ed,out.getChildFile("Fun Billiards - Moving Balls.png"));
             fixed->onClick();
             auto& woodIds=rb::kTargetIds[1];
@@ -1444,9 +1455,10 @@ int main(int argc,char** argv) {
                   "Pass-through should apply only to the selected target");
             MemoryBlock targetState;p.getStateInformation(targetState);
             p.set(woodIds[2],0);p.set(woodIds[3],100);p.moveTarget(1,rb::pads[1].p);p.set("breaktable",1);p.set("steplane",1);
+            p.set(rb::kRackBallMaterialIds[0],0);
             p.setStateInformation(targetState.getData(),int(targetState.getSize()));
             check(p.get("steplane")==0 && p.get("breaktable")==0 && p.get(woodIds[3])==150. &&
-                  p.params().targets[1].passThrough &&
+                  p.params().targets[1].passThrough && p.params().rack.ballMaterials[0]==rb::types &&
                   (p.params().targets[1].p-rb::table::unproject(destination)).len()<.002,
                   "Saved Free Table mode and target settings did not survive state restore");
             saveImage(*ed,out.getChildFile("Fun Billiards - Fixed Target Setup.png"));

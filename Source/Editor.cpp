@@ -1030,6 +1030,16 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     throughTarget.setTooltip("Play the material when the cue ball enters, without changing its path or speed.");
     powerShot.setTooltip("Switch to Moving Balls, aim at the rack and launch at full force");
     powerShot.onClick=[this]{proc.powerBreak();timerCallback();};
+    rackMaterial.setComponentID("rack-ball-material");rackMaterial.setTitle("Selected rack ball material");
+    rackMaterial.setTooltip("Choose the material sound for the selected ball.");
+    rackMaterial.addItem("Rack default",1);
+    for(int i=0;i<types;++i) rackMaterial.addItem(names[size_t(i)],i+2);
+    rackMaterial.onChange=[this]{
+        if(selectedRackBall<1 || rackMaterial.getSelectedId()<1) return;
+        proc.set(kRackBallMaterialIds[selectedRackBall-1],float(rackMaterial.getSelectedId()-1));
+        repaint(27,98,1004,516);
+    };
+    addChildComponent(rackMaterial);
     couplingLabel.setText("Collision",dontSendNotification);couplingLabel.setFont(Font(FontOptions(13.f)));
     for(int i=0;i<4;++i) coupling.addItem(kCouplingLabels[i],i+1);
     coupling.setTitle("Ball-to-ball collision sound");
@@ -1951,6 +1961,10 @@ void Editor::updateTableControls(const Params& p) {
     throughTarget.setToggleState(p.targets[selected].passThrough,dontSendNotification);
     if(fixed) targetSize.setValue(roundToInt(p.targets[selected].r*100./pads[selected].r),dontSendNotification);
     powerShot.setVisible(table);
+    if(selectedRackBall>p.rack.balls) selectedRackBall=-1;
+    rackMaterial.setVisible(table && p.rack.enabled && selectedRackBall>0);
+    if(rackMaterial.isVisible())
+        rackMaterial.setSelectedId(p.rack.ballMaterials[size_t(selectedRackBall-1)]+1,dontSendNotification);
     for(size_t i=0;i<rackKnobs.size();++i) {
         const bool show=i==1?impact:table&&p.rack.enabled;
         rackKnobs[i].label.setVisible(show);rackKnobs[i].slide.setVisible(show);
@@ -2027,6 +2041,7 @@ void Editor::resized() {
     rackKnobs[1].label.setBounds(740,342,97,24);rackKnobs[1].slide.setBounds(839,342,178,24);
     rackKnobs[2].label.setBounds(740,266,97,24);rackKnobs[2].slide.setBounds(839,266,178,24);
     powerShot.setBounds(742,406,275,42);
+    rackMaterial.setBounds(843,345,173,26);
     for(int i=0;i<8;++i) {
         const int y=i<4?224+i*34:i<7?183+(i-4)*29:377;
         knobs[size_t(i)].label.setBounds(740,y,97,26);
@@ -2464,6 +2479,14 @@ void Editor::mouseDown(const MouseEvent& e) {
         refreshLaneInspector(proc.params().lane);repaint();return;
     }
     if(proc.busy.load() || !e.mods.isLeftButtonDown() || e.mods.isPopupMenu()) return;
+    if(p.rack.enabled && !tableShotPlaying()) {
+        const auto balls=setupBreak(p.rack.balls,&p.rack.ballMaterials);
+        for(size_t i=1;i<balls.size();++i) if(e.position.getDistanceFrom(view(balls[i].p))<=ballRadiusDraw) {
+            selectedRackBall=int(i);
+            tab(Panel::rack);
+            return;
+        }
+    }
     if(!p.rack.enabled) {
         const int selected=targetAt(e.position,p.targets);
         if(selected>=0) {
@@ -2633,7 +2656,7 @@ void Editor::drawTable(Graphics& g,bool relay) {
                 } else word(g,label,box,10,c.withAlpha(armed?1.f:.66f),Justification::centred,true);
             }
         }
-        const auto rack=t>=0?std::vector<Body>{}:setupBreak(p.rack.balls);
+        const auto rack=t>=0?std::vector<Body>{}:setupBreak(p.rack.balls,&p.rack.ballMaterials);
         const auto& balls=t>=0?playback->bodies:rack;
         for(size_t i=1;i<balls.size();++i) {
             auto& b=balls[i];const auto where=sink(i,t>=0?ballAt(*playback,i,t):b.p);
@@ -2645,6 +2668,10 @@ void Editor::drawTable(Graphics& g,bool relay) {
                 g.setColour(c.withAlpha(.37f));g.drawLine(Line<float>(prev,q),2.f);
             }
             ballArt(g,q,r,c,int(i));
+            if(t<0 && int(i)==selectedRackBall) {
+                g.setColour(gold);
+                g.drawEllipse(Rectangle<float>(2*r+6,2*r+6).withCentre(q),1.4f);
+            }
         }
     } else {
         const auto& targets=t>=0?playback->targets:p.targets;
@@ -3142,7 +3169,9 @@ void Editor::paint(Graphics& g) {
         word(g,p.fill.enabled?"GROOVE SHAPES THE LEAD-IN TO THE DOWNBEAT.":"ENABLE FILL TO BEAT TO USE GROOVE.",{742,366,274,22},10,dim);
     } else if(panel==Panel::rack) {
         if(p.rack.enabled) {
-            word(g,"EACH SHOT STARTS WITH A FRESH RACK.",{742,317,274,23},10,dim);
+            if(selectedRackBall>0)
+                word(g,"Ball "+String(selectedRackBall).paddedLeft('0',2),{742,345,95,26},12,light);
+            else word(g,"CLICK A BALL TO CHOOSE ITS MATERIAL.",{742,345,274,26},10,dim);
         } else {
             const auto& target=p.targets[size_t(std::max(0,targetPicker.getSelectedId()-1))];
             word(g,"Target",{742,232,95,26},12,light);
