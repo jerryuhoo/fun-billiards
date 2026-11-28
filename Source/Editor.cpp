@@ -710,7 +710,7 @@ void Editor::Theme::drawLinearSlider(Graphics& g,int x,int y,int w,int h,float p
 void Editor::Theme::drawToggleButton(Graphics& g,ToggleButton& b,bool hi,bool down) {
     const bool active=b.isEnabled(), selected=b.getToggleState();
     auto r=b.getLocalBounds().toFloat().reduced(.7f).translated(0,down?1.f:0.f);
-    const auto accent=b.getComponentID()=="fx"?pink:mint;
+    const auto accent=b.getComponentID()=="fx"?pink:b.getComponentID()=="fx-bypass"?gold:mint;
     auto c=selected?Colour(0xff25372c).interpolatedWith(accent,.12f):Colour(0xff202d23);
     if(hi&&active)c=c.brighter(.13f);
     g.setColour(c.withMultipliedAlpha(active?1.f:.55f));g.fillRoundedRectangle(r,6.f);
@@ -924,13 +924,14 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     }
     for(auto* control:std::array<Component*,11>{&gameplayTab,&effectsTab,&motionTab,&rackTab,&playTab,&impactTab,&glitchTab,&fillTab,&laneFxTab,&laneControlsHeading,&sampleRackHeading})
         addChildComponent(control);
-    fxBody.addChildComponent(fxPreset);fxBody.addChildComponent(fxClear);
+    fxBody.addChildComponent(fxPreset);fxBody.addChildComponent(fxClear);fxBody.addChildComponent(fxBypass);
     laneControlsHeading.setComponentID("lane-controls-heading");sampleRackHeading.setComponentID("sample-rack-heading");
     laneControlsHeading.onClick=[this]{setSampleRackExpanded(!sampleRackExpanded);};
     sampleRackHeading.onClick=[this]{setSampleRackExpanded(!sampleRackExpanded);};
     laneFxTab.setComponentID("lane-fx-tab");
     gameplayTab.setComponentID("gameplay-tab");effectsTab.setComponentID("effects-tab");
     motionTab.setComponentID("shot-tab");rackTab.setComponentID("table-tab");impactTab.setComponentID("impact-tab");
+    glitchTab.setComponentID("glitch-tab");
     gameplayTab.onClick=[this]{tab(gameplayPage);};effectsTab.onClick=[this]{tab(effectsPage);};
     motionTab.onClick=[this]{tab(Panel::motion);};
     glitchTab.onClick=[this]{tab(Panel::glitch);};
@@ -1056,7 +1057,15 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         proc.setModeParameter("repeats",5);proc.setModeParameter("fxstep",2);proc.setModeParameter("crushamt",.66f);
     };
     fxPreset.setTooltip("Load the factory Stutter, Reverse and Bit Crush combination.");
-    fxClear.onClick=[this]{for(auto* id:switchIds) proc.setModeParameter(id,0);};
+    fxClear.setComponentID("fx-clear");
+    fxClear.setTitle("Clear global FX");
+    fxClear.setTooltip("Turn off global FX and reset their controls to factory defaults.");
+    fxClear.onClick=[this]{proc.clearGlobalFx();};
+    fxBypass.setComponentID("fx-bypass");
+    fxBypass.setTitle("Bypass FX");
+    fxBypass.onClick=[this]{
+        proc.set(laneOn?kLaneFxBypass:kFreeFxBypass,fxBypass.getToggleState()?1.f:0.f);
+    };
     addAndMakeVisible(sync);addAndMakeVisible(shuffle);
     sync.setComponentID("tempo-sync");
     sync.setTitle("Sync tempo to host");
@@ -1988,8 +1997,10 @@ void Editor::updateFxControls() {
     stepLabel.setVisible(lane||free);stepMenu.setVisible(lane||free);
     reverseTiming.setVisible(global);fxReverseLabel.setVisible(global||perStep);
     reverseTiming.setEnabled(lane || proc.getModeParameter("reverse")>.5);
-    fxPreset.setButtonText(lane?"LOAD FX PRESET":"LOAD GLITCH");
-    fxPreset.setVisible(global);fxClear.setVisible(global);
+    fxPreset.setVisible(global);fxClear.setVisible(global);fxBypass.setVisible(global);
+    fxBypass.setToggleState(proc.get(lane?kLaneFxBypass:kFreeFxBypass)>.5,dontSendNotification);
+    fxBypass.setTooltip(lane?"Temporarily bypass the lane's Global and step FX. Click again to restore them.":
+                             "Temporarily bypass Glitch for new shots. Click again to restore it.");
     if(lane) refreshCellFx(proc.params().lane);
     layoutFxControls();
 }
@@ -1997,27 +2008,32 @@ void Editor::layoutFxControls() {
     const bool lane=laneOn&&panel==Panel::laneFx;
     const bool perStep=lane&&selectedFxStep()>=0;
     const bool all=lane&&fxTarget.getSelectedId()==allFxSteps;
-    const int sharedY=!lane?114:perStep?227:all?103:183;
+    constexpr int actionSpace=36;
+    const int sharedY=!lane?114+actionSpace:perStep?227:all?103:183+actionSpace;
     const int viewportY=lane?169:174;
     const int controlsBottom=lane&&!sampleRackExpanded?rackClosedY-13:rackOpenY-13;
     const int width=lane?274:282;
     fxViewport.setBounds(736,viewportY,284,controlsBottom-viewportY);
-    fxBody.setSize(width,!lane?277:perStep||all?sharedY+115:sharedY+185);
+    fxBody.setSize(width,!lane?277:perStep||all?sharedY+115:sharedY+149);
     fxTarget.setBounds(5,2,width-54,29);fxDice.setBounds(width-42,2,36,30);
     fxAllHint.setBounds(2,46,width-5,28);
     fxSharedLabel.setBounds(2,sharedY-26,width-8,19);
     const int rightColumn=(width+4)/2, chipWidth=rightColumn-10;
     fxCellGlobal.setBounds(5,43,chipWidth,27);fxCellDry.setBounds(rightColumn,43,chipWidth,27);
+    const int actionY=lane?43:0;
+    fxPreset.setBounds(5,actionY,width-168,28);
+    fxClear.setBounds(width-156,actionY,63,28);
+    fxBypass.setBounds(width-86,actionY,81,28);
     for(int i=0;i<4;++i) {
         const int x=i%2?rightColumn:5;
-        fxToggle[size_t(i)].setBounds(x,(lane?43:0)+29*(i/2),chipWidth,24);
+        fxToggle[size_t(i)].setBounds(x,actionY+actionSpace+29*(i/2),chipWidth,24);
         fxCellChips[size_t(i)].setBounds(x,80+29*(i/2),chipWidth,24);
     }
     fxCellMixLabel.setBounds(0,140,101,25);fxCellMix.setBounds(100,140,width-106,25);
     fxCellReverse.setBounds(107,174,width-113,26);
     for(int i=0;i<5;++i) {
         auto& knob=fxKnobs[size_t(i)];
-        const int y=i<2?(lane?108:62)+26*i:sharedY+26*(i-2);
+        const int y=i<2?(lane?108:62)+actionSpace+26*i:sharedY+26*(i-2);
         knob.label.setBounds(0,y,101,22);
         knob.slide.setBounds(100,y,width-105,22);
     }
@@ -2025,8 +2041,6 @@ void Editor::layoutFxControls() {
     const int reverseY=perStep?174:sharedY+(lane?110:107);
     fxReverseLabel.setBounds(0,reverseY,105,lane?26:20);
     reverseTiming.setBounds(107,reverseY,width-112,lane?26:20);
-    const int buttonY=sharedY+(lane?145:129);
-    fxPreset.setBounds(6,buttonY,width-122,32);fxClear.setBounds(width-107,buttonY,101,32);
 }
 void Editor::updateTableControls(const Params& p) {
     const bool free=!clubOn&&!laneOn;
@@ -2246,6 +2260,7 @@ void Editor::timerCallback() {
     auto error=proc.errorText();
     reroll.setEnabled(!busy && active!=nullptr && !active->take.lane.enabled);glassShot.setEnabled(!busy);
     auto p=proc.params();
+    fxBypass.setToggleState(p.glitch.bypassed,dontSendNotification);
     updateTableControls(p);
     if(laneOn && !clubOn) {
         laneCount.setSelectedId(p.lane.count(),dontSendNotification);

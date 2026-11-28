@@ -279,7 +279,7 @@ void addModeParameter(AudioProcessorValueTreeState::ParameterLayout& layout,cons
         layout.add(std::make_unique<Parameter>(ParameterID{freeTableParameterId(id),12},"Free Table "+title,args...));
 }
 template<class F> void forEachLiveLaneParameter(F&& f) {
-    f("sync");f("bpm");f(breakEndId);
+    f("sync");f("bpm");f(breakEndId);f(kLaneFxBypass);
     for(auto* id:extraLaneGridIds) f(id);
     for(auto* id:kBreakSettingIds) f(id);
     forEachLaneSoundId(f);
@@ -309,6 +309,8 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     addModeParameter<B>(l,"reverse",1,"Reverse",false);
     addModeParameter<B>(l,"crush",1,"Bit Crush",false);
     addModeParameter<B>(l,"ring",1,"Ring Mod",false);
+    l.add(std::make_unique<B>(ParameterID{kLaneFxBypass,14},"Step Lane FX Bypass",false));
+    l.add(std::make_unique<B>(ParameterID{kFreeFxBypass,14},"Free Table Glitch Bypass",false));
     f("fxmix","Glitch Mix",0,1,.01f,.78f);
     f("chance","Glitch Chance",0,1,.01f,.80f);
     f("repeats","Stutter Repeats",2,8,1,4);
@@ -843,6 +845,15 @@ void Processor::set(StringRef id,float v) {
         param->endChangeGesture();
     }
 }
+void Processor::restoreParameterDefault(StringRef id) {
+    auto* param=state.getParameter(id);
+    if(param->getValue()!=param->getDefaultValue())
+        set(id,param->convertFrom0to1(param->getDefaultValue()));
+}
+void Processor::clearGlobalFx() {
+    for(const auto* id:kGlitchIds) restoreParameterDefault(modeParameterId(id));
+    restoreParameterDefault(modeParameterId("revstyle"));
+}
 bool Processor::usesIndependentFreeTableSettings() const {
     return stepLaneEnabled->load()<=.5f && get(independentFreeTable)>.5;
 }
@@ -860,12 +871,9 @@ bool Processor::resetFreeTable() {
         const ScopedLock lock(meta);
         if(lastClip && !lastClip->take.lane.enabled) lastClip.reset();
     }
-    const auto restore=[this](StringRef id) {
-        auto* param=state.getParameter(id);
-        if(param->getValue()!=param->getDefaultValue())
-            set(id,param->convertFrom0to1(param->getDefaultValue()));
-    };
+    const auto restore=[this](StringRef id){restoreParameterDefault(id);};
     forEachSharedTableParameter([&](const char* id){restore(freeTableParameterId(id));});
+    restore(kFreeFxBypass);
     for(const auto* id:{"angle","power","breaktable"}) restore(id);
     for(const auto* id:kFillIds) if(!isSharedTableParameter(id)) restore(id);
     for(const auto* id:kPlayIds) if(!isSharedTableParameter(id)) restore(id);
@@ -875,12 +883,14 @@ bool Processor::resetFreeTable() {
 }
 Params Processor::params() const {
     Params p;
+    p.lane.enabled=stepLaneEnabled->load()>.5f;
     const bool independent=usesIndependentFreeTableSettings();
     const auto shared=[&](const char* id){return independent?get(freeTableParameterId(id)):get(id);};
     p.angle=get("angle");p.power=get("power");p.speed=shared("speed");p.elasticity=shared("elastic");
     p.pitch=shared("pitch");p.volume=shared("volume");p.dark=shared("dark");p.sync=shared("sync")>.5;
     p.shuffle=shared("shuffle")>.5; p.bpm=tempo()>0?tempo():shared("bpm");
     auto& fx=p.glitch;
+    fx.bypassed=get(p.lane.enabled?kLaneFxBypass:kFreeFxBypass)>.5;
     fx.stutter=shared("stutter")>.5;fx.reverse=shared("reverse")>.5;fx.crush=shared("crush")>.5;fx.ring=shared("ring")>.5;
     fx.mix=shared("fxmix");fx.chance=shared("chance");fx.repeats=int(shared("repeats"));fx.step=int(shared("fxstep"));
     fx.reverseLead=shared("revstyle")>.5;fx.crushAmount=shared("crushamt");fx.ringHz=shared("ringhz");fx.bpm=p.sync?p.bpm:shared("bpm");
@@ -901,7 +911,6 @@ Params Processor::params() const {
     p.play.key=shared("keymode")>.5;p.play.root=int(shared("keyroot"));p.play.scale=int(shared("keyscale"));
     for(int i=0;i<3;++i) p.play.pockets[size_t(i)]={get(kBagAxes[i][0]),get(kBagAxes[i][1])};
     p.palette=int(get("palette"));p.paletteMix=get("palblend");
-    p.lane.enabled=get("steplane")>.5;
     p.lane.length=laneStepCount();
     const int divisionOverride=int(get(extraLaneDivision));
     p.lane.division=divisionOverride>0?divisionOverride+legacyLaneDivisionCount-1:int(get("lanediv"));
@@ -987,6 +996,7 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
     set("fxmix",float(fx.mix));set("chance",float(fx.chance));
     set("fxstep",float(fx.step));set("repeats",float(fx.repeats));
     set("crushamt",float(fx.crushAmount));set("ringhz",float(fx.ringHz));set("revstyle",fx.reverseLead);
+    set(kLaneFxBypass,0.f);
     for(int i=0;i<16;++i) {
         set(kLaneStepIds[i],float(lane.steps[size_t(i)]));set(kLanePitchIds[i],float(lane.semitones[size_t(i)]));
         set(kLaneGainIds[i],float(lane.gainDb[size_t(i)]));set(kLaneFxIds[i],float(lane.fxMask[size_t(i)]));
@@ -1014,6 +1024,7 @@ String Processor::serialiseLanePreset() const {
     forEachLanePresetId(write);forEachLanePresetDrumId(write);forEachLaneMixerId(write);
     for(auto* id:extraLaneGridIds) write(id);
     write(breakEndId);
+    write(kLaneFxBypass);
     for(auto* id:kBreakSettingIds) write(id);
     for(auto* id:kLanePanIds) write(id);
     for(auto* id:kLanePaletteIds) write(id);
@@ -1060,6 +1071,8 @@ bool Processor::loadLanePreset(const String& xml) {
     };
     if(tree->hasAttribute(breakEndId)) parse(breakEndId);
     else useDefault(breakEndId);
+    if(tree->hasAttribute(kLaneFxBypass)) parse(kLaneFxBypass);
+    else useDefault(kLaneFxBypass);
     for(auto* id:extraLaneGridIds) {
         if(tree->hasAttribute(id)) parse(id);
         else useDefault(id);
@@ -1740,6 +1753,7 @@ void Processor::setStateInformation(const void* b,int n) {
         restoreMissing(independentFreeTable);
         forEachSharedTableParameter([&](const char* id){restoreMissing(freeTableParameterId(id));});
         for(auto* id:kGlitchIds) restoreMissing(id);
+        restoreMissing(kLaneFxBypass);restoreMissing(kFreeFxBypass);
         for(auto* id:kBreakIds) restoreMissing(id);
         for(auto* id:kRackBallMaterialIds) restoreMissing(id);
         for(auto* id:kFillIds) restoreMissing(id);

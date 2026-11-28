@@ -45,6 +45,8 @@ Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or
 
 Open **02 / Controls → FX**. Choose **Global** for the default effects or select a numbered step to override them. Each step can combine Stutter, Reverse, Bit Crush, and Ring Mod with its own Wet Mix and Reverse Timing. **Use Global** restores inheritance and **Dry** bypasses the step’s effects. Repeat count, division, crush depth, and ring frequency are shared.
 
+In **Global**, **Clear** turns off the global effects and restores their default values. **Bypass** pauses the live Step Lane effects, including per-step overrides, while keeping their settings for instant recall.
+
 The FX dice can randomize Global settings, one step, or **All occupied steps**. In the last two scopes, clicking a ball selects its step in the FX menu. Open **03 / Sample Rack** to show the rack below the controls. The FX panel scrolls in this compact layout.
 
 ### Break clips
@@ -72,7 +74,7 @@ In **Gameplay → Shot**, click the table to aim, pull back for power, and relea
 - The reset arrow in section 01 restores the factory table, shot, effects, and tempo. It keeps the Step Lane, Club Game, loaded samples, and recorded takes.
 - Use **Power Break** to shoot a fresh rack. Click an object ball before shooting to choose its material sound in the Table controls. Each choice is saved with the project. Speed, elasticity, and rolling drag shape the collisions. **Effects → Impact** lets ball-to-ball hits combine materials using **Mix**, **AM**, **Ring**, or **FM**. Key Mode tunes FM carriers and resonant tails to the selected key.
 - **Gameplay → Pockets** lets you call a pocket for a **Cut**, **Ring**, or **Suck** ending. In Moving Balls, the Prism Gate colors subsequent impacts and the Capture Pocket turns an impact into a granular tail.
-- **Effects → Glitch** applies Stutter, Reverse, Bit Crush, and Ring Mod per impact. **After Hit** reverses the slice after impact and **Suck-In** adds a reverse swell before impact.
+- **Effects → Glitch** applies Stutter, Reverse, Bit Crush, and Ring Mod per impact. **After Hit** reverses the slice after impact and **Suck-In** adds a reverse swell before impact. **Clear** restores the Glitch defaults. **Bypass** skips Glitch on new shots and retains its settings.
 - **Effects → Fill** fits a selection of collisions into a pickup of half a beat, one beat, two beats, or four beats. Groove adjusts the placement of the main pickup hits. **Reroll Tone** lets you try new sound variations on the same shot path.
 
 Each shot with audible impacts lands in the Take Tray. With Sync on, regular shots can start on the next 1/16 grid line while the host plays. Fill to Beat schedules the last main hit at a downbeat.

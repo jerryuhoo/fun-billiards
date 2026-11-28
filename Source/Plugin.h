@@ -6,6 +6,8 @@
 
 namespace rb {
 inline constexpr const char* kGlitchIds[]={"stutter","reverse","crush","ring","fxmix","chance","repeats","fxstep","crushamt","ringhz"};
+inline constexpr const char* kLaneFxBypass="lanefxbypass";
+inline constexpr const char* kFreeFxBypass="freefxbypass";
 inline constexpr const char* kBreakIds[]={"breaktable","balls","couple","coupleamt","friction"};
 inline constexpr const char* kRackBallMaterialIds[rackBallLimit]={
     "rackmat01","rackmat02","rackmat03","rackmat04","rackmat05","rackmat06","rackmat07","rackmat08","rackmat09","rackmat10","rackmat11",
@@ -140,6 +142,7 @@ public:
     void moveTarget(size_t index,V position);
     void resizeTarget(size_t index,int percent);
     bool resetFreeTable();
+    void clearGlobalFx();
     bool usesIndependentFreeTableSettings() const;
     juce::String modeParameterId(const char* id) const;
     double getModeParameter(const char* id) const {return get(modeParameterId(id));}
@@ -215,6 +218,7 @@ private:
     std::shared_ptr<const ClubReplay> clubReplay;
     int clubSerial=0,clubBest=0;
     void applyLaneRoll(const LaneSettings&,const LaneSettings&,int count);
+    void restoreParameterDefault(juce::StringRef id);
     juce::File session;
     juce::ThreadPool pool{1};
     std::atomic<double> hostRate{48000}, hostBpm{0};

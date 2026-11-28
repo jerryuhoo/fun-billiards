@@ -31,7 +31,8 @@ struct Glitch {
     bool stutter=false, reverse=false, crush=false, ring=false, reverseLead=false;
     double mix=.78, chance=.80, crushAmount=.66, ringHz=360, bpm=120;
     int repeats=4, step=2;
-    bool enabled() const {return mix>0 && chance>0 && (stutter||reverse||crush||ring);}
+    bool bypassed=false;
+    bool enabled() const {return !bypassed && mix>0 && chance>0 && (stutter||reverse||crush||ring);}
     double stepSeconds() const {
         constexpr std::array<double,5> quarterFractions{.5,.25,.125,.0625,.03125};
         return 60./std::clamp(bpm,30.,320.)*quarterFractions[size_t(std::clamp(step,0,4))];
@@ -1146,6 +1147,8 @@ struct RackBreak {
 inline RackBreak renderRackBreak(Params p,const Bank& bank,const Custom& custom,double rate,const Bank* synth,
                                 const Bank* texture,unsigned audibleMaterials) {
     auto tail=p;
+    // Bypass belongs to the live lane. Avoid baking it into the stored Break source.
+    tail.glitch.bypassed=false;
     const auto scene=traceRandomBreak(tail,audibleMaterials);
     auto shot=renderSingle(tail,bank,custom,rate,&scene,synth,texture);
     RackBreak rack;

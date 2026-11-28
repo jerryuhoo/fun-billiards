@@ -71,6 +71,11 @@ int main() {
         check(fx.left==rb::render(q,bank,custom,48000).left,"Glitch is not deterministic");
         for (auto x:fx.left) check(std::isfinite(x)&&std::abs(x)<=1.f,"Unbounded glitch sample");
         check(fx.scene.hits.size()==original.scene.hits.size(),"Glitch changed physics");
+        q.glitch.bypassed=true;
+        const auto bypassed=rb::render(q,bank,custom,48000);
+        check(bypassed.left==original.left && bypassed.right==original.right,
+              "Bypassed Free Table Glitch should render the dry shot");
+        q.glitch.bypassed=false;
         q.glitch.chance=0;
         check(rb::render(q,bank,custom,48000).left==original.left,"Chance zero altered the dry baseline");
         q.glitch.chance=1;q.glitch.mix=0;

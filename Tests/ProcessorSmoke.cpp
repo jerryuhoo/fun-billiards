@@ -787,6 +787,64 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Ricochet - Dice Free Table.png"));
         }
         {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
+            check(p.loadInitLane(),"Could not initialise the FX test");
+            p.set(rb::kLaneStepIds[1],1);p.set(rb::kLaneStepIds[2],2);
+            p.set(rb::kLaneFxIds[2],rb::LaneRing);
+            p.set("reverse",1);p.set("revstyle",1);p.set("fxmix",.85f);p.set("chance",1);
+            p.set("repeats",7);p.set("ringhz",916);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* viewport=dynamic_cast<Viewport*>(ed->findChildWithID("fx-viewport"));
+            check(viewport && viewport->getViewedComponent(),"FX viewport should contain the action buttons");
+            auto* panel=viewport->getViewedComponent();
+            auto* clear=dynamic_cast<TextButton*>(panel->findChildWithID("fx-clear"));
+            auto* bypass=dynamic_cast<ToggleButton*>(panel->findChildWithID("fx-bypass"));
+            check(clear && bypass && clear->isVisible() && bypass->isVisible() && clear->getRight()<bypass->getX(),
+                  "Clear and Bypass should be separate actions in Global FX");
+            check(p.fire(false),"Could not play the wet FX loop");ready(p);
+            const auto wet=p.latest();
+            check(wet && wet->take.scene.hits.size()==2 && wet->take.scene.hits[0].glitched &&
+                  wet->take.scene.hits[1].glitched,"Expected both global and per-step FX in the wet loop");
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;p.processBlock(buffer,midi);
+            const auto phase=p.playedSamples.load();
+            bypass->setToggleState(true,sendNotificationSync);
+            const auto dry=waitForLoopEdit(p,wet);
+            check(dry && dry!=wet && dry->take.left!=wet->take.left && !dry->take.scene.hits[0].glitched &&
+                  !dry->take.scene.hits[1].glitched && p.params().glitch.reverse &&
+                  p.params().lane.fxMask[2]==rb::LaneRing && p.playedSamples.load()==phase,
+                  "Bypass should leave both FX configurations and the running phase intact");
+            saveImage(*ed,out.getChildFile("Fun Billiards - FX Clear and Bypass.png"));
+            const auto preset=p.serialiseLanePreset();
+            MemoryBlock project;p.getStateInformation(project);
+            rb::Processor recall;recall.setStateInformation(project.getData(),int(project.getSize()));
+            check(recall.params().glitch.bypassed && recall.loadInitLane() && !recall.params().glitch.bypassed &&
+                  recall.loadLanePreset(preset) && recall.params().glitch.bypassed,
+                  "Bypass should persist independently in projects and presets");
+            auto legacy=parseXML(preset);legacy->removeAttribute(rb::kLaneFxBypass);
+            check(recall.loadLanePreset(legacy->toString()) && !recall.params().glitch.bypassed,
+                  "Older presets should start with FX active");
+            bypass->setToggleState(false,sendNotificationSync);
+            const auto restored=waitForLoopEdit(p,dry);
+            check(restored!=dry && restored->take.left==wet->take.left && restored->take.right==wet->take.right,
+                  "Disabling Bypass should restore the exact processed loop");
+            bypass->setToggleState(true,sendNotificationSync);
+            clear->onClick();
+            const auto fx=p.params().glitch;const rb::Glitch defaults;
+            check(fx.bypassed && !fx.reverse && !fx.reverseLead && fx.repeats==defaults.repeats &&
+                  fx.ringHz==defaults.ringHz && std::abs(fx.mix-defaults.mix)<1.e-5 &&
+                  p.params().lane.fxMask[2]==rb::LaneRing,"Clear should reset global FX but preserve bypass and per-step FX");
+            p.stop();
+            for(const auto* id:{"mode-table","effects-tab","glitch-tab"}) {
+                auto* button=dynamic_cast<TextButton*>(ed->findChildWithID(id));
+                check(button && button->isVisible(),"Free Table Glitch should remain accessible");
+                button->onClick();
+            }
+            check(bypass->isVisible() && !bypass->getToggleState(),"Free Table must have its own bypass state");
+            bypass->setToggleState(true,sendNotificationSync);
+            check(p.params().glitch.bypassed && p.resetFreeTable() && !p.params().glitch.bypassed &&
+                  p.get(rb::kLaneFxBypass)==1,"Free Table reset should reset only its bypass");
+        }
+        {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);
             for(int i=0;i<16;++i) p.clearLaneSlot(i);
             for(int i:{0,1,3,6,9,11,13,15}) p.set(rb::kLaneStepIds[i],1);

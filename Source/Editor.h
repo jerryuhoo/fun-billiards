@@ -61,7 +61,8 @@ private:
     juce::Label fxSharedLabel, fxReverseLabel, fxCellMixLabel, fxAllHint;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> stepAttach;
     juce::TextButton gameplayTab{"GAMEPLAY"}, effectsTab{"EFFECTS"};
-    juce::TextButton motionTab{"SHOT"}, impactTab{"IMPACT"}, glitchTab{"GLITCH"}, fxPreset{"LOAD GLITCH"}, fxClear{"FX OFF"};
+    juce::TextButton motionTab{"SHOT"}, impactTab{"IMPACT"}, glitchTab{"GLITCH"}, fxPreset{"LOAD PRESET"}, fxClear{"CLEAR"};
+    juce::ToggleButton fxBypass{"BYPASS"};
     enum class Panel { motion, rack, play, impact, glitch, fill, laneFx, drums, laneBreak };
     juce::TextButton laneControlsHeading{"02   /   CONTROLS"}, sampleRackHeading{"03   /   SAMPLE RACK"}, laneFxTab{"FX"};
     bool sampleRackExpanded=true;

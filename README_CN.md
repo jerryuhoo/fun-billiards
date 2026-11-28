@@ -45,6 +45,8 @@ Fun Billiards 是用 JUCE 开发的台球式采样乐器和步进音序器。把
 
 打开 **02 / Controls → FX**。选 **Global** 设置默认效果，或选某一步独立编辑。每步可叠加 Stutter、Reverse、Bit Crush、Ring Mod，并单独设定 Wet Mix 和 Reverse Timing。**Use Global** 恢复跟随全局，**Dry** 撤掉该步的效果。重复次数、分拍、碎化强度和 Ring 频率在共享设置中调整。
 
+**Global** 中的 **Clear** 关闭全局效果并把全局参数恢复到默认值。**Bypass** 临时旁通 Step Lane 的实时效果，包括逐步 FX。再次点击即可恢复原有设置。
+
 FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批量模式中，点球可在 FX 菜单中选中对应步位。打开 **03 / Sample Rack** 后，紧凑的 FX 面板支持内部滚动。
 
 ### Break 片段
@@ -70,7 +72,7 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 - 点击 01 区的回转箭头，可恢复台面、击球、效果和速度的出厂设置。Step Lane、Club Game、采样和已录的 Take 都会保留。
 - **Power Break** 用新球架开球。开球前可点选目标球，在 **Table** 中单独选择材质音色，并随工程保存。速度、弹性和滚动阻力共同决定碰撞轨迹。在 **Effects → Impact** 可选 **Mix、AM、Ring、FM** 来改变球间撞击音色。Key Mode 用于调节 FM 载波和共振尾音的调性。
 - **Gameplay → Pockets** 可叫袋，触发 **Cut、Ring 或 Suck** 结尾。活动球台面的 Prism Gate 会给后续撞击染色，Capture Pocket 会把一击变成颗粒尾音。
-- **Effects → Glitch** 为撞击加入切片重复、倒放、降采样与降位深或环形调制。**After Hit** 在撞击后倒放切片，**Suck-In** 在撞击前加入反向前吸。
+- **Effects → Glitch** 为撞击加入切片重复、倒放、降采样与降位深或环形调制。**After Hit** 在撞击后倒放切片，**Suck-In** 在撞击前加入反向前吸。**Clear** 将 Glitch 恢复为默认值。打开 **Bypass** 后，新击球会跳过 Glitch，并保留其参数。
 - **Effects → Fill** 可筛选撞击，压进半拍、1 拍、2 拍或 4 拍的引子。Groove 调整主要引子撞击的位置，**Reroll Tone** 可在同一轨迹上试听其他音色变体。
 
 有可闻撞击的每杆会进入 Take Tray。宿主走带且开启 Sync 时，普通击球可对齐下一条 1/16 网格，Fill to Beat 的主落点会对齐小节起点。
