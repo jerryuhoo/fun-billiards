@@ -1,5 +1,6 @@
 #include "../Source/Plugin.h"
 #include "../Source/TableGeometry.h"
+#include "../Source/UpdateCheck.h"
 #include <cstdlib>
 #include <iostream>
 #include <stdexcept>
@@ -40,6 +41,13 @@ void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=
 int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI setup;
+        using UpdateStatus=rb::UpdateCheck::Status;
+        check(rb::UpdateCheck::parseRelease(200,String("{\"tag_name\":\"v")+JucePlugin_VersionString+"\"}").status==UpdateStatus::current &&
+              rb::UpdateCheck::parseRelease(200,"{\"tag_name\":\"v99.2.1\"}").status==UpdateStatus::available &&
+              rb::UpdateCheck::parseRelease(200,"{\"tag_name\":\"v99.2.1-beta\"}").status==UpdateStatus::unavailable &&
+              rb::UpdateCheck::parseRelease(404,"{}").status==UpdateStatus::noRelease &&
+              rb::UpdateCheck::parseRelease(500,"{}").status==UpdateStatus::unavailable,
+              "Update notices should distinguish a newer stable release from current, missing and failed results");
         const auto out=argc>1?File::getCurrentWorkingDirectory().getChildFile(argv[1]):File::getSpecialLocation(File::tempDirectory);
         out.createDirectory();
         File clipFile;
@@ -1357,6 +1365,24 @@ int main(int argc,char** argv) {
             check(lock->getButtonText().isEmpty() && lock->getTitle()=="Lock Tool",
                   "The Lock Tool should use an icon and retain its accessible title");
             saveImage(*ed,out.getChildFile("Fun Billiards - Default Step Lane.png"));
+            auto* settingsButton=dynamic_cast<TextButton*>(ed->findChildWithID("plugin-settings"));
+            auto* settings=ed->findChildWithID("plugin-settings-panel");
+            check(settingsButton && settings && !settings->isVisible(),"The settings icon should open a closed panel");
+            settingsButton->onClick();
+            auto* impact=dynamic_cast<ToggleButton*>(settings->findChildWithID("settings-impact-fx"));
+            auto* autoUpdate=settings->findChildWithID("settings-auto-update");
+            auto* checkUpdate=settings->findChildWithID("settings-check-update");
+            check(settings->isVisible() && impact && autoUpdate && checkUpdate &&
+                  autoUpdate->isEnabled()==rb::UpdateCheck::configured() &&
+                  checkUpdate->isEnabled()==rb::UpdateCheck::configured(),"Settings should reflect the configured release channel");
+            const bool showImpact=p.get("impactui")>.5;
+            impact->setToggleState(!showImpact,sendNotificationSync);
+            check((p.get("impactui")>.5)!=showImpact,"The settings Impact FX toggle should update the project parameter");
+            impact->setToggleState(showImpact,sendNotificationSync);
+            saveImage(*ed,out.getChildFile("Fun Billiards - Settings.png"));
+            ed->keyPressed(KeyPress(KeyPress::spaceKey));
+            ed->keyPressed(KeyPress(KeyPress::escapeKey));
+            check(!settings->isVisible() && !p.latest(),"Closing settings should leave the stopped transport available");
             table->onClick();
             saveImage(*ed,out.getChildFile("Fun Billiards - Free Table.png"));
             const auto mouse=Desktop::getInstance().getMainMouseSource();

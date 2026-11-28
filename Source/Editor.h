@@ -82,6 +82,10 @@ private:
     int draggingBag=-1;
     juce::Image tableTexture, laneTexture;
     std::unique_ptr<juce::Drawable> wingsLogo;
+    class Settings;
+    std::unique_ptr<Settings> settings;
+    juce::TextButton settingsButton;
+    void setSettingsVisible(bool visible);
     juce::ComboBox reverseTiming;
     juce::ToggleButton visualsToggle{"IMPACT FX"};
     std::unique_ptr<CAttach> reverseAttach;

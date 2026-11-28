@@ -111,6 +111,7 @@ public:
     bool setBreakTake(int captureId);
     void clearGeneratedBreak();
     bool regenerateBreakRack();
+    bool claimStartupUpdateCheck() noexcept {return !startupUpdateCheckClaimed.exchange(true);}
     std::pair<int,juce::String> breakTakeSelection() const;
     Ref breakTakeAudio() const;
     BreakWave breakRackWave(bool fromImpact) const;
@@ -207,6 +208,7 @@ private:
     std::atomic<uint64_t> laneEditRevision{0};
     std::atomic<bool> laneRefreshPending{false};
     std::atomic<bool> breakRackDirty{false};
+    std::atomic<bool> startupUpdateCheckClaimed{false};
     std::atomic<int> previewTake{0};
     std::atomic<uint64_t> samplePreviewGeneration{0};
     std::atomic<int> previewSample{-1};

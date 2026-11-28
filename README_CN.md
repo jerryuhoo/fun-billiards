@@ -83,6 +83,10 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 
 **Take Tray** 在当前会话内存放 24 位立体声 WAV。**Keep Grid Start** 保留起始休止，**Trim to First Sound** 裁去前导静音并保留起音。用左右箭头翻页，用播放图标试听，再用 **Drag WAV** 拖进工程。在 Ableton Live 中可用 **Collect All and Save** 把导入的 WAV 一起保存在工程里。
 
+## 设置与更新
+
+顶部齿轮可打开设置，查看版本和厂牌标志，以及开关 Impact FX。配置了公开 GitHub 发布仓库的构建支持手动检查，也可以选择在打开插件界面时自动检查。发现新版本时会提供发布页供手动下载。
+
 ## 从源码构建
 
 需要 Git、CMake 3.22 或更新版本，以及支持 C++17 的编译工具链。默认构建会获取 JUCE 8.0.8，也可以指定本机 JUCE 源码目录。
@@ -115,3 +119,5 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 配置时可用 `-DRICOCHET_JUCE_PATH=/path/to/JUCE` 指定本机源码。产物在构建目录的 `RicochetFill_artefacts` 子目录。启用 `-DRICOCHET_INTEGRATION_TESTS=ON` 后可编译 `ricochet_smoke`，在图形会话中运行处理器和界面测试。[验证说明](Documentation/Verification.md)
+
+要启用更新提示，配置 CMake 时传入 `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository`，指向发布 Fun Billiards 的公开仓库。Linux 和 BSD 上这一选项使用 libcurl。

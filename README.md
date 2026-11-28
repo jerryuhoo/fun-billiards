@@ -85,6 +85,10 @@ The Sample Rack has five materials with original Material, Synth, and Texture vo
 
 The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid Start** retains leading rests. **Trim to First Sound** removes the leading silence while retaining the start of the audible event. Use the arrows to page through recordings, the play icon to audition them, and **Drag WAV** to move one into your session. In Ableton Live, **Collect All and Save** can keep the imported WAV with the project.
 
+## Settings and updates
+
+Open the gear in the header to see the build version, Blue Wings Music branding, and the Impact FX setting. Builds configured with a public GitHub release repository offer a manual update check and an opt-in startup check. An available update opens the release page for manual download.
+
 ## Build from source
 
 Use Git, CMake 3.22 or later, and a C++17 toolchain. The default build fetches JUCE 8.0.8. You can also point the build at a local JUCE checkout.
@@ -119,3 +123,5 @@ ctest --test-dir build -C Release --output-on-failure
 Add `-DRICOCHET_JUCE_PATH=/path/to/JUCE` when configuring to use a local checkout. Build products are under `RicochetFill_artefacts` in the build directory. Configure with `-DRICOCHET_INTEGRATION_TESTS=ON` and build the `ricochet_smoke` target to run the processor and editor checks in a graphical session.
 
 See the automated checks and host verification steps. [Verification](Documentation/Verification.md)
+
+For a build with update notices, add `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository` at CMake configure time. Set it to the public repository that publishes Fun Billiards releases. On Linux and BSD, this option uses libcurl.

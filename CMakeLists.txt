@@ -3,6 +3,14 @@ project(RicochetFill VERSION 0.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
 set(RICOCHET_JUCE_PATH "" CACHE PATH "Optional JUCE checkout")
+set(FUN_BILLIARDS_RELEASE_REPOSITORY "" CACHE STRING "Optional public GitHub release repository (owner/name)")
+if(FUN_BILLIARDS_RELEASE_REPOSITORY AND NOT FUN_BILLIARDS_RELEASE_REPOSITORY MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+  message(FATAL_ERROR "FUN_BILLIARDS_RELEASE_REPOSITORY must be in owner/name format")
+endif()
+set(fun_billiards_use_curl 0)
+if(FUN_BILLIARDS_RELEASE_REPOSITORY AND (CMAKE_SYSTEM_NAME STREQUAL "Linux" OR CMAKE_SYSTEM_NAME MATCHES ".*BSD"))
+  set(fun_billiards_use_curl 1)
+endif()
 if(RICOCHET_JUCE_PATH)
   add_subdirectory("${RICOCHET_JUCE_PATH}" "${CMAKE_BINARY_DIR}/juce")
 else()
@@ -18,11 +26,13 @@ endif()
 juce_add_plugin(RicochetFill COMPANY_NAME "Blue Wings Music"
     BUNDLE_ID "audio.ricochetlab.ricochetfill" PLUGIN_MANUFACTURER_CODE RcLb PLUGIN_CODE RcFl
     FORMATS ${formats} PRODUCT_NAME "Fun Billiards"
+    NEEDS_CURL ${fun_billiards_use_curl}
     IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS TRUE COPY_PLUGIN_AFTER_BUILD FALSE)
-target_sources(RicochetFill PRIVATE Source/Plugin.cpp Source/Editor.cpp)
-target_compile_definitions(RicochetFill PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
-    JUCE_USE_MP3AUDIOFORMAT=1)
+target_sources(RicochetFill PRIVATE Source/Plugin.cpp Source/Editor.cpp Source/UpdateCheck.cpp)
+target_compile_definitions(RicochetFill
+    PRIVATE FUN_BILLIARDS_RELEASE_REPOSITORY="${FUN_BILLIARDS_RELEASE_REPOSITORY}"
+    PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=${fun_billiards_use_curl} JUCE_VST3_CAN_REPLACE_VST2=0 JUCE_USE_MP3AUDIOFORMAT=1)
 juce_add_binary_data(FunBilliardsBrand HEADER_NAME FunBilliardsBrand.h NAMESPACE FunBilliardsBrand
     SOURCES Assets/blue-wings.svg)
 target_link_libraries(RicochetFill PRIVATE juce::juce_audio_utils FunBilliardsBrand)

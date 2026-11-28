@@ -3,6 +3,7 @@
 #include "LanePresets.h"
 #include "SelectiveDice.h"
 #include "FunBilliardsBrand.h"
+#include "UpdateCheck.h"
 
 namespace rb {
 using namespace juce;
@@ -106,6 +107,20 @@ void card(Graphics& g,Rectangle<float> b,Colour c,float rad=14) {
 const auto& board=table::felt;
 const auto& frame=table::frame;
 const Colour brass(0xffd4a769), chalk(0xfffff7da), feltEdge(0xff07261e);
+
+PropertiesFile* settingsPreferences() {
+    static const auto preferences=[]{
+        auto app=std::make_unique<ApplicationProperties>();
+        PropertiesFile::Options options;
+        options.applicationName="Fun Billiards";
+        options.filenameSuffix=".settings";
+        options.folderName="Blue Wings Music";
+        options.osxLibrarySubFolder="Application Support";
+        app->setStorageParameters(options);
+        return app;
+    }();
+    return preferences->getUserSettings();
+}
 
 void oval(juce::Graphics& g,juce::Point<float> q,float r,juce::Colour c) {
     g.setColour(c);g.fillEllipse(q.x-r,q.y-r,r*2,r*2);
@@ -593,6 +608,21 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
         return;
     }
     const auto id=b.getComponentID();
+    if(id=="plugin-settings" || id=="settings-close") {
+        const auto centre=r.getCentre();
+        g.setColour(colour);
+        if(id=="settings-close") {
+            g.drawLine(Line<float>(centre.translated(-4,-4),centre.translated(4,4)),1.3f);
+            g.drawLine(Line<float>(centre.translated(4,-4),centre.translated(-4,4)),1.3f);
+        } else {
+            Path gear;
+            gear.addStar(centre,8,5.6f,8.f);
+            g.strokePath(gear,PathStrokeType(1.25f,PathStrokeType::curved,PathStrokeType::rounded));
+            g.drawEllipse(Rectangle<float>(5.5f,5.5f).withCentre(centre),1.25f);
+            if(b.getProperties()["updateAvailable"]) oval(g,centre.translated(11.f,-8.f),2.8f,mint);
+        }
+        return;
+    }
     if(id=="lock-tool") {
         const auto centre=r.getCentre();
         Graphics::ScopedSaveState keep(g);
@@ -734,6 +764,106 @@ void Editor::DiceButton::paintButton(Graphics& g,bool hi,bool down) {
         if(face==6) {pip(-1,0);pip(1,0);}
     }
 }
+class Editor::Settings final : public Component {
+public:
+    explicit Settings(Editor& editor):owner(editor) {
+        setComponentID("plugin-settings-panel");
+        setTitle("Fun Billiards settings");
+        setWantsKeyboardFocus(true);
+        close.setComponentID("settings-close");
+        close.setTitle("Close settings");
+        close.setTooltip("Close settings (Esc)");
+        close.onClick=[this]{owner.setSettingsVisible(false);};
+        impact.setComponentID("settings-impact-fx");
+        impact.setTooltip("Show artwork when balls collide.");
+        impactAttach=std::make_unique<BAttach>(owner.proc.state,"impactui",impact);
+        autoCheck.setComponentID("settings-auto-update");
+        autoCheck.setTooltip("Check for a published Fun Billiards update when the plug-in editor opens.");
+        check.setComponentID("settings-check-update");
+        release.setComponentID("settings-view-release");
+        check.onClick=[this]{checkForUpdate();};
+        release.onClick=[] {URL(UpdateCheck::releasesPage()).launchInDefaultBrowser();};
+        for(auto* child:std::array<Component*,4>{&close,&impact,&autoCheck,&check}) addAndMakeVisible(child);
+        addChildComponent(release);
+        const bool configured=UpdateCheck::configured();
+        autoCheck.setEnabled(configured);check.setEnabled(configured);
+        updateStatus=configured?"Check for a newer version on GitHub.":"Updates are not configured for this build.";
+        if(configured) {
+            if(auto* prefs=settingsPreferences())
+                autoCheck.setToggleState(prefs->getBoolValue("autoCheckForUpdates",false),dontSendNotification);
+            autoCheck.onClick=[this]{
+                if(auto* prefs=settingsPreferences()) {
+                    prefs->setValue("autoCheckForUpdates",autoCheck.getToggleState());
+                    prefs->saveIfNeeded();
+                }
+                if(autoCheck.getToggleState()) {
+                    owner.proc.claimStartupUpdateCheck();
+                    checkForUpdate();
+                }
+            };
+            if(autoCheck.getToggleState() && owner.proc.claimStartupUpdateCheck()) checkForUpdate();
+        }
+    }
+
+    void poll() {
+        const auto completed=updates.takeResult();
+        if(!completed) return;
+        check.setEnabled(true);
+        const bool available=completed->status==UpdateCheck::Status::available;
+        release.setVisible(available);
+        owner.settingsButton.getProperties().set("updateAvailable",available);
+        owner.settingsButton.setTooltip(available?"Settings. A Fun Billiards update is available.":"Open settings");
+        owner.settingsButton.repaint();
+        switch(completed->status) {
+            case UpdateCheck::Status::available: updateStatus="Update available "+completed->version;break;
+            case UpdateCheck::Status::current: updateStatus="You have the latest version.";break;
+            case UpdateCheck::Status::noRelease: updateStatus="No public release found.";break;
+            case UpdateCheck::Status::unavailable: updateStatus="Could not check for updates. Try again.";break;
+        }
+        repaint();
+    }
+    void paint(Graphics& g) override {
+        g.fillAll(Colours::black.withAlpha(.57f));
+        card(g,panel.toFloat(),slab);
+        const auto x=float(panel.getX()),y=float(panel.getY());
+        word(g,"SETTINGS",{x+22,y+13,306,25},13,gold,Justification::centredLeft,true);
+        if(owner.wingsLogo) owner.wingsLogo->drawWithin(g,{x+22,y+50,46,46},RectanglePlacement::centred,1.f);
+        displayTitle(g,"Fun Billiards",{panel.getX()+82,panel.getY()+47,230,34},25.f);
+        word(g,"v" JucePlugin_VersionString,{x+325,y+60,63,17},11,dim,Justification::centredRight);
+        word(g,String::fromUTF8("Made by BlueWingsMusic（羽翼深蓝）"),{x+83,y+82,305,20},11,light);
+        g.setColour(line);g.drawHorizontalLine(panel.getY()+153,x+22,x+394);
+        word(g,"UPDATES",{x+22,y+162,306,19},11,gold,Justification::centredLeft,true);
+        word(g,updateStatus,{x+22,y+218,365,22},11,release.isVisible()?mint:dim);
+    }
+    void resized() override {
+        panel=getLocalBounds().withSizeKeepingCentre(416,298);
+        const auto x=panel.getX(),y=panel.getY();
+        close.setBounds(x+366,y+12,28,25);
+        impact.setBounds(x+22,y+114,180,24);
+        autoCheck.setBounds(x+22,y+185,254,26);
+        check.setBounds(x+22,y+251,169,29);
+        release.setBounds(x+202,y+251,151,29);
+    }
+    void mouseDown(const MouseEvent& e) override {
+        if(!panel.contains(e.getPosition())) owner.setSettingsVisible(false);
+    }
+
+private:
+    void checkForUpdate() {
+        if(!updates.start()) return;
+        updateStatus="Checking for updates...";
+        check.setEnabled(false);
+        repaint();
+    }
+    Editor& owner;
+    Rectangle<int> panel;
+    TextButton close,check{"CHECK FOR UPDATES"},release{"VIEW RELEASE"};
+    ToggleButton impact{"IMPACT FX"},autoCheck{"CHECK ON STARTUP"};
+    std::unique_ptr<BAttach> impactAttach;
+    UpdateCheck updates;
+    String updateStatus;
+};
+
 Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     wingsLogo=Drawable::createFromImageData(FunBilliardsBrand::bluewings_svg,FunBilliardsBrand::bluewings_svgSize);
     setWantsKeyboardFocus(true);
@@ -1335,6 +1465,13 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         for(auto* id:kDrumIds) proc.set(id,float(uint16_t(proc.get(id))&hidden));
         repaint();
     };
+    settingsButton.setComponentID("plugin-settings");
+    settingsButton.setTitle("Settings");
+    settingsButton.setTooltip("Open settings");
+    settingsButton.onClick=[this]{setSettingsVisible(!settings->isVisible());};
+    addAndMakeVisible(settingsButton);
+    settings=std::make_unique<Settings>(*this);
+    addChildComponent(*settings);
     const auto params=proc.params();
     setLookAndFeel(&theme);
     modeChanged(params.lane.enabled);
@@ -1344,6 +1481,17 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     timerCallback();
 }
 Editor::~Editor() {stopTimer();cancelAim();setLookAndFeel(nullptr);}
+void Editor::setSettingsVisible(bool visible) {
+    settings->setVisible(visible);
+    settingsButton.setToggleState(visible,dontSendNotification);
+    if(visible) {
+        cancelAim();
+        settings->toFront(true);
+        settings->grabKeyboardFocus();
+    } else {
+        settingsButton.grabKeyboardFocus();
+    }
+}
 bool Editor::launch() {
     if(clubOn) return proc.shootClub(clubAngle,clubPower);
     return !aiming && proc.fire(false);
@@ -1802,6 +1950,8 @@ void Editor::updateManualTempo() {
 void Editor::resized() {
     laneMode.setBounds(489,36,98,31);tableMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
     newRack.setBounds(220,562,173,43);
+    settingsButton.setBounds(1000,34,31,33);
+    if(settings) settings->setBounds(getLocalBounds());
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
     saveLanePreset.setBounds(263,103,30,26);
@@ -1886,6 +2036,7 @@ const Capture* Editor::row(int i) const {
     return index>=0&&index<int(captures.size())? &captures[size_t(index)]:nullptr;
 }
 void Editor::timerCallback() {
+    if(settings) settings->poll();
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
     auto fresh=proc.latest();
     bool playbackChanged=false;
@@ -2013,12 +2164,12 @@ void Editor::loadSampleIntoSlot(int slot,const File& file) {
     timerCallback();
 }
 bool Editor::isInterestedInFileDrag(const StringArray& paths) {
-    if(clubOn) return false;
+    if(clubOn || settings->isVisible()) return false;
     for(const auto& p:paths) if(isSampleFile(File(p))) return true;
     return false;
 }
 int Editor::sampleSlotAt(int x,int y) const {
-    if(clubOn) return -1;
+    if(clubOn || settings->isVisible()) return -1;
     if(palette.isVisible())
         for(int i=0;i<types;++i) if(sampleRackRow(i).contains(x,y)) return i;
     if(laneOn && panel==Panel::drums)
@@ -2045,7 +2196,7 @@ void Editor::filesDropped(const StringArray& files,int x,int y) {
 }
 bool Editor::isInterestedInTextDrag(const String& text) {
     const auto file=sampleFromDragText(text);
-    return !clubOn && isSampleFile(file) && file.existsAsFile();
+    return !clubOn && !settings->isVisible() && isSampleFile(file) && file.existsAsFile();
 }
 void Editor::textDragEnter(const String& text,int x,int y) {textDragMove(text,x,y);}
 void Editor::textDragMove(const String& text,int x,int y) {
@@ -2396,6 +2547,10 @@ void Editor::mouseUp(const MouseEvent& e) {
     }
 }
 bool Editor::keyPressed(const KeyPress& key) {
+    if(settings && settings->isVisible()) {
+        if(key==KeyPress::escapeKey) setSettingsVisible(false);
+        return true;
+    }
     if(key==KeyPress::spaceKey) return launch();
     if(key==KeyPress::escapeKey) {cancelAim();proc.stop();repaint();return true;}
     return false;
@@ -2917,8 +3072,8 @@ void Editor::paint(Graphics& g) {
     const auto tempo=proc.tempo();
     const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;
     const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.get("bpm"),1)+" BPM";
-    word(g,clubOn?"CLUB ARCADE":tempoLine,{824,31,207,19},12,mint,Justification::centredRight,true);
-    word(g,"v" JucePlugin_VersionString "   /   SESSION CAPTURE",{824,53,207,19},10,dim,Justification::centredRight);
+    word(g,clubOn?"CLUB ARCADE":tempoLine,{811,31,175,19},12,mint,Justification::centredRight,true);
+    word(g,"v" JucePlugin_VersionString "   /   SESSION CAPTURE",{811,53,175,19},10,dim,Justification::centredRight);
     g.setColour(brass.withAlpha(.64f));g.drawHorizontalLine(87,28,1030);
     if(clubOn){drawClub(g);return;}
     card(g,{27,98,687,516},slab);
