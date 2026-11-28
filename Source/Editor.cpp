@@ -2,6 +2,7 @@
 #include "TableGeometry.h"
 #include "LanePresets.h"
 #include "SelectiveDice.h"
+#include "FunBilliardsBrand.h"
 
 namespace rb {
 using namespace juce;
@@ -734,6 +735,7 @@ void Editor::DiceButton::paintButton(Graphics& g,bool hi,bool down) {
     }
 }
 Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
+    wingsLogo=Drawable::createFromImageData(FunBilliardsBrand::bluewings_svg,FunBilliardsBrand::bluewings_svgSize);
     setWantsKeyboardFocus(true);
     fxViewport.setComponentID("fx-viewport");
     fxViewport.setTitle("FX controls");
@@ -2910,6 +2912,7 @@ void Editor::paint(Graphics& g) {
     oval(g,{61.f,67.f},4.f,brass);
     displayTitle(g,"Fun Billiards",{84,16,444,46},37.f);
     word(g,"BILLIARD SEQUENCER   /   COLLISION INSTRUMENT", {86,60,435,19},11,gold,Justification::centredLeft,true);
+    if(wingsLogo) wingsLogo->drawWithin(g,{426.f,26.f,40.f,40.f},RectanglePlacement::centred,1.f);
     card(g,{481,29,321,45},Colour(0xff131e16),11.f);
     const auto tempo=proc.tempo();
     const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;

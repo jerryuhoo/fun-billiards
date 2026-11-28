@@ -81,6 +81,7 @@ private:
     std::unique_ptr<CAttach> grooveAttach,rootAttach,scaleAttach;
     int draggingBag=-1;
     juce::Image tableTexture, laneTexture;
+    std::unique_ptr<juce::Drawable> wingsLogo;
     juce::ComboBox reverseTiming;
     juce::ToggleButton visualsToggle{"IMPACT FX"};
     std::unique_ptr<CAttach> reverseAttach;

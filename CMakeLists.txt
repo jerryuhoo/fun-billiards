@@ -23,7 +23,9 @@ juce_add_plugin(RicochetFill COMPANY_NAME "Blue Wings Music"
 target_sources(RicochetFill PRIVATE Source/Plugin.cpp Source/Editor.cpp)
 target_compile_definitions(RicochetFill PUBLIC JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_USE_MP3AUDIOFORMAT=1)
-target_link_libraries(RicochetFill PRIVATE juce::juce_audio_utils)
+juce_add_binary_data(FunBilliardsBrand HEADER_NAME FunBilliardsBrand.h NAMESPACE FunBilliardsBrand
+    SOURCES Assets/blue-wings.svg)
+target_link_libraries(RicochetFill PRIVATE juce::juce_audio_utils FunBilliardsBrand)
 include(CTest)
 if(BUILD_TESTING)
   add_executable(ricochet_engine_tests Tests/EngineTests.cpp)
