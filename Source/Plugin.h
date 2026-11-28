@@ -32,6 +32,8 @@ inline constexpr const char* kLaneGainIds[]={"lanegain01","lanegain02","lanegain
 inline constexpr const char* kLanePanIds[]={"lanepan01","lanepan02","lanepan03","lanepan04","lanepan05","lanepan06","lanepan07","lanepan08","lanepan09","lanepan10","lanepan11","lanepan12","lanepan13","lanepan14","lanepan15","lanepan16"};
 inline constexpr const char* kLanePaletteIds[]={"lanebank01","lanebank02","lanebank03","lanebank04","lanebank05","lanebank06","lanebank07","lanebank08",
     "lanebank09","lanebank10","lanebank11","lanebank12","lanebank13","lanebank14","lanebank15","lanebank16"};
+inline constexpr const char* kLaneRhythmIds[]={"lanerhythm01","lanerhythm02","lanerhythm03","lanerhythm04","lanerhythm05","lanerhythm06","lanerhythm07","lanerhythm08",
+    "lanerhythm09","lanerhythm10","lanerhythm11","lanerhythm12","lanerhythm13","lanerhythm14","lanerhythm15","lanerhythm16"};
 inline constexpr const char* kLaneFxIds[]={"lanefx01","lanefx02","lanefx03","lanefx04","lanefx05","lanefx06","lanefx07","lanefx08","lanefx09","lanefx10","lanefx11","lanefx12","lanefx13","lanefx14","lanefx15","lanefx16"};
 inline constexpr const char* kLaneMixIds[]={"lanemix01","lanemix02","lanemix03","lanemix04","lanemix05","lanemix06","lanemix07","lanemix08","lanemix09","lanemix10","lanemix11","lanemix12","lanemix13","lanemix14","lanemix15","lanemix16"};
 inline constexpr const char* kLaneReverseIds[]={"lanerev01","lanerev02","lanerev03","lanerev04","lanerev05","lanerev06","lanerev07","lanerev08","lanerev09","lanerev10","lanerev11","lanerev12","lanerev13","lanerev14","lanerev15","lanerev16"};

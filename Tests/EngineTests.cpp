@@ -525,6 +525,23 @@ int main() {
         check(lateDrum.drumHits==1 && lateDrum.scene.stop==192.,"Long divisions dropped the last drum hit");
         extended.length=1;
         check(rb::rollLane(extended,42,1).steps[0]>0,"Rolling a full one-step grid must terminate with a ball");
+        rb::LaneSettings rhythms;
+        rhythms.length=3;rhythms.swing=75.;
+        rhythms.steps[0]=2;rhythms.steps[1]=3;rhythms.steps[2]=4;
+        rhythms.rhythms[0]=rb::LaneRhythm::triplet;
+        rhythms.rhythms[1]=rhythms.rhythms[2]=rb::LaneRhythm::dotted;
+        rhythms.semitones[0]=5;rhythms.gainDb[0]=-4.;rhythms.pan[0]=-30;
+        const auto repeated=rb::traceLane(rhythms,120.);
+        constexpr std::array times{0.,.0625,.125,.1875,.234375,.25,.34375};
+        check(repeated.hits.size()==times.size() && repeated.stop==.375,
+              "Per-ball rhythms must keep the original loop length");
+        for(size_t i=0;i<times.size();++i)
+            check(std::abs(repeated.hits[i].t-times[i])<1.e-9,"Ratchets must fit before the next swung step or loop boundary");
+        for(int i=0;i<3;++i) {
+            const auto& hit=repeated.hits[size_t(i)];
+            check(hit.stepIndex==0 && hit.material==1 && hit.transpose==5 && hit.gainDb==-4. && hit.pan==-30,
+                  "Every sub-hit should carry the selected ball's sound settings");
+        }
         p.lane=rb::LaneSettings{};
         p.lane.enabled=true;p.sync=true;p.bpm=128.;p.lane.length=8;p.lane.swing=62;
         p.lane.steps.fill(0);p.lane.drumsEnabled=true;

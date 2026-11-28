@@ -114,6 +114,8 @@ inline constexpr std::array<LaneDivision,24> laneDivisions{{
 }};
 inline constexpr int legacyLaneDivisionCount=3;
 inline constexpr int maxLaneSteps=16;
+enum class LaneRhythm { single, triplet, dotted };
+inline constexpr const char* laneRhythmLabels[]{"Single","Triplet","Dotted"};
 
 struct LaneSettings {
     bool enabled=false;
@@ -133,6 +135,7 @@ struct LaneSettings {
     }
     std::array<int,16> fxMask=inherit(),fxMix=inherit(),fxReverse=inherit();
     std::array<int,16> paletteOverrides=inherit(); // Follow the rack or select a built-in bank for this ball.
+    std::array<LaneRhythm,16> rhythms{};
     bool drumsEnabled=false, laneMute=false, drumMute=false;
     LaneMix materialMix, drumMix;
     int drumKit=0;
@@ -238,6 +241,7 @@ inline LaneSettings rollLane(LaneSettings current,uint32_t seed,int face) {
         if(!active[i] || current.steps[size_t(i)]==0) {
             out.pan[size_t(i)]=0;
             out.paletteOverrides[size_t(i)]=followRackPalette;
+            out.rhythms[size_t(i)]=LaneRhythm::single;
         }
     }
     return out;
@@ -289,12 +293,23 @@ inline Scene traceLane(const LaneSettings& lane,double bpm) {
         s.points.push_back({time,point});
         const int v=std::clamp(lane.steps[size_t(i)],0,2*types);
         if(v) {
-            s.hits.push_back({time,point,(v-1)%types,v>types?1.:.48});
-            auto& h=s.hits.back();
+            Hit h{time,point,(v-1)%types,v>types?1.:.48};
             h.stepIndex=i;
             h.transpose=std::clamp(lane.semitones[size_t(i)],-48,48);
             h.gainDb=std::clamp(lane.gainDb[size_t(i)],-36.,6.);
             h.pan=std::clamp(lane.pan[size_t(i)],-100,100);
+            s.hits.push_back(h);
+            const auto rhythm=lane.rhythms[size_t(i)];
+            if(rhythm!=LaneRhythm::single) {
+                const auto span=lane.gridIndex(i+1)*step-time;
+                const bool triplet=rhythm==LaneRhythm::triplet;
+                h.t=time+span*(triplet?1./3.:.75);
+                s.hits.push_back(h);
+                if(triplet) {
+                    h.t=time+span*(2./3.);
+                    s.hits.push_back(h);
+                }
+            }
         }
     }
     s.stop=count*step;

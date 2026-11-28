@@ -20,7 +20,7 @@ inline LaneSettings rotateLane(LaneSettings lane,int direction) {
         std::rotate(values.begin(),values.begin()+(direction<0?1:count-1),values.begin()+count);
     };
     rotate(lane.steps);rotate(lane.semitones);rotate(lane.gainDb);rotate(lane.pan);
-    rotate(lane.paletteOverrides);rotate(lane.fxMask);rotate(lane.fxMix);rotate(lane.fxReverse);
+    rotate(lane.paletteOverrides);rotate(lane.rhythms);rotate(lane.fxMask);rotate(lane.fxMix);rotate(lane.fxReverse);
     if(lane.hasBreak()) {
         const auto end=lane.breakLastStep();
         lane.handoff=shiftLaneStep(lane.handoff,count,direction);
@@ -88,6 +88,7 @@ inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int f
             const auto at=size_t(from[size_t(i)]);
             result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;
             result.paletteOverrides[at]=followRackPalette;
+            result.rhythms[at]=LaneRhythm::single;
         }
         // Keep the audible payload (including legacy accents) and its order intact.
         for(int i=0;i<sourceCount;++i) {
@@ -97,6 +98,7 @@ inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int f
             result.gainDb[at]=current.gainDb[old];
             result.pan[at]=current.pan[old];
             result.paletteOverrides[at]=current.paletteOverrides[old];
+            result.rhythms[at]=current.rhythms[old];
         }
         return result;
     }
@@ -104,11 +106,13 @@ inline LaneSettings selectiveRollLane(LaneSettings current, uint32_t seed, int f
     const auto clear=[&](size_t at) {
         result.steps[at]=0;result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;
         result.paletteOverrides[at]=followRackPalette;
+        result.rhythms[at]=LaneRhythm::single;
     };
     const auto place=[&](size_t at,int material) {
         if(current.steps[at]==0) {
             result.semitones[at]=0;result.gainDb[at]=0.;result.pan[at]=0;
             result.paletteOverrides[at]=followRackPalette;
+            result.rhythms[at]=LaneRhythm::single;
         }
         result.steps[at]=material;
     };

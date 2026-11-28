@@ -535,6 +535,56 @@ int main(int argc,char** argv) {
                   recall.params().lane.division==2,"Legacy presets must clear grid overrides");
         }
         {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
+            p.setLaneStepCount(8);
+            for(int i=0;i<16;++i) p.clearLaneSlot(i);
+            p.set(rb::kLaneStepIds[1],2);p.set(rb::kLaneStepIds[2],3);
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* rhythm=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-ball-rhythm"));
+            check(rhythm && rhythm->isVisible() && !rhythm->isEnabled(),"Rhythm should require selecting a ball");
+            const auto selectBall=[&](int slot) {
+                const auto mouse=Desktop::getInstance().getMainMouseSource();
+                const auto now=Time::getCurrentTime();
+                const auto xy=rb::table::project(rb::laneSlot(slot,8));
+                const auto event=MouseEvent(mouse,xy,ModifierKeys(ModifierKeys::leftButtonModifier),0.f,0.f,0.f,
+                                            0.f,0.f,ed.get(),ed.get(),now,xy,now,1,false);
+                ed->mouseDown(event);ed->mouseUp(event);
+            };
+            selectBall(1);
+            check(rhythm->isEnabled() && rhythm->getText()=="Single","A selected ball should start with one hit");
+            check(p.fire(false),"Could not start the per-ball rhythm loop");ready(p);
+            const auto single=p.latest();
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;p.processBlock(buffer,midi);
+            rhythm->setSelectedId(2,sendNotificationSync);
+            const auto triplet=waitForLoopEdit(p,single);
+            check(triplet && triplet!=single && triplet->take.scene.hits.size()==4 &&
+                  triplet->loopSamples==single->loopSamples && triplet->take.left!=single->take.left &&
+                  triplet->take.scene.hits[3].stepIndex==2 && triplet->take.scene.hits[3].t==.25,
+                  "Setting a triplet while playing should repeat only the selected ball");
+            selectBall(2);
+            check(rhythm->getText()=="Single","Changing one ball must leave the next ball's rhythm alone");
+            rhythm->setSelectedId(3,sendNotificationSync);
+            const auto dotted=waitForLoopEdit(p,triplet);
+            check(dotted && dotted!=triplet && dotted->take.scene.hits.size()==5 &&
+                  dotted->take.scene.hits.back().t==.34375 && dotted->loopSamples==single->loopSamples &&
+                  p.takeCount()==0,"The dotted ball should update the same loop without saving a take");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Per-ball Rhythm.png"));
+            p.stop();
+            MemoryBlock project;p.getStateInformation(project);
+            rb::Processor recall;recall.setStateInformation(project.getData(),int(project.getSize()));
+            const auto rhythms=p.params().lane.rhythms;
+            check(recall.params().lane.rhythms==rhythms && recall.loadInitLane() &&
+                  recall.params().lane.rhythms==rb::LaneSettings{}.rhythms &&
+                  recall.loadLanePreset(p.serialiseLanePreset()) && recall.params().lane.rhythms==rhythms,
+                  "Per-ball rhythm should round-trip in projects and presets");
+            auto legacy=parseXML(p.serialiseLanePreset());
+            for(const auto* id:rb::kLaneRhythmIds) legacy->removeAttribute(id);
+            check(recall.loadLanePreset(legacy->toString()) && recall.params().lane.rhythms==rb::LaneSettings{}.rhythms,
+                  "Older presets should default to one hit per ball");
+            p.clearLaneSlot(2);
+            check(p.params().lane.rhythms[2]==rb::LaneRhythm::single,"Clearing a ball should clear its rhythm");
+        }
+        {
             Host host;host.bpm=127.5;
             rb::Processor p;p.setPlayHead(&host);p.prepareToPlay(48000.,257);p.set("steplane",1);
             AudioBuffer<float> tempoBlock(2,257);MidiBuffer tempoMidi;p.processBlock(tempoBlock,tempoMidi);

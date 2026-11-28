@@ -277,7 +277,7 @@ private:
     int sampleSlotAt(int,int) const;
     int laneSlotAt(juce::Point<float>,int) const;
     juce::Slider laneSwing,lanePitch,laneGain,lanePan;
-    juce::ComboBox lanePalette;
+    juce::ComboBox lanePalette,laneRhythm;
     std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> laneSwingAttach;
     static constexpr int breakSelection=-2;
     int selectedLane=-1, laneDragSlot=-1;

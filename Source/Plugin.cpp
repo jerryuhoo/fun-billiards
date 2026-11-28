@@ -287,6 +287,7 @@ template<class F> void forEachLiveLaneParameter(F&& f) {
     forEachLaneMixerId(f);
     for(auto* id:kLanePanIds) f(id);
     for(auto* id:kLanePaletteIds) f(id);
+    for(auto* id:kLaneRhythmIds) f(id);
 }
 }
 AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
@@ -432,6 +433,10 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     const StringArray laneBanks{"Rack",paletteNames[0],paletteNames[1],paletteNames[2],paletteNames[3]};
     for(size_t i=0;i<std::size(kLanePaletteIds);++i)
         l.add(std::make_unique<AudioParameterChoice>(ParameterID{kLanePaletteIds[i],7},"Lane Step "+String(int(i+1))+" Sound Bank",laneBanks,0));
+    StringArray rhythms;
+    for(const auto* pattern:laneRhythmLabels) rhythms.add(pattern);
+    for(size_t i=0;i<std::size(kLaneRhythmIds);++i)
+        l.add(std::make_unique<AudioParameterChoice>(ParameterID{kLaneRhythmIds[i],13},"Lane Step "+String(int(i+1))+" Rhythm",rhythms,0));
     return l;
 }
 Processor::Processor()
@@ -928,6 +933,7 @@ Params Processor::params() const {
             p.lane.gainDb[size_t(i)]=get(kLaneGainIds[i]);
             p.lane.pan[size_t(i)]=int(get(kLanePanIds[i]));
             p.lane.paletteOverrides[size_t(i)]=int(get(kLanePaletteIds[i]))-1;
+            p.lane.rhythms[size_t(i)]=LaneRhythm(int(get(kLaneRhythmIds[i])));
             p.lane.fxMask[size_t(i)]=int(get(kLaneFxIds[i]));
             p.lane.fxMix[size_t(i)]=int(get(kLaneMixIds[i]));
             p.lane.fxReverse[size_t(i)]=int(get(kLaneReverseIds[i]));
@@ -986,6 +992,7 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
         set(kLaneGainIds[i],float(lane.gainDb[size_t(i)]));set(kLaneFxIds[i],float(lane.fxMask[size_t(i)]));
         set(kLanePanIds[i],float(lane.pan[size_t(i)]));
         set(kLanePaletteIds[i],float(lane.paletteOverrides[size_t(i)]+1));
+        set(kLaneRhythmIds[i],float(lane.rhythms[size_t(i)]));
         set(kLaneMixIds[i],float(lane.fxMix[size_t(i)]));set(kLaneReverseIds[i],float(lane.fxReverse[size_t(i)]));
     }
     bool hadTake;
@@ -1010,6 +1017,7 @@ String Processor::serialiseLanePreset() const {
     for(auto* id:kBreakSettingIds) write(id);
     for(auto* id:kLanePanIds) write(id);
     for(auto* id:kLanePaletteIds) write(id);
+    for(auto* id:kLaneRhythmIds) write(id);
     SampleAssignments samples;
     SampleAssignment take;
     StoredRackBreak rack;
@@ -1074,6 +1082,10 @@ bool Processor::loadLanePreset(const String& xml) {
         if(tree->hasAttribute(id)) parse(id);
         else useDefault(id);
     }
+    for(auto* id:kLaneRhythmIds) {
+        if(tree->hasAttribute(id)) parse(id);
+        else useDefault(id);
+    }
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
     bool sourceChanged;
@@ -1104,6 +1116,7 @@ void Processor::clearLaneSlot(int slot) {
     set(kLaneStepIds[slot],0);set(kLanePitchIds[slot],0);set(kLaneGainIds[slot],0);
     set(kLanePanIds[slot],0);
     set(kLanePaletteIds[slot],0);
+    set(kLaneRhythmIds[slot],0);
 }
 void Processor::moveTarget(size_t index,V position) {
     if(index>=pads.size()) return;
@@ -1146,6 +1159,8 @@ void Processor::applyLaneRoll(const LaneSettings& from,const LaneSettings& to,in
         if(from.pan[size_t(i)]!=to.pan[size_t(i)]) set(kLanePanIds[i],float(to.pan[size_t(i)]));
         if(from.paletteOverrides[size_t(i)]!=to.paletteOverrides[size_t(i)])
             set(kLanePaletteIds[i],float(to.paletteOverrides[size_t(i)]+1));
+        if(from.rhythms[size_t(i)]!=to.rhythms[size_t(i)])
+            set(kLaneRhythmIds[i],float(to.rhythms[size_t(i)]));
     }
     if(from.tone!=to.tone) set("lanetone",float(to.tone));
 }
@@ -1157,7 +1172,8 @@ bool Processor::rollPattern(uint32_t seed,int face) {
     const auto rolled=locks==0 && mode==0?rollLane(p.lane,seed,face):selectiveRollLane(p.lane,seed,face,locks,mode);
     if(rolled.steps==p.lane.steps && rolled.semitones==p.lane.semitones &&
        rolled.gainDb==p.lane.gainDb && rolled.pan==p.lane.pan &&
-       rolled.paletteOverrides==p.lane.paletteOverrides && rolled.tone==p.lane.tone) return false;
+       rolled.paletteOverrides==p.lane.paletteOverrides && rolled.rhythms==p.lane.rhythms &&
+       rolled.tone==p.lane.tone) return false;
     {ScopedLock l(meta);laneUndo=p.lane;}
     applyLaneRoll(p.lane,rolled,rolled.count());
     queueLanePlayback(seed,LaneRender::replace);
@@ -1741,6 +1757,7 @@ void Processor::setStateInformation(const void* b,int n) {
         for(auto* id:kLaneGainIds) restoreMissing(id);
         for(auto* id:kLanePanIds) restoreMissing(id);
         for(auto* id:kLanePaletteIds) restoreMissing(id);
+        for(auto* id:kLaneRhythmIds) restoreMissing(id);
         for(auto* id:kLaneFxIds) restoreMissing(id);
         for(auto* id:kLaneMixIds) restoreMissing(id);
         for(auto* id:kLaneReverseIds) restoreMissing(id);
