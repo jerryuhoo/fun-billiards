@@ -1408,6 +1408,65 @@ int main(int argc,char** argv) {
                   preset.drumSampleLabel(0)==kick.getFileName(),"A damaged preset must preserve the current assignments");
         }
         {
+            rb::Processor p;p.prepareToPlay(48000.,256);
+            p.set("sync",0);p.set("bpm",146);p.set("ring",1);
+            p.set(rb::kLaneStepIds[4],2);p.set(rb::kDrumIds[2],0x5555);p.set("lanehandoff",15);
+            p.set("breaktable",0);p.set("angle",40);p.set("power",.25f);p.set("speed",1.6f);
+            p.set("balls",21);p.set(rb::kRackBallMaterialIds[0],4);p.set("prism",1);
+            p.set("callpocket",1);p.set("bag0x",.6f);p.set("fill",1);p.set("keymode",1);
+            p.set(rb::kTargetIds[0][0],.5f);p.set(rb::kTargetIds[0][2],1);p.set(rb::kTargetIds[0][3],150);
+            p.selectMaterialSlot(0,2);p.set("palette",2);
+            const auto lane=p.serialiseLanePreset();
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto* reset=dynamic_cast<TextButton*>(ed->findChildWithID("free-table-reset"));
+            auto* table=dynamic_cast<TextButton*>(ed->findChildWithID("mode-table"));
+            auto* step=dynamic_cast<TextButton*>(ed->findChildWithID("mode-lane"));
+            auto* club=dynamic_cast<TextButton*>(ed->findChildWithID("mode-club"));
+            auto* sync=dynamic_cast<ToggleButton*>(ed->findChildWithID("tempo-sync"));
+            check(reset && table && step && club && sync && !reset->isVisible(),"Reset must belong to Free Table");
+            club->onClick();
+            check(!reset->isVisible(),"Reset should also be hidden in Club Game");
+            table->onClick();
+            check(reset->isVisible() && !p.params().rack.enabled,"Reset should be available in Fixed Targets");
+            p.set("callpocket",0);p.set("fill",0);p.set("angle",-21);p.set("power",.7f);
+            check(p.fire(false,912),"Could not capture a shot before Reset");ready(p);
+            const auto takes=p.takeCount();
+            check(takes>0,"Expected a Take Tray entry before Reset");
+            p.set("angle",40);p.set("power",.25f);p.set("callpocket",1);p.set("fill",1);
+            reset->onClick();
+            const auto free=p.params();
+            check(free.sync && sync->getToggleState() && std::abs(free.glitch.bpm-120.)<1.e-4 &&
+                  !free.glitch.enabled() && !free.fill.enabled && !free.fill.prism && !free.play.call &&
+                  !free.play.key && std::abs(free.play.pockets[0].x-rb::pocketDefaults[0].x)<.001,
+                  "Reset should restore factory Tempo, Glitch, Fill and Pockets");
+            check(free.angle==-21 && std::abs(free.power-.70)<1.e-5 && std::abs(free.speed-1.18)<1.e-5 &&
+                  free.rack.enabled && free.rack.balls==15 && free.rack.ballMaterials[0]==0 &&
+                  !free.targets[0].passThrough && std::abs(free.targets[0].r-rb::pads[0].r)<1.e-5 &&
+                  std::abs(free.targets[0].p.x-rb::pads[0].p.x)<.001,
+                  "Reset should restore the shot, moving rack, and fixed targets");
+            check(p.serialiseLanePreset()==lane && p.selectedMaterialSlot(0)==2 && p.takeCount()==takes,
+                  "Reset changed the Step Lane preset, sample slot, or Take Tray");
+            saveImage(*ed,out.getChildFile("Fun Billiards - Free Table Reset.png"));
+            sync->setToggleState(false,sendNotificationSync);
+            auto* bpm=dynamic_cast<Slider*>(ed->findChildWithID("manual-bpm"));
+            check(bpm && bpm->isVisible(),"Free Table's restored tempo controls did not respond");
+            bpm->setValue(177.,sendNotificationSync);
+            check(p.params().glitch.bpm==177 && p.get("bpm")==146,"Free Table's new tempo leaked into Step Lane");
+            check(p.powerBreak(),"Could not take a Power Break after Reset");ready(p);
+            check(std::abs(p.params().speed-1.55)<1.e-5 && std::abs(p.get("speed")-1.6)<1.e-5,
+                  "Power Break should use the independent shot speed");
+            step->onClick();
+            check(!reset->isVisible() && p.params().glitch.ring && p.params().glitch.bpm==146 &&
+                  p.params().rack.balls==21 && p.params().rack.ballMaterials[0]==4,
+                  "Reset changed Step Lane or its Random Break recipe");
+            table->onClick();
+            MemoryBlock project;p.getStateInformation(project);
+            rb::Processor recall;recall.setStateInformation(project.getData(),int(project.getSize()));
+            check(recall.params().glitch.bpm==177 && !recall.params().glitch.ring &&
+                  recall.params().rack.balls==15 && recall.get("bpm")==146,
+                  "Project recall lost the independent Free Table settings");
+        }
+        {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("lanecount",0);
             std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
             auto button=[&](const char* id,const char* text)->TextButton*{

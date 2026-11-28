@@ -13,6 +13,7 @@ Colour bg{0xff101610}, slab{0xff1a241b}, line{0xff3d4d41}, dim{0xffb1bfb1},
 const std::array<Colour,types> ink{Colour(0xff63d7f9),Colour(0xffffad69),Colour(0xffb0aafa),Colour(0xfff6d97d),Colour(0xfff194b8)};
 
 constexpr std::array<const char*,8> ids{"angle","power","speed","elastic","pitch","volume","dark","bpm"};
+constexpr std::array<const char*,3> rackIds{"balls","coupleamt","friction"};
 constexpr std::array<const char*,5> fxIds{"fxmix","chance","repeats","crushamt","ringhz"};
 constexpr std::array<const char*,5> fxTitles{"Wet mix","Hit chance","Repeats","Crush depth","Ring freq."};
 constexpr std::array<const char*,4> switchIds{"stutter","reverse","crush","ring"};
@@ -668,7 +669,7 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
     }
     const bool load=b.getComponentID().startsWith("sample-load-");
     const bool regenerate=id=="lane-break-regenerate";
-    if(load||regenerate||id.startsWith("sample-restore-")) {
+    if(load||regenerate||id=="free-table-reset"||id.startsWith("sample-restore-")) {
         Path icon;
         if(load) {
             // Open folder: the flap is angled forward, distinct from a closed file icon.
@@ -678,7 +679,6 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
             icon.startNewSubPath(3.f,15.f);icon.lineTo(5.2f,8.5f);icon.lineTo(16.9f,8.5f);
             icon.lineTo(14.7f,15.f);icon.closeSubPath();
         } else {
-            // Counterclockwise arrow: return to the factory material, not reverse audio.
             icon.addCentredArc(10.f,10.f,5.8f,5.8f,0.f,-.94f,4.40f,true);
             icon.startNewSubPath(5.32f,2.85f);icon.lineTo(5.32f,6.58f);icon.lineTo(9.05f,6.58f);
             if(regenerate) icon.applyTransform(AffineTransform::scale(-1.f,1.f).translated(20.f,0.f));
@@ -883,7 +883,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         k.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
         k.slide.setName(titles[size_t(i)]);
         k.slide.setTitle(titles[size_t(i)]);
-        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,ids[size_t(i)],k.slide);
+        if(i<2) k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,ids[size_t(i)],k.slide);
         if(i<2) k.slide.onValueChange=[this]{repaint(27,98,687,516);};
         if(i==0) k.slide.setTextValueSuffix(" deg");
         if(i==4) k.slide.setTextValueSuffix(" st");
@@ -894,7 +894,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         k.label.setText(fxTitles[i],dontSendNotification); k.label.setFont(Font(FontOptions(13.f)));
         k.slide.setSliderStyle(Slider::LinearHorizontal); k.slide.setTextBoxStyle(Slider::TextBoxRight,false,57,19);
         k.slide.setName(fxTitles[i]); k.slide.setTitle(fxTitles[i]);
-        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,fxIds[i],k.slide);
         if(i==4) k.slide.setTextValueSuffix(" Hz");
         k.slide.setScrollWheelEnabled(false);
         fxBody.addChildComponent(k.label);fxBody.addChildComponent(k.slide);
@@ -902,7 +901,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     for(size_t i=0;i<fxToggle.size();++i) {
         auto& t=fxToggle[i]; t.setButtonText(switchNames[i]);t.setComponentID("fx");
         fxBody.addChildComponent(t);
-        fxAttachments[i]=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,switchIds[i],t);
     }
     fxToggle[0].setTooltip("Retrigger a short slice at the chosen sync division");
     fxToggle[1].setTooltip("Play the processed slice backward");
@@ -921,7 +919,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         label->setColour(Label::textColourId,label==&fxSharedLabel?gold:dim);
         fxBody.addChildComponent(*label);
     }
-    stepAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,"fxstep",stepMenu);
     for(auto* control:std::array<Component*,11>{&gameplayTab,&effectsTab,&motionTab,&rackTab,&playTab,&impactTab,&glitchTab,&fillTab,&laneFxTab,&laneControlsHeading,&sampleRackHeading})
         addChildComponent(control);
     fxBody.addChildComponent(fxPreset);fxBody.addChildComponent(fxClear);
@@ -940,7 +937,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     laneFxTab.onClick=[this]{setSampleRackExpanded(false);tab(Panel::laneFx);};
     addChildComponent(callPocket);addChildComponent(keyMode);
     callAttach=std::make_unique<BAttach>(proc.state,"callpocket",callPocket);
-    keyAttach=std::make_unique<BAttach>(proc.state,"keymode",keyMode);
     callPocket.setTooltip("Calls one pocket, enables the moving table, and gives a payoff only if hit");
     callPocket.onClick=[this]{if(callPocket.getToggleState()) proc.set("breaktable",1);};
     keyMode.setTooltip("Tune FM carriers and tonal grain tails, not sampled percussion transients");
@@ -954,8 +950,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     groove.setTitle("Fill groove");root.setTitle("Root note");scale.setTitle("Scale");
     addChildComponent(groove);addChildComponent(root);addChildComponent(scale);addChildComponent(grooveLabel);
     grooveAttach=std::make_unique<CAttach>(proc.state,"groove",groove);
-    rootAttach=std::make_unique<CAttach>(proc.state,"keyroot",root);
-    scaleAttach=std::make_unique<CAttach>(proc.state,"keyscale",scale);
     grooveLabel.setText("Groove",dontSendNotification);grooveLabel.setFont(Font(FontOptions(13.f)));
     grooveStrength.label.setText("Strength",dontSendNotification);grooveStrength.label.setFont(Font(FontOptions(13.f)));
     grooveStrength.slide.setTitle("Groove strength");
@@ -969,7 +963,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     for(int i=0;i<5;++i) {
         auto& b=fillSwitch[size_t(i)];b.setButtonText(fillNames[size_t(i)]);
         b.setComponentID(i>=3?"fx":"fill");addChildComponent(b);
-        fillSwitchAttach[size_t(i)]=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,kFillIds[i],b);
+        if(i<3) fillSwitchAttach[size_t(i)]=std::make_unique<BAttach>(proc.state,kFillIds[i],b);
     }
     fillSwitch[3].setTooltip("Moving Table only. Crossing the gate turns the next three hits into glass/ring tones.");
     fillSwitch[4].setTooltip("Moving Table only. The pocket swallows balls and grains their last hit.");
@@ -988,7 +982,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     glassShot.onClick=[this]{
         proc.set("fill",1);proc.set("accent",1);proc.set("glass",1);
         proc.set("fillbeats",1);proc.set("density",7);
-        for(auto* id:switchIds) proc.set(id,0);
+        for(auto* id:switchIds) proc.setModeParameter(id,0);
         proc.powerBreak();
     };
     glassShot.setTooltip("Load a one-beat Glass Suck-In, then play a full-power shot");
@@ -1037,38 +1031,34 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     for(int i=0;i<types;++i) rackMaterial.addItem(names[size_t(i)],i+2);
     rackMaterial.onChange=[this]{
         if(selectedRackBall<1 || rackMaterial.getSelectedId()<1) return;
-        proc.set(kRackBallMaterialIds[selectedRackBall-1],float(rackMaterial.getSelectedId()-1));
+        proc.setModeParameter(kRackBallMaterialIds[selectedRackBall-1],float(rackMaterial.getSelectedId()-1));
         repaint(27,98,1004,516);
     };
     addChildComponent(rackMaterial);
     couplingLabel.setText("Collision",dontSendNotification);couplingLabel.setFont(Font(FontOptions(13.f)));
     for(int i=0;i<4;++i) coupling.addItem(kCouplingLabels[i],i+1);
     coupling.setTitle("Ball-to-ball collision sound");
-    couplingAttach=std::make_unique<AudioProcessorValueTreeState::ComboBoxAttachment>(proc.state,"couple",coupling);
     addChildComponent(couplingLabel);addChildComponent(coupling);
     constexpr const char* rackTitles[]{"Rack balls","Cross depth","Rolling drag"};
-    constexpr const char* rackIds[]{"balls","coupleamt","friction"};
     for(int i=0;i<3;++i) {
         auto& k=rackKnobs[size_t(i)];
         k.label.setText(rackTitles[i],dontSendNotification);k.label.setFont(Font(FontOptions(13.f)));
         k.slide.setSliderStyle(Slider::LinearHorizontal);k.slide.setTextBoxStyle(Slider::TextBoxRight,false,54,19);
         k.slide.setName(rackTitles[i]);k.slide.setTitle(rackTitles[i]);
-        k.attach=std::make_unique<AudioProcessorValueTreeState::SliderAttachment>(proc.state,rackIds[i],k.slide);
         addChildComponent(k.label);addChildComponent(k.slide);
     }
     fxPreset.onClick=[this]{
-        proc.set("stutter",1);proc.set("reverse",1);proc.set("crush",1);proc.set("ring",0);
-        proc.set("fxmix",.84f);proc.set("chance",1);proc.set("repeats",5);proc.set("fxstep",2);proc.set("crushamt",.66f);
+        for(auto* id:{"stutter","reverse","crush","chance"}) proc.setModeParameter(id,1);
+        proc.setModeParameter("ring",0);proc.setModeParameter("fxmix",.84f);
+        proc.setModeParameter("repeats",5);proc.setModeParameter("fxstep",2);proc.setModeParameter("crushamt",.66f);
     };
     fxPreset.setTooltip("Load the factory Stutter, Reverse and Bit Crush combination.");
-    fxClear.onClick=[this]{for(auto* id:switchIds) proc.set(id,0);};
+    fxClear.onClick=[this]{for(auto* id:switchIds) proc.setModeParameter(id,0);};
     addAndMakeVisible(sync);addAndMakeVisible(shuffle);
-    aSync=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,"sync",sync);
     sync.setComponentID("tempo-sync");
     sync.onClick=[this]{updateManualTempo();};
     knobs.back().label.setComponentID("manual-bpm-label");
     knobs.back().slide.setComponentID("manual-bpm");
-    aShuffle=std::make_unique<AudioProcessorValueTreeState::ButtonAttachment>(proc.state,"shuffle",shuffle);
     shot.setComponentID("shot");halt.setComponentID("stop");
     halt.setTitle("Stop");halt.setTooltip("Stop playback (Esc)");
     addAndMakeVisible(shot);addAndMakeVisible(dice);addAndMakeVisible(halt);
@@ -1099,7 +1089,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     reverseTiming.setTitle("Reverse timing");
     reverseTiming.setTooltip("After Hit reverses the slice. Suck-In rises before the collision and keeps the original attack.");
     fxBody.addChildComponent(reverseTiming);
-    reverseAttach=std::make_unique<CAttach>(proc.state,"revstyle",reverseTiming);
     addAndMakeVisible(visualsToggle);
     visualsToggle.setTooltip("Enable event-based impact art; this does not affect audio");
     visualsAttach=std::make_unique<BAttach>(proc.state,"impactui",visualsToggle);
@@ -1169,6 +1158,21 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     newRack.setComponentID("club-new-rack");
     newRack.setTooltip("Start a new six-ball round. Keeps your session best.");
     newRack.onClick=[this]{if(proc.resetClub()){clubReplay.reset();clubView=proc.currentClub();clubAngle=0.f;clubPower=.76f;aiming=false;repaint();}};
+    freeTableReset.setComponentID("free-table-reset");
+    freeTableReset.setTitle("Reset Free Table");
+    freeTableReset.setTooltip("Restore the Free Table to its factory settings.");
+    freeTableReset.onClick=[this]{
+        if(clubOn || laneOn || proc.busy.load()) return;
+        cancelAim();
+        if(!proc.resetFreeTable()) return;
+        selectedRackBall=-1;
+        targetPicker.setSelectedId(1,dontSendNotification);
+        freePage=gameplayPage=Panel::motion;
+        effectsPage=Panel::impact;
+        modeChanged(false);
+        timerCallback();
+    };
+    addChildComponent(freeTableReset);
     tableMode.onClick=[this]{if(clubOn)setClubMode(false);if(laneOn){proc.set("steplane",0);modeChanged(false);}};
     laneMode.onClick=[this]{
         if(clubOn)setClubMode(false);
@@ -1813,6 +1817,26 @@ void Editor::chooseLanePresetFile(bool save) {
         safe->repaint();
     });
 }
+void Editor::bindModeControls() {
+    const bool independent=proc.usesIndependentFreeTableSettings();
+    if(boundToFreeTable==independent) return;
+    boundToFreeTable=independent;
+    const auto bind=[this](auto& attachment,const char* id,auto& component) {
+        using Attachment=typename std::remove_reference_t<decltype(attachment)>::element_type;
+        attachment.reset();
+        attachment=std::make_unique<Attachment>(proc.state,proc.modeParameterId(id),component);
+    };
+    for(size_t i=2;i<knobs.size();++i) bind(knobs[i].attach,ids[i],knobs[i].slide);
+    for(size_t i=0;i<rackKnobs.size();++i) bind(rackKnobs[i].attach,rackIds[i],rackKnobs[i].slide);
+    for(size_t i=0;i<fxKnobs.size();++i) bind(fxKnobs[i].attach,fxIds[i],fxKnobs[i].slide);
+    for(size_t i=0;i<fxToggle.size();++i) bind(fxAttachments[i],switchIds[i],fxToggle[i]);
+    for(size_t i=3;i<fillSwitch.size();++i) bind(fillSwitchAttach[i],kFillIds[i],fillSwitch[i]);
+    bind(aSync,"sync",sync);bind(aShuffle,"shuffle",shuffle);
+    bind(stepAttach,"fxstep",stepMenu);bind(reverseAttach,"revstyle",reverseTiming);
+    bind(couplingAttach,"couple",coupling);
+    bind(keyAttach,"keymode",keyMode);bind(rootAttach,"keyroot",root);bind(scaleAttach,"keyscale",scale);
+    updateManualTempo();
+}
 void Editor::tab(Panel next) {
     const auto previous=panel;
     panel=next;
@@ -1823,6 +1847,8 @@ void Editor::tab(Panel next) {
     const bool laneFx=lane&&next==Panel::laneFx, drums=lane&&next==Panel::drums;
     const bool editingBreak=lane&&next==Panel::laneBreak;
     const bool effects=free&&(glitch||fill||impact), gameplay=free&&!effects;
+    bindModeControls();
+    freeTableReset.setVisible(free);
     if(free) {
         freePage=next;
         (effects?effectsPage:gameplayPage)=next;
@@ -1929,7 +1955,7 @@ void Editor::updateFxControls() {
     }
     stepLabel.setVisible(lane||free);stepMenu.setVisible(lane||free);
     reverseTiming.setVisible(global);fxReverseLabel.setVisible(global||perStep);
-    reverseTiming.setEnabled(lane || proc.get("reverse")>.5);
+    reverseTiming.setEnabled(lane || proc.getModeParameter("reverse")>.5);
     fxPreset.setButtonText(lane?"LOAD FX PRESET":"LOAD GLITCH");
     fxPreset.setVisible(global);fxClear.setVisible(global);
     if(lane) refreshCellFx(proc.params().lane);
@@ -2009,6 +2035,7 @@ void Editor::resized() {
     laneCount.setBounds(77,196,94,26);
     lanePresets.setBounds(297,102,200,27);previousPreset.setBounds(501,104,26,24);nextPreset.setBounds(532,104,26,24);
     saveLanePreset.setBounds(263,103,30,26);
+    freeTableReset.setBounds(546,103,28,24);
     laneControlsHeading.setBounds(735,102,284,28);
     drumMaster.setBounds(742,173,274,26);
     laneGroupMix.setBounds(282,154,24,24);drumGroupMix.setBounds(391,154,24,24);
@@ -2095,6 +2122,7 @@ const Capture* Editor::row(int i) const {
 void Editor::timerCallback() {
     if(settings) settings->poll();
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
+    bindModeControls();
     auto fresh=proc.latest();
     bool playbackChanged=false;
     if(auto snapshot=proc.playbackSnapshot()) {
@@ -2166,7 +2194,7 @@ void Editor::timerCallback() {
         auto value=proc.drumSampleLabel(row);
         if(value!=drumCaptions[size_t(row)]) {drumCaptions[size_t(row)]=std::move(value);dirty=true;}
     }
-    reverseTiming.setEnabled(laneOn || proc.get("reverse")>.5);
+    reverseTiming.setEnabled(laneOn || proc.getModeParameter("reverse")>.5);
     paletteLayer.slide.setVisible(palette.isVisible() && proc.get("palette")==3);
     auto busy=proc.busy.load();
     if(!busy) savingTake=false;
@@ -2174,6 +2202,7 @@ void Editor::timerCallback() {
     shiftLaneLeft.setEnabled(!busy);shiftLaneRight.setEnabled(!busy);
     lanePresets.setEnabled(!busy);previousPreset.setEnabled(!busy);nextPreset.setEnabled(!busy);saveLanePreset.setEnabled(!busy);
     shot.setEnabled(clubOn?proc.canShootClub():!busy);newRack.setEnabled(!busy);dice.setEnabled(!busy);dice.tick();powerShot.setEnabled(!busy);
+    freeTableReset.setEnabled(!busy);
     fxDice.tick();
     breakDice.tick();
     auto error=proc.errorText();
@@ -3146,8 +3175,8 @@ void Editor::paint(Graphics& g) {
     word(g,"BILLIARD SEQUENCER   /   COLLISION INSTRUMENT", {86,60,435,19},11,gold,Justification::centredLeft,true);
     card(g,{481,29,321,45},Colour(0xff131e16),11.f);
     const auto tempo=proc.tempo();
-    const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;
-    const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.get("bpm"),1)+" BPM";
+    const bool syncOn=proc.getModeParameter("sync")>.5, host=syncOn&&tempo>0.;
+    const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.getModeParameter("bpm"),1)+" BPM";
     word(g,clubOn?"CLUB ARCADE":tempoLine,{811,31,175,19},12,mint,Justification::centredRight,true);
     word(g,"v" JucePlugin_VersionString "   /   SESSION CAPTURE",{811,53,175,19},10,dim,Justification::centredRight);
     g.setColour(brass.withAlpha(.64f));g.drawHorizontalLine(87,28,1030);
@@ -3157,7 +3186,7 @@ void Editor::paint(Graphics& g) {
     const bool relay=p.lane.enabled && relayShowing;
     word(g,relay?"01   /   RELAY BREAK":p.lane.enabled?"01   /   STEP LANE":p.rack.enabled?"01   /   MOVING BALLS":"01   /   FIXED TARGETS",{42,103,310,25},13,light,Justification::centredLeft,true);
     const auto tableHint=p.rack.enabled&&p.play.call?"CLICK OR DRAG A POCKET":"CLICK TO AIM / PULL BACK TO SHOOT";
-    if(!p.lane.enabled) word(g,tableHint,{336,103,232,25},10,dim,Justification::centredRight,true);
+    if(!p.lane.enabled) word(g,tableHint,{253,103,280,25},10,dim,Justification::centredRight,true);
     if(p.lane.enabled && panel==Panel::drums && !relay) drawDrums(g,p);
     else if(p.lane.enabled && !relay) drawLane(g,p); else drawTable(g,relay);
     if(p.lane.enabled) {

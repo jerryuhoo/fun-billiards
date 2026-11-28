@@ -69,6 +69,8 @@ private:
     void updateSampleRack();
     void updateFxControls();
     void layoutFxControls();
+    void bindModeControls();
+    std::optional<bool> boundToFreeTable;
     juce::TextButton playTab{"POCKETS"};
     juce::ToggleButton callPocket{"CALL YOUR POCKET"}, keyMode{"KEY MODE"};
     std::array<juce::TextButton,3> bagButtons;
@@ -102,7 +104,7 @@ private:
     Panel panel=Panel::motion, freePage=Panel::motion, gameplayPage=Panel::motion, effectsPage=Panel::impact;
     std::array<Knob,3> rackKnobs;
     juce::TextButton rackTab{"TABLE"}, powerShot{"POWER BREAK"};
-    juce::TextButton fixedTargets{"FIXED TARGETS"}, movingBalls{"MOVING BALLS"};
+    juce::TextButton fixedTargets{"FIXED TARGETS"}, movingBalls{"MOVING BALLS"}, freeTableReset;
     juce::ComboBox targetPicker,rackMaterial;
     int selectedRackBall=-1;
     juce::Slider targetSize;

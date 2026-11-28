@@ -252,6 +252,32 @@ template<class F> void forEachLaneMixerId(F&& f) {
 constexpr const char* extraLaneSteps="lanesteps";
 constexpr const char* extraLaneDivision="lanedivext";
 constexpr const char* extraLaneGridIds[]{extraLaneSteps,extraLaneDivision};
+constexpr const char* independentFreeTable="freetablecustom";
+// These controls also feed Step Lane or its generated Break. Free Table can
+// override them without changing the existing automation or Break recipe.
+constexpr const char* sharedTableIds[]{
+    "sync","bpm","speed","elastic","pitch","volume","dark","shuffle",
+    "revstyle","balls","couple","coupleamt","friction","prism","pocket","keymode","keyroot","keyscale"
+};
+bool isSharedTableParameter(StringRef id) {
+    const auto contains=[id](const auto& ids) {
+        return std::any_of(std::begin(ids),std::end(ids),[id](const char* name){return id==StringRef(name);});
+    };
+    return contains(sharedTableIds)||contains(kGlitchIds)||contains(kRackBallMaterialIds);
+}
+template<class F> void forEachSharedTableParameter(F&& f) {
+    for(const auto* id:sharedTableIds) f(id);
+    for(const auto* id:kGlitchIds) f(id);
+    for(const auto* id:kRackBallMaterialIds) f(id);
+}
+String freeTableParameterId(const char* id) {return "freetable_"+String(id);}
+template<class Parameter,class... Args>
+void addModeParameter(AudioProcessorValueTreeState::ParameterLayout& layout,const char* id,int version,
+                      const String& title,const Args&... args) {
+    layout.add(std::make_unique<Parameter>(ParameterID{id,version},title,args...));
+    if(isSharedTableParameter(id))
+        layout.add(std::make_unique<Parameter>(ParameterID{freeTableParameterId(id),12},"Free Table "+title,args...));
+}
 template<class F> void forEachLiveLaneParameter(F&& f) {
     f("sync");f("bpm");f(breakEndId);
     for(auto* id:extraLaneGridIds) f(id);
@@ -266,57 +292,59 @@ template<class F> void forEachLiveLaneParameter(F&& f) {
 AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     AudioProcessorValueTreeState::ParameterLayout l;
     auto f=[&](const char* id,const char* title,float a,float b,float step,float value) {
-        l.add(std::make_unique<AudioParameterFloat>(ParameterID{id,1},title,NormalisableRange<float>(a,b,step),value));
+        addModeParameter<AudioParameterFloat>(l,id,1,title,NormalisableRange<float>(a,b,step),value);
     };
     f("angle","Angle",-180,180,1,-21); f("power","Force",.04f,1,.01f,.70f);
     f("speed","Speed",.45f,2.5f,.01f,1.18f); f("elastic","Elasticity",.42f,.94f,.01f,.75f);
     f("pitch","Pitch fall (semitones)",-24,12,.1f,-7);
     f("volume","Volume decay",0,1,.01f,.53f); f("dark","High decay",0,1,.01f,.55f);
     f("bpm","Manual BPM",40,240,1,120);
-    l.add(std::make_unique<AudioParameterBool>(ParameterID{"sync",1},"Sync to tempo",true));
-    l.add(std::make_unique<AudioParameterBool>(ParameterID{"shuffle",1},"Shuffle materials",false));
     using B=AudioParameterBool;
-    l.add(std::make_unique<B>(ParameterID{"stutter",1},"Stutter",false));
-    l.add(std::make_unique<B>(ParameterID{"reverse",1},"Reverse",false));
-    l.add(std::make_unique<B>(ParameterID{"crush",1},"Bit Crush",false));
-    l.add(std::make_unique<B>(ParameterID{"ring",1},"Ring Mod",false));
+    l.add(std::make_unique<B>(ParameterID{independentFreeTable,12},"Independent Free Table settings",false,
+                             AudioParameterBoolAttributes{}.withAutomatable(false)));
+    addModeParameter<B>(l,"sync",1,"Sync to tempo",true);
+    addModeParameter<B>(l,"shuffle",1,"Shuffle materials",false);
+    addModeParameter<B>(l,"stutter",1,"Stutter",false);
+    addModeParameter<B>(l,"reverse",1,"Reverse",false);
+    addModeParameter<B>(l,"crush",1,"Bit Crush",false);
+    addModeParameter<B>(l,"ring",1,"Ring Mod",false);
     f("fxmix","Glitch Mix",0,1,.01f,.78f);
     f("chance","Glitch Chance",0,1,.01f,.80f);
     f("repeats","Stutter Repeats",2,8,1,4);
     f("crushamt","Crush Intensity",0,1,.01f,.66f);
-    l.add(std::make_unique<AudioParameterFloat>(ParameterID{"ringhz",1},"Ring Frequency",
-      NormalisableRange<float>(30,3200,1,.47f),360));
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fxstep",1},"Repeat Step",
-      StringArray{kStepLabels[0],kStepLabels[1],kStepLabels[2],kStepLabels[3],kStepLabels[4]},2));
+    addModeParameter<AudioParameterFloat>(l,"ringhz",1,"Ring Frequency",
+      NormalisableRange<float>(30,3200,1,.47f),360.f);
+    addModeParameter<AudioParameterChoice>(l,"fxstep",1,"Repeat Step",
+      StringArray{kStepLabels[0],kStepLabels[1],kStepLabels[2],kStepLabels[3],kStepLabels[4]},2);
     l.add(std::make_unique<B>(ParameterID{"breaktable",1},"Break table",true));
     f("balls","Rack balls",3,21,1,15);
     StringArray rackMaterials{"Rack"};
     for(auto* material:names) rackMaterials.add(material);
     for(int i=0;i<rackBallLimit;++i)
-        l.add(std::make_unique<AudioParameterChoice>(ParameterID{kRackBallMaterialIds[i],10},
-              "Rack Ball "+String(i+1)+" Material",rackMaterials,0));
+        addModeParameter<AudioParameterChoice>(l,kRackBallMaterialIds[i],10,
+              "Rack Ball "+String(i+1)+" Material",rackMaterials,0);
     f("coupleamt","Collision effect depth",0,1,.01f,.72f);
     f("friction","Rolling friction",.25f,2.5f,.01f,.69f);
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"couple",1},"Ball collision sound",
-      StringArray{kCouplingLabels[0],kCouplingLabels[1],kCouplingLabels[2],kCouplingLabels[3]},0));
+    addModeParameter<AudioParameterChoice>(l,"couple",1,"Ball collision sound",
+      StringArray{kCouplingLabels[0],kCouplingLabels[1],kCouplingLabels[2],kCouplingLabels[3]},0);
     l.add(std::make_unique<B>(ParameterID{"fill",1},"Fill to Beat",false));
     l.add(std::make_unique<B>(ParameterID{"accent",1},"Accent shaping",false));
     l.add(std::make_unique<B>(ParameterID{"glass",1},"Glass Suck-In",false));
-    l.add(std::make_unique<B>(ParameterID{"prism",1},"Prism Gate",false));
-    l.add(std::make_unique<B>(ParameterID{"pocket",1},"Capture Pocket",false));
+    addModeParameter<B>(l,"prism",1,"Prism Gate",false);
+    addModeParameter<B>(l,"pocket",1,"Capture Pocket",false);
     f("density","Fill hit budget",2,16,1,7);
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fillbeats",1},"Fill lead-in",
       StringArray{kFillLabels[0],kFillLabels[1],kFillLabels[2],kFillLabels[3]},1));
     l.add(std::make_unique<B>(ParameterID{"callpocket",1},"Call Your Pocket",false));
-    l.add(std::make_unique<B>(ParameterID{"keymode",1},"Tune tonal layers",false));
+    addModeParameter<B>(l,"keymode",1,"Tune tonal layers",false);
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"target",1},"Called pocket",
       StringArray{kBagLabels[0],kBagLabels[1],kBagLabels[2]},1));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"groove",1},"Groove",
       StringArray{kGrooveLabels[0],kGrooveLabels[1],kGrooveLabels[2],kGrooveLabels[3]},0));
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"keyroot",1},"Key root",
-      StringArray{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"},0));
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"keyscale",1},"Key scale",
-      StringArray{kScaleLabels[0],kScaleLabels[1],kScaleLabels[2],kScaleLabels[3]},0));
+    addModeParameter<AudioParameterChoice>(l,"keyroot",1,"Key root",
+      StringArray{"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"},0);
+    addModeParameter<AudioParameterChoice>(l,"keyscale",1,"Key scale",
+      StringArray{kScaleLabels[0],kScaleLabels[1],kScaleLabels[2],kScaleLabels[3]},0);
     f("groovemix","Groove strength",0,1,.01f,.70f);
     constexpr const char* axesTitles[3][2]={{"Cut pocket X","Cut pocket Y"},{"Ring pocket X","Ring pocket Y"},{"Suck pocket X","Suck pocket Y"}};
     for(int i=0;i<3;++i) {
@@ -326,8 +354,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"palette",1},"Sound palette",
         StringArray{paletteNames[0],paletteNames[1],paletteNames[2],paletteNames[3]},0));
     f("palblend","Hybrid layer",0,1,.01f,float(defaultHybridMix));
-    l.add(std::make_unique<AudioParameterChoice>(ParameterID{"revstyle",1},"Reverse timing",
-        StringArray{"After Hit","Suck-In"},0));
+    addModeParameter<AudioParameterChoice>(l,"revstyle",1,"Reverse timing",StringArray{"After Hit","Suck-In"},0);
     l.add(std::make_unique<B>(ParameterID{"impactui",1},"Impact visuals",true));
     l.add(std::make_unique<B>(ParameterID{"steplane",1},"Step Lane mode",true));
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"lanecount",1},"Lane step count",StringArray{"8 Steps","16 Steps"},1));
@@ -804,25 +831,57 @@ Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sou
         rack=generateRackBreak(p,materials,rate,audible.materials,sourceEpoch);
     return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums,breakAudio.get(),rack.get());
 }
-void Processor::set(const char* id,float v) {
+void Processor::set(StringRef id,float v) {
     if(auto* param=state.getParameter(id)) {
         param->beginChangeGesture();
         param->setValueNotifyingHost(param->convertTo0to1(v));
         param->endChangeGesture();
     }
 }
+bool Processor::usesIndependentFreeTableSettings() const {
+    return stepLaneEnabled->load()<=.5f && get(independentFreeTable)>.5;
+}
+String Processor::modeParameterId(const char* id) const {
+    return usesIndependentFreeTableSettings() && isSharedTableParameter(id)?freeTableParameterId(id):String(id);
+}
+bool Processor::resetFreeTable() {
+    if(stepLaneEnabled->load()>.5f || busy.load()) return false;
+    {
+        const SpinLock::ScopedLockType lock(audioGate);
+        if(next && next->id>0 && !next->loopSamples && previewTake.load()==0)
+            playGeneration.fetch_add(1);
+    }
+    {
+        const ScopedLock lock(meta);
+        if(lastClip && !lastClip->take.lane.enabled) lastClip.reset();
+    }
+    const auto restore=[this](StringRef id) {
+        auto* param=state.getParameter(id);
+        if(param->getValue()!=param->getDefaultValue())
+            set(id,param->convertFrom0to1(param->getDefaultValue()));
+    };
+    forEachSharedTableParameter([&](const char* id){restore(freeTableParameterId(id));});
+    for(const auto* id:{"angle","power","breaktable"}) restore(id);
+    for(const auto* id:kFillIds) if(!isSharedTableParameter(id)) restore(id);
+    for(const auto* id:kPlayIds) if(!isSharedTableParameter(id)) restore(id);
+    for(const auto& target:kTargetIds) for(const auto* id:target) restore(id);
+    set(independentFreeTable,1.f);
+    return true;
+}
 Params Processor::params() const {
     Params p;
-    p.angle=get("angle");p.power=get("power");p.speed=get("speed");p.elasticity=get("elastic");
-    p.pitch=get("pitch");p.volume=get("volume");p.dark=get("dark");p.sync=get("sync")>.5;
-    p.shuffle=get("shuffle")>.5; p.bpm=tempo()>0?tempo():get("bpm");
+    const bool independent=usesIndependentFreeTableSettings();
+    const auto shared=[&](const char* id){return independent?get(freeTableParameterId(id)):get(id);};
+    p.angle=get("angle");p.power=get("power");p.speed=shared("speed");p.elasticity=shared("elastic");
+    p.pitch=shared("pitch");p.volume=shared("volume");p.dark=shared("dark");p.sync=shared("sync")>.5;
+    p.shuffle=shared("shuffle")>.5; p.bpm=tempo()>0?tempo():shared("bpm");
     auto& fx=p.glitch;
-    fx.stutter=get("stutter")>.5;fx.reverse=get("reverse")>.5;fx.crush=get("crush")>.5;fx.ring=get("ring")>.5;
-    fx.mix=get("fxmix");fx.chance=get("chance");fx.repeats=int(get("repeats"));fx.step=int(get("fxstep"));
-    fx.reverseLead=get("revstyle")>.5;fx.crushAmount=get("crushamt");fx.ringHz=get("ringhz");fx.bpm=p.sync?p.bpm:get("bpm");
-    p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(get("balls"));p.rack.mode=int(get("couple"));
-    for(int i=0;i<rackBallLimit;++i) p.rack.ballMaterials[size_t(i)]=int(get(kRackBallMaterialIds[i]));
-    p.rack.depth=get("coupleamt");p.rack.friction=get("friction");
+    fx.stutter=shared("stutter")>.5;fx.reverse=shared("reverse")>.5;fx.crush=shared("crush")>.5;fx.ring=shared("ring")>.5;
+    fx.mix=shared("fxmix");fx.chance=shared("chance");fx.repeats=int(shared("repeats"));fx.step=int(shared("fxstep"));
+    fx.reverseLead=shared("revstyle")>.5;fx.crushAmount=shared("crushamt");fx.ringHz=shared("ringhz");fx.bpm=p.sync?p.bpm:shared("bpm");
+    p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(shared("balls"));p.rack.mode=int(shared("couple"));
+    for(int i=0;i<rackBallLimit;++i) p.rack.ballMaterials[size_t(i)]=int(shared(kRackBallMaterialIds[i]));
+    p.rack.depth=shared("coupleamt");p.rack.friction=shared("friction");
     for(size_t i=0;i<p.targets.size();++i) {
         const auto& ids=kTargetIds[i];
         p.targets[i].p={get(ids[0]),get(ids[1])};
@@ -830,11 +889,11 @@ Params Processor::params() const {
         p.targets[i].r=pads[i].r*(get(ids[3])/100.);
     }
     p.fill.enabled=get("fill")>.5;p.fill.accent=get("accent")>.5;p.fill.glass=get("glass")>.5;
-    p.fill.prism=get("prism")>.5;p.fill.pocket=get("pocket")>.5;
+    p.fill.prism=shared("prism")>.5;p.fill.pocket=shared("pocket")>.5;
     p.fill.division=int(get("fillbeats"));p.fill.density=int(get("density"));
     p.play.call=get("callpocket")>.5;p.play.target=int(get("target"));
     p.play.groove=int(get("groove"));p.play.strength=get("groovemix");
-    p.play.key=get("keymode")>.5;p.play.root=int(get("keyroot"));p.play.scale=int(get("keyscale"));
+    p.play.key=shared("keymode")>.5;p.play.root=int(shared("keyroot"));p.play.scale=int(shared("keyscale"));
     for(int i=0;i<3;++i) p.play.pockets[size_t(i)]={get(kBagAxes[i][0]),get(kBagAxes[i][1])};
     p.palette=int(get("palette"));p.paletteMix=get("palblend");
     p.lane.enabled=get("steplane")>.5;
@@ -1186,7 +1245,7 @@ bool Processor::shootClub(double angle,double power) {
 }
 bool Processor::powerBreak() {
     if(busy.load() || get("steplane")>.5) return false;
-    set("breaktable",1);set("angle",0);set("power",1);set("speed",1.55f);
+    set("breaktable",1);set("angle",0);set("power",1);setModeParameter("speed",1.55f);
     return fire(false);
 }
 namespace {
@@ -1650,7 +1709,7 @@ void Processor::setStateInformation(const void* b,int n) {
         }
         for(int i=0;i<types;++i) xml->removeAttribute("sample"+String(i));
         auto saved=ValueTree::fromXml(*xml);
-        auto restoreMissing=[&](const char* id) { if(!saved.getChildWithProperty("id",id).isValid()) {
+        auto restoreMissing=[&](const String& id) { if(!saved.getChildWithProperty("id",id).isValid()) {
             if(auto* param=state.getParameter(id)) {
                 ValueTree restored("PARAM");
                 restored.setProperty("id",id,nullptr);
@@ -1662,6 +1721,8 @@ void Processor::setStateInformation(const void* b,int n) {
                 saved.appendChild(restored,nullptr);
             }
         }};
+        restoreMissing(independentFreeTable);
+        forEachSharedTableParameter([&](const char* id){restoreMissing(freeTableParameterId(id));});
         for(auto* id:kGlitchIds) restoreMissing(id);
         for(auto* id:kBreakIds) restoreMissing(id);
         for(auto* id:kRackBallMaterialIds) restoreMissing(id);

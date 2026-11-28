@@ -68,6 +68,7 @@ Choose **Init Preset** for a blank 16-step ball and drum grid with reset effects
 
 In **Gameplay → Shot**, click the table to aim, pull back for power, and release to shoot. You can also set Angle and Force on the right and press play. **Gameplay → Table** switches between **Moving Balls** and **Fixed Targets**. Click or drag a fixed target to select it and adjust **Size** in the Table controls. Each target's size and position are saved with the project. **Solid** targets bounce the cue ball and **Pass Through** targets trigger a sound on entry.
 
+- The reset arrow in section 01 restores the factory table, shot, effects, and tempo. It keeps the Step Lane, Club Game, loaded samples, and recorded takes.
 - Use **Power Break** to shoot a fresh rack. Click an object ball before shooting to choose its material sound in the Table controls. Each choice is saved with the project. Speed, elasticity, and rolling drag shape the collisions. **Effects → Impact** lets ball-to-ball hits combine materials using **Mix**, **AM**, **Ring**, or **FM**. Key Mode tunes FM carriers and resonant tails to the selected key.
 - **Gameplay → Pockets** lets you call a pocket for a **Cut**, **Ring**, or **Suck** ending. In Moving Balls, the Prism Gate colors subsequent impacts and the Capture Pocket turns an impact into a granular tail.
 - **Effects → Glitch** applies Stutter, Reverse, Bit Crush, and Ring Mod per impact. **After Hit** reverses the slice after impact and **Suck-In** adds a reverse swell before impact.

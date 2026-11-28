@@ -137,6 +137,11 @@ public:
     void clearLaneSlot(int slot);
     void moveTarget(size_t index,V position);
     void resizeTarget(size_t index,int percent);
+    bool resetFreeTable();
+    bool usesIndependentFreeTableSettings() const;
+    juce::String modeParameterId(const char* id) const;
+    double getModeParameter(const char* id) const {return get(modeParameterId(id));}
+    void setModeParameter(const char* id,float value) {set(modeParameterId(id),value);}
     void stop();
     bool toggleTakePreview(int id);
     int previewingTake() const {return previewTake.load();}
@@ -161,8 +166,8 @@ public:
     std::atomic<bool> busy{false};
     std::atomic<int> audibleClip{0}, playedSamples{-1};
     double tempo() const { return hostBpm.load(); }
-    double get(const char* id) const { return state.getRawParameterValue(id)->load(); }
-    void set(const char* id,float v);
+    double get(juce::StringRef id) const { return state.getRawParameterValue(id)->load(); }
+    void set(juce::StringRef id,float v);
     int laneStepCount() const;
     void setLaneStepCount(int count);
     void setLaneDivision(int division);
