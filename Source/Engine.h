@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 #include "DrumBank.h"
 
@@ -78,6 +79,9 @@ struct BreakPlayback {
     double speed=1.;
     bool reverse=false;
     bool isDefault() const {return in==0 && out==100 && std::abs(speed-1.)<1.e-6 && !reverse;}
+    bool operator==(const BreakPlayback& other) const {
+        return in==other.in && out==other.out && speed==other.speed && reverse==other.reverse;
+    }
 };
 struct LaneSettings {
     bool enabled=false;
@@ -1124,17 +1128,16 @@ inline BreakSlice breakSlice(const BreakPlayback& playback,const Sample& source,
     const auto fadeOut=window&&(frames==*window || out<100 || playback.reverse)?ramp:0;
     return {start,end,frames,fadeIn,fadeOut,increment};
 }
-template<class Output>
-void renderBreakSlice(const LaneSettings& lane,const Sample& source,const BreakSlice& slice,Output&& output) {
-    const auto level=float(std::pow(10.,std::clamp(lane.breakGainDb,-36.,6.)/20.));
-    const auto pan=std::clamp(lane.breakPan,-100,100);
-    const auto cross=float(std::sin(std::abs(pan)*pi/200.));
-    const auto farGain=std::sqrt(1.f-cross*cross);
-    const auto nearScale=1.f/(1.f+cross);
-    for(size_t i=0;i<slice.frames;++i) {
+class BreakSliceReader {
+public:
+    BreakSliceReader(const Sample& audio,const BreakSlice& plan,bool reverse,double gainDb,int stereoPan)
+        :source(audio),slice(plan),reversed(reverse),level(float(std::pow(10.,std::clamp(gainDb,-36.,6.)/20.))),
+         pan(std::clamp(stereoPan,-100,100)),cross(float(std::sin(std::abs(pan)*pi/200.))),
+         farGain(std::sqrt(1.f-cross*cross)),nearScale(1.f/(1.f+cross)) {}
+    std::pair<float,float> read(size_t i) const {
         const double travel=double(i)*slice.increment;
-        const double position=lane.breakPlayback.reverse?std::max(double(slice.start),double(slice.end-1)-travel):
-                                                        std::min(double(slice.end-1),double(slice.start)+travel);
+        const double position=reversed?std::max(double(slice.start),double(slice.end-1)-travel):
+                                        std::min(double(slice.end-1),double(slice.start)+travel);
         const auto first=size_t(position);
         const auto next=std::min(first+1,slice.end-1);
         const auto fraction=position-double(first);
@@ -1146,7 +1149,22 @@ void renderBreakSlice(const LaneSettings& lane,const Sample& source,const BreakS
         // Fold the opposite channel toward the pan target, retaining one-sided source material.
         if(pan<0) {left=(left+right*cross)*nearScale;right*=farGain;}
         if(pan>0) {right=(right+left*cross)*nearScale;left*=farGain;}
-        output(i,std::clamp(left*gain,-1.f,1.f),std::clamp(right*gain,-1.f,1.f));
+        return {std::clamp(left*gain,-1.f,1.f),std::clamp(right*gain,-1.f,1.f)};
+    }
+private:
+    const Sample& source;
+    const BreakSlice& slice;
+    const bool reversed;
+    const float level;
+    const int pan;
+    const float cross,farGain,nearScale;
+};
+template<class Output>
+void renderBreakSlice(const LaneSettings& lane,const Sample& source,const BreakSlice& slice,Output&& output) {
+    const BreakSliceReader reader(source,slice,lane.breakPlayback.reverse,lane.breakGainDb,lane.breakPan);
+    for(size_t i=0;i<slice.frames;++i) {
+        const auto [left,right]=reader.read(i);
+        output(i,left,right);
     }
 }
 inline Sample renderBreakPreview(const LaneSettings& lane,double bpm,double rate,const Sample* take,const RackBreak* rack) {

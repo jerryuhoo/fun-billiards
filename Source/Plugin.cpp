@@ -364,7 +364,10 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
 Processor::Processor()
   :AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)),
    state(*this,nullptr,"Ricochet",layout()),
-   stepLaneEnabled(state.getRawParameterValue("steplane")) {
+   stepLaneEnabled(state.getRawParameterValue("steplane")),
+   breakPreviewParameters{state.getRawParameterValue(kBreakIn),state.getRawParameterValue(kBreakOut),
+       state.getRawParameterValue(kBreakSpeed),state.getRawParameterValue(kBreakReverse),
+       state.getRawParameterValue(kBreakGain),state.getRawParameterValue(kBreakPan),state.getRawParameterValue(breakEndId)} {
     session=File::getSpecialLocation(File::tempDirectory).getChildFile("FunBilliards-"+Uuid().toString());
     session.createDirectory();
     pool.addJob([this] {bank=makeBank();synthBank=makeAlternateBank(false);textureBank=makeAlternateBank(true);});
@@ -518,17 +521,19 @@ std::optional<uint64_t> Processor::beginSamplePreview(int slot) {
         previewSample.store(stopping?-1:slot);
         previous.swap(samplePreview);
         samplePreviewCursor=0.;
+        breakPreviewState.reset();
         if(stopping) return std::nullopt;
     }
     return generation;
 }
-void Processor::publishSamplePreview(uint64_t generation,Ref sample) {
+void Processor::publishSamplePreview(uint64_t generation,Ref sample,std::optional<BreakPreviewState> liveBreak) {
     const SpinLock::ScopedLockType lock(audioGate);
     if(generation!=samplePreviewGeneration.load()) return;
     if(!sample || sample->left.empty()) {
         previewSample.store(-1);
         return;
     }
+    breakPreviewState=std::move(liveBreak);
     samplePreview=std::move(sample);
 }
 void Processor::toggleSamplePreview(int slot) {
@@ -591,10 +596,13 @@ void Processor::toggleBreakPreview() {
             const auto audible=laneAudibility(p.lane).materials;
             rack=generateRackBreak(p,materials,rate,audible?audible:allLaneMaterials,epoch);
         }
-        auto sample=std::make_shared<Sample>(renderBreakPreview(p.lane,p.sync?p.bpm:p.glitch.bpm,rate,audio.get(),rack.get()));
+        const bool fromTake=bool(audio);
+        const auto impactStart=rack?rack->impactStart():size_t(0);
+        if(!audio && rack) audio=rack->audio;
+        const auto bpm=p.sync?p.bpm:p.glitch.bpm;
         const ScopedLock lock(meta);
-        if(epoch!=breakSourceEpoch) sample.reset();
-        publishSamplePreview(generation,std::move(sample));
+        if(epoch!=breakSourceEpoch) audio.reset();
+        publishSamplePreview(generation,std::move(audio),BreakPreviewState{p.lane,bpm,fromTake,impactStart});
     });
 }
 String Processor::materialLabel(int m) const {
@@ -1304,10 +1312,59 @@ struct PlaybackAudio {
     const double increment;
 };
 }
+bool Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sample& source,BreakPreviewState& preview) {
+    const auto read=[](const std::atomic<float>* parameter){return parameter->load(std::memory_order_relaxed);};
+    const auto& p=breakPreviewParameters;
+    const BreakPreviewValues values{
+        {int(read(p.in)),int(read(p.out)),std::round(read(p.speed)*100.)*.01,read(p.reverse)>.5f},
+        std::round(read(p.gain)*10.)*.1,int(read(p.pan)),int(read(p.end))
+    };
+    auto& current=preview.current;
+    if(!current.slice.frames || !(values==current.values)) {
+        preview.lane.breakEnd=values.end;
+        const auto bounded=values.end>0 || preview.fromTake || !values.playback.isDefault();
+        const auto window=breakWindow(preview.lane,preview.bpm,rate);
+        const auto slice=breakSlice(values.playback,source,rate,bounded?preview.impactStart:0,
+                                    bounded?std::optional<size_t>(window.end-window.start):std::nullopt);
+        const auto previousFrames=current.slice.frames;
+        auto cursor=current.cursor;
+        if(previousFrames && slice.frames!=previousFrames)
+            cursor=size_t(double(cursor)*double(slice.frames)/double(previousFrames));
+        if(slice.frames) cursor=std::min(cursor,slice.frames-1);
+        // Keep the position in the audition and crossfade its old and new settings.
+        preview.previous=current;
+        preview.fadeLength=preview.fadeRemaining=previousFrames?
+            std::min(slice.frames-cursor,size_t(std::llround(.003*rate))):0;
+        current={values,slice,cursor};
+    }
+    if(current.cursor>=current.slice.frames) {
+        previewSample.store(-1);
+        return false;
+    }
+    auto& previous=preview.previous;
+    const BreakSliceReader reader(source,current.slice,current.values.playback.reverse,current.values.gain,current.values.pan);
+    const BreakSliceReader oldReader(source,previous.slice,previous.values.playback.reverse,previous.values.gain,previous.values.pan);
+    auto* left=buffer.getWritePointer(0);
+    auto* right=buffer.getNumChannels()>1?buffer.getWritePointer(1):nullptr;
+    for(int i=0;i<buffer.getNumSamples() && current.cursor<current.slice.frames;++i) {
+        auto [x,y]=reader.read(current.cursor++);
+        if(preview.fadeRemaining>0) {
+            const auto [oldX,oldY]=previous.cursor<previous.slice.frames?
+                oldReader.read(previous.cursor++):std::pair<float,float>{};
+            const auto blend=1.f-float(preview.fadeRemaining--)/float(preview.fadeLength);
+            x=oldX+(x-oldX)*blend;y=oldY+(y-oldY)*blend;
+        }
+        left[i]=right?x:(x+y)*.5f;
+        if(right) right[i]=y;
+    }
+    if(current.cursor>=current.slice.frames) previewSample.store(-1);
+    return true;
+}
 bool Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
     const auto slot=previewSample.load();
     if(slot<0 || !samplePreview) return false;
     const auto& sample=*samplePreview;
+    if(slot==breakPreviewSlot) return breakPreviewState && mixBreakPreview(buffer,rate,sample,*breakPreviewState);
     const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
     const auto frames=sample.left.size();
     const double increment=sample.rate/rate;
@@ -1323,7 +1380,7 @@ bool Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
         if(right) right[i]=y;
     }
     if(samplePreviewCursor>=double(frames)) previewSample.store(-1);
-    return slot==breakPreviewSlot;
+    return false;
 }
 void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     ScopedNoDenormals denormals;

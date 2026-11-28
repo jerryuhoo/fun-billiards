@@ -170,6 +170,10 @@ public:
 private:
     bool applyBuiltInLane(const FactoryLane&);
     const std::atomic<float>* const stepLaneEnabled;
+    struct BreakPreviewParameters {
+        const std::atomic<float> *in,*out,*speed,*reverse,*gain,*pan,*end;
+    };
+    const BreakPreviewParameters breakPreviewParameters;
     Bank bank{}, synthBank{}, textureBank{};
     SampleAssignments imported{};
     SampleAssignment breakTake;
@@ -208,9 +212,32 @@ private:
     std::atomic<int> previewSample{-1};
     Ref samplePreview; // retained off the audio thread under audioGate
     double samplePreviewCursor=0.;
+    struct BreakPreviewValues {
+        BreakPlayback playback;
+        double gain=0.;
+        int pan=0,end=0;
+        bool operator==(const BreakPreviewValues& other) const {
+            return playback==other.playback && gain==other.gain && pan==other.pan && end==other.end;
+        }
+    };
+    struct BreakPreviewStream {
+        BreakPreviewValues values;
+        BreakSlice slice{};
+        size_t cursor=0;
+    };
+    struct BreakPreviewState {
+        LaneSettings lane;
+        double bpm;
+        bool fromTake;
+        size_t impactStart;
+        BreakPreviewStream current{},previous{};
+        size_t fadeRemaining=0,fadeLength=0;
+    };
+    std::optional<BreakPreviewState> breakPreviewState;
     bool mixSamplePreview(juce::AudioBuffer<float>&,double);
+    bool mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
     std::optional<uint64_t> beginSamplePreview(int slot);
-    void publishSamplePreview(uint64_t generation,Ref);
+    void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void toggleSamplePreview(int slot);
     void setSample(int slot,const juce::File&);
     StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;

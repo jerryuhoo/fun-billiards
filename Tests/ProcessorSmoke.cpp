@@ -931,6 +931,30 @@ int main(int argc,char** argv) {
             }
             check(matched && p.latest()==edited && p.playedSamples.load()!=mixPhase,
                   "Break preview must use the processed stereo slice while the lane continues in the background");
+            const auto original=p.params().lane;
+            drag(wave(52),wave(42),5,8);
+            speed->setValue(1.6,sendNotificationSync);
+            reverse->setToggleState(false,dontSendNotification);reverse->onClick();
+            gain->setValue(-16.,sendNotificationSync);pan->setValue(-100.,sendNotificationSync);
+            const auto changed=rb::renderBreakPreview(p.params().lane,128.,48000.,takeAudio.get(),nullptr);
+            const auto previousCursor=heardAt+blockSize;
+            const auto newCursor=expected.left.size()==changed.left.size()?previousCursor:
+                size_t(double(previousCursor)*double(changed.left.size())/double(expected.left.size()));
+            constexpr size_t fade=144; // 3 ms at this fixture's host rate.
+            check(newCursor+blockSize<=changed.left.size() && blockSize>fade,
+                  "The fixture should leave enough room to audition live edits");
+            p.processBlock(hostBlock,midi);
+            check(p.previewingBreak() && audition->getToggleState() && p.latest()==edited &&
+                  std::equal(changed.left.begin()+newCursor+fade,changed.left.begin()+newCursor+blockSize,
+                             hostBlock.getReadPointer(0)+fade) &&
+                  std::equal(changed.right.begin()+newCursor+fade,changed.right.begin()+newCursor+blockSize,
+                             hostBlock.getReadPointer(1)+fade),
+                  "The next audio block must hear slice, speed, reverse, gain and pan edits without replaying the audition");
+            p.set(rb::kBreakIn,float(original.breakPlayback.in));
+            p.set(rb::kBreakOut,float(original.breakPlayback.out));
+            p.set(rb::kBreakSpeed,float(original.breakPlayback.speed));
+            p.set(rb::kBreakReverse,original.breakPlayback.reverse?1.f:0.f);
+            p.set(rb::kBreakGain,float(original.breakGainDb));p.set(rb::kBreakPan,float(original.breakPan));
             audition->onClick();
             check(!p.previewingBreak() && !audition->getToggleState(),"Clicking the Break audition again should stop it");
             const auto phase=p.playedSamples.load();
