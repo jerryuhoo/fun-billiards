@@ -580,7 +580,9 @@ int main(int argc,char** argv) {
             check(manual<raised && manual>151,"Dragging down should lower BPM without jumping to an absolute position");
             sync->setToggleState(true,sendNotificationSync);
             host.bpm=265.5;p.processBlock(tempoBlock,tempoMidi);
-            Thread::sleep(35);Timer::callPendingTimersSynchronously();
+            for(int i=0;i<20 && value->getText()!="265.5 BPM";++i) {
+                Thread::sleep(30);Timer::callPendingTimersSynchronously();
+            }
             dragTempo(-24.f);
             check(p.get("sync")==1 && !bpm->isEnabled() && !value->isEditable() && !value->getCurrentTextEditor() &&
                   p.get("bpm")==manual && value->getText()=="265.5 BPM",
