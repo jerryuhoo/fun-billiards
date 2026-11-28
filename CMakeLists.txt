@@ -15,7 +15,7 @@ set(formats Standalone VST3)
 if(APPLE)
   list(APPEND formats AU)
 endif()
-juce_add_plugin(RicochetFill COMPANY_NAME "Ricochet Lab"
+juce_add_plugin(RicochetFill COMPANY_NAME "Blue Wings Music"
     BUNDLE_ID "audio.ricochetlab.ricochetfill" PLUGIN_MANUFACTURER_CODE RcLb PLUGIN_CODE RcFl
     FORMATS ${formats} PRODUCT_NAME "Fun Billiards"
     IS_SYNTH TRUE NEEDS_MIDI_INPUT TRUE NEEDS_MIDI_OUTPUT FALSE
