@@ -2,13 +2,21 @@
 
 [简体中文](README_CN.md)
 
-**Early development · 0.16.1**
+**Version 0.1 · Early development**
 
-Fun Billiards is a JUCE instrument that turns billiard collisions into percussion, fills, and loops. Build a pattern in Step Lane, shoot a rack in Free Table, or play a six-ball round in Club Game. Production takes can be auditioned in the plug-in and dragged into a DAW as stereo WAV files.
+**Made by BlueWingsMusic（羽翼深蓝）**
+
+Fun Billiards is a billiard-inspired instrument and step sequencer built with JUCE. Turn ball collisions into percussion, rhythm loops, and fills. Shape the timing and sound of each hit, then audition the result and drag it into your DAW as a 24-bit stereo WAV.
+
+| Mode | What you can do |
+| --- | --- |
+| **Step Lane** | Program ball patterns and drums, shape individual steps, and insert editable Break clips. |
+| **Free Table** | Aim and shoot at moving balls or fixed targets to create takes from physical collisions. |
+| **Club Game** | Play a six-ball challenge with pocket sounds, combo scoring, and a session best. |
 
 ## Quick start
 
-1. Build the plug-in and load it on a MIDI track, or launch the standalone app. See [Build from source](#build-from-source).
+1. Build the plug-in and load it on a MIDI track, or launch the standalone app. In Live, look under **Plug-Ins → Blue Wings Music**. [Build from source](#build-from-source)
 2. In **Step Lane**, choose a factory preset or select **Init Preset** to start with a blank 16-step grid. Click play to loop the pattern.
 3. Select a ball to edit its material, sound bank, pitch, volume, or pan. You can hear changes while the loop is playing.
 4. Click **Save Take** to put one pass in the **Take Tray**. Use the play icon to audition it, then drag **Drag WAV** to an audio track or clip slot.
@@ -49,7 +57,6 @@ Open the right-hand **Break** tab and choose **Random rack** or a recording from
 - The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
 - A random rack is generated the first time its Break needs audio. Play reuses the generated stereo source, which is embedded in the project and user presets. The circular arrow beside **Random rack** regenerates only the source audio so the range, slice, speed, and mix settings still apply.
 - Use the play icon beside the Break source to audition the processed clip from its onset, including its grid duration, slice, speed, reverse, and mix. Slice, speed, reverse, volume, and pan edits take effect during audition. Click again to stop. A running Step Lane continues in the background and becomes audible again after the preview.
-- Rotating a legacy **Full shot** converts its visible Break range into a bounded clip so it fits the loop.
 
 ### Presets
 
@@ -57,13 +64,20 @@ The preset menu contains **54 factory presets** across Original Fills, More Fill
 
 Choose **Init Preset** for a blank 16-step ball and drum grid with reset effects and mix controls. It uses your current BPM, Sync setting, and imported samples. Click the save icon to the left of the preset menu to save a `.fbpreset` with the current pattern, effects, mixing, and custom audio. Choose **Open preset file** to load it again.
 
-## Free Table and Club Game
+## Free Table
 
-**Free Table** turns a pool shot into a take. In **Gameplay → Shot**, aim with the mouse, pull back for power, and release to shoot. You can also set Angle and Force on the right and use play. **Gameplay → Table** switches between **Moving Balls** and **Fixed Targets**. Fixed targets can be dragged and set to **Solid** or **Pass Through**. The latter triggers a sound as the cue ball enters the target.
+In **Gameplay → Shot**, click the table to aim, pull back for power, and release to shoot. You can also set Angle and Force on the right and press play. **Gameplay → Table** switches between **Moving Balls** and **Fixed Targets**. Drag a fixed target to reposition it. **Solid** targets bounce the cue ball and **Pass Through** targets trigger a sound on entry.
 
-Use **Power Break** to shoot a fresh rack. **Effects → Impact** controls the collision sound, with Mix, AM, Ring, and FM available for ball-to-ball hits. **Effects → Glitch** applies the four impact-triggered effects. **Effects → Fill** can shape a pickup into a downbeat, and **Gameplay → Pockets** lets you call a pocket for a Cut, Ring, or Suck ending.
+- Use **Power Break** to shoot a fresh rack. Speed, elasticity, and rolling drag shape the collisions. **Effects → Impact** lets ball-to-ball hits combine materials using **Mix**, **AM**, **Ring**, or **FM**. Key Mode tunes FM carriers and resonant tails to the selected key.
+- **Gameplay → Pockets** lets you call a pocket for a **Cut**, **Ring**, or **Suck** ending. In Moving Balls, the Prism Gate colors subsequent impacts and the Capture Pocket turns an impact into a granular tail.
+- **Effects → Glitch** applies Stutter, Reverse, Bit Crush, and Ring Mod per impact. **After Hit** reverses the slice after impact and **Suck-In** adds a reverse swell before impact.
+- **Effects → Fill** fits a selection of collisions into a pickup of half a beat, one beat, two beats, or four beats. Groove adjusts the placement of the main pickup hits. **Reroll Tone** lets you try new sound variations on the same shot path.
 
-**Club Game** is a six-ball challenge. Aim by moving the mouse, pull back and release, or press **Shoot**. Consecutive pots increase the score, and a scratch costs 50 points. **New Rack** starts another round. Game audio plays in the plug-in rather than creating production takes.
+Each shot with audible impacts lands in the Take Tray. With Sync on, regular shots can start on the next 1/16 grid line while the host plays. Fill to Beat schedules the last main hit at a downbeat.
+
+## Club Game
+
+Aim by moving the mouse, pull back and release, or press **Shoot**. Pocket six balls in any order. Consecutive pots increase the score and a scratch costs 50 points. **New Rack** starts another round and keeps the session best. The game uses its own scoreboard and playback.
 
 ## Samples and WAV export
 
@@ -90,7 +104,7 @@ RICOCHET_JUCE_PATH=/path/to/JUCE bash ./build-macos.command
 bash ./build-macos.command --install
 ```
 
-The installer checks the user and system plug-in folders for existing copies. If you are upgrading from Fun Billiards or the earlier **Ricochet Fill** name, close the DAW and move older copies outside its scan paths before installing. The plug-in identifiers are shared with Ricochet Fill. Rescan the AU or VST3 folder in your DAW after installation.
+The installer checks the user and system plug-in folders for existing copies. To replace an existing local build, close the DAW and move the installed copy outside its scan paths before running the installer. Rescan plug-ins in your DAW after installation.
 
 ### Linux and Windows
 
@@ -103,3 +117,5 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 Add `-DRICOCHET_JUCE_PATH=/path/to/JUCE` when configuring to use a local checkout. Build products are under `RicochetFill_artefacts` in the build directory. Configure with `-DRICOCHET_INTEGRATION_TESTS=ON` and build the `ricochet_smoke` target to run the processor and editor checks in a graphical session.
+
+See the automated checks and host verification steps. [Verification](Documentation/Verification.md)

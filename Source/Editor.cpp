@@ -2915,7 +2915,7 @@ void Editor::paint(Graphics& g) {
     const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;
     const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.get("bpm"),1)+" BPM";
     word(g,clubOn?"CLUB ARCADE":tempoLine,{824,31,207,19},12,mint,Justification::centredRight,true);
-    word(g,"v0.16   /   SESSION CAPTURE",{824,53,207,19},10,dim,Justification::centredRight);
+    word(g,"v" JucePlugin_VersionString "   /   SESSION CAPTURE",{824,53,207,19},10,dim,Justification::centredRight);
     g.setColour(brass.withAlpha(.64f));g.drawHorizontalLine(87,28,1030);
     if(clubOn){drawClub(g);return;}
     card(g,{27,98,687,516},slab);

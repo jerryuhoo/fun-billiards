@@ -1,28 +1,27 @@
-# Verification for 0.16.1
+# Fun Billiards 0.1 verification
 
-Validated on Linux x86-64 against JUCE 8.0.8:
-- CMake built actual VST3 and Standalone targets; the VST3 helper could load the module and generate its manifest.
-- Standalone engine tests exercised all 360 integer angles, 30 factory hits, tempo scaling, elasticity, decay, determinism, random materials and custom stereo.
-- Processor smoke test checked a real block render at 48 kHz with a mocked host playhead, exact sample offset of the 1/16 start, both reconstructed playback channels, 24-bit WAV parity, import, project settings restore, stop, and temporary take cleanup. The smoke test can generate demo audio and screenshots from the actual processor and editor.
-- Glitch tests check each module changes the output, mix/chance zero restore the exact dry baseline, all output stays finite and bounded, deterministic seed parity, timed repeats, longer wet tails, and preservation of collision count.
-- Processor integration validates wet stereo WAV parity, parameter restore, migration of pre-glitch state, and matched-seed dry/wet captures. Screenshot is the actual JUCE editor.
-- Break: a full 21-object rack plus cue was tested for motion, swept ball-to-ball and wall hits, table bounds, non-overlap tolerance, event ordering, and invariant collision timing/count across Mix, AM, Ring and FM. Depth zero has exact Mix parity. Tested Power Break parameter changes, four same-seed stereo captures, the FM file sample data against the rendered data, and preset migration back to fixed pads for older state.
-- Ear Candy tests covered prism routing, pocket removal, stereo grain tail, event-budget reduction, anchor time, 4/4 and 3/4 scheduling math, exact block start for a mocked host at 120 BPM, locked geometry with changed rendered audio, and parameter recall. Ear Candy tests remain in the suite.
-- Play mode tests cover a single called payoff, correctly missed shot fallback, three same-trajectory rendered endings, downbeat and grace-hit preservation under groove, exact tuned frequency, dry-path sample parity under Key Mode, editor drag coordinates without unintended firing, and project recall. The 0.5 captures remain reproducible by running the smoke test.
-- Billiard Table: all six rail positions are tested as real pocket collision targets. Processor/editor smoke checks an unused slot docks the armed payoff without launching a shot, dragging onto cloth still moves a pocket, and customized coordinates recall. The table UI remains intact.
-- Sound Palette: 60 finite normalized stereo expansion voices, four matched-geometry renders, exact layer-zero bypass and preservation of the initial dry transient, imported-sample precedence and project recall were verified. The four palette captures remain reproducible.
-- Impact FX: reverse-only lead matched the original audio exactly from the impact onward in an isolated test; legacy reverse did not produce pre-hit audio. Verified no negative-start event, sample-aligned inward marker, actual FM and stacked glitch markers, unchanged docking, and project-state recall of animation toggle and reverse mode.
-- Step Lane: the engine test covers straight cue travel, 8/16 modes, alternate divisions, a manual tempo, exact hit times, rest silence in a controlled sample, accent gain, leading/trailing rests, and Reverse lead without moving the collision. Actual JUCE UI smoke tests add/accent/erase balls, exercise host sample-accurate next-quarter-note playback, repeat audio identity, dry/glitch captures, lane state recall, and migration to the previous physics mode.
-- Dice Roll: generated seeds are deterministic; checked all six rhythmic faces in both lane sizes and all divisions for valid rests, accents, a changed onset mask and hidden-slot preservation. Verified randomized sample variants do not change timing or override imported samples, and UI roll, rendered animation pixels, pattern/variation recall, Play-to-capture, and one-click automatic WAV capture in physics mode.
-- Swing and ball controls: synthetic sample verified actual pitches (−1 and +12 st), gain in dB before saturation, exact changes to even-numbered slots without moving odd-numbered slots or pattern end, and path interpolation. Processor smoke checks independent controls, visual inspector and gain drag, WAV captures, and project recall of Swing, pitch and volume.
-- Pitch badges: checked positive digits without plus, negative sign, and no label at zero. Verified the circle styling on actual JUCE editor snapshots. No changes to audio or state.
-- Selective Dice, Relay and export: tests cover locked hits/rests, both restricted dice modes, undo, exact swung physical launch, stable programmed prefix with varied physical continuation, and persisted switches. JUCE processor tests decode both WAV start variants and compare retained frames bit-for-bit after trim. A fresh plug-in instance restores a custom source from its original path and regenerates matching samples.
-- Fun Billiards rename: VST3 audio, controller, and compatibility class IDs were compared against 0.12 and are identical. AU manufacturer, subtype and bundle identifiers and the state root are unchanged. Matched Relay WAV exports are byte-identical. macOS installer duplicate guard and output paths tested with a simulated shell only.
-- Billiard Club UI: inspected actual editor snapshots of Free Table, moving table and pocket controls, Step Lane, Glitch, Fill, and Relay. JUCE smoke tests cover both mode buttons, right-click safety, wide 8-step hitboxes, lock-tool reset with locks kept, direct brush selection, and stopping a render without suppressing a newer launch. Legacy capture verification is retained.
-- Control polish: reviewed editor screenshots and actual menu paint callbacks, verified ComboBox selection still updates the parameter, and that switching mode during cue drag cancels the unfinished action. No DSP or project-state change.
-- Club Game: engine tests exercise all six pockets, scratches and safe cue respot, combo break on a miss, defined chime timing, and a physical six-ball clear in three shots. JUCE smoke uses the same winning sequence, a stopped mocked playhead, and checks game playback, final score, reset, and untouched production state/history.
-- Club pot FX: all six pot events in the matched game replay add localized stereo feedback, with prior collisions unchanged. Unit tests cover left/right placement, rising pitch and distinct scratch. Production Relay exports remain byte-identical.
-- Step presets: six musical factory patches render; tests verify an explicit Stutter/Ring stack, Dry, exact reverse push, zero mix, deterministic behaviour with global Chance at zero, JUCE controls, valid and invalid user preset files without partial apply, session recall and custom-shared setting preservation.
-- Drum Rack: verified all 54 factory programs generate audio, 24 have drum patterns, twelve original drum voices, four rows sounding on one exact swung trigger, shared capture, drums-only isolation, nested menu selection, editable row grid, and new/legacy preset file recall.
-- Sample Rack: verified each icon button has a material-specific accessibility title and tooltip, and the restore control clears only its own custom assignment without deleting the source file.
-- Not verified yet: macOS build, plugin scan in Ableton Live, native drag/drop from the plugin UI into a real DAW, or Windows build. This archive ships source rather than a precompiled Mac plug-in.
+## Automated checks
+
+Run the CTest suite from a configured build directory.
+
+```sh
+ctest --test-dir build -C Release --output-on-failure
+```
+
+- `engine` covers fixed and moving collisions, tempo and swing, sound banks, per-step FX, and the audio of bounded and wrapped Break clips.
+- `selective_dice` covers locks, dice scopes, per-ball settings, and Step Lane rotation with independent drum rows.
+- `capture_start` covers 24-bit export trimming and reverse pre-roll.
+- `club_game` covers collision outcomes, pocket scoring, scratches, and game feedback.
+- `drum_bank` covers the original drum voices, step timing, and stereo mixing.
+
+For processor and editor tests, configure with `-DRICOCHET_INTEGRATION_TESTS=ON`. Build and run `ricochet_smoke` in a graphical session and pass a temporary output directory. It exercises host timing with a mocked playhead, real audio blocks, WAV export and preview, editor interactions, live Break audition edits, and exact recall of embedded samples and random Break audio.
+
+## macOS build checks
+
+Use the macOS build script to generate AU, VST3, and Standalone. Confirm that all three report version 0.1 and that the editor displays v0.1. The Audio Unit version is represented by a three-part number in macOS validation.
+
+```sh
+auval -v aumu RcFl RcLb
+```
+
+The installed AU should report **Blue Wings Music** as its manufacturer. In Ableton Live, check **Plug-Ins → Blue Wings Music** to verify the installed device's placement. Host-dependent steps such as dropping a WAV into a Live Set can be checked directly in the host.
