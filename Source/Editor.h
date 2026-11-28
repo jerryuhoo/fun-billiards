@@ -81,7 +81,6 @@ private:
     std::unique_ptr<CAttach> grooveAttach,rootAttach,scaleAttach;
     int draggingBag=-1;
     juce::Image tableTexture, laneTexture;
-    std::unique_ptr<juce::Drawable> wingsLogo;
     class Settings;
     std::unique_ptr<Settings> settings;
     juce::TextButton settingsButton;

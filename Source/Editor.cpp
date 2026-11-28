@@ -766,7 +766,8 @@ void Editor::DiceButton::paintButton(Graphics& g,bool hi,bool down) {
 }
 class Editor::Settings final : public Component {
 public:
-    explicit Settings(Editor& editor):owner(editor) {
+    explicit Settings(Editor& editor):owner(editor),
+        wingsLogo(Drawable::createFromImageData(FunBilliardsBrand::bluewings_svg,FunBilliardsBrand::bluewings_svgSize)) {
         setComponentID("plugin-settings-panel");
         setTitle("Fun Billiards settings");
         setWantsKeyboardFocus(true);
@@ -827,7 +828,7 @@ public:
         card(g,panel.toFloat(),slab);
         const auto x=float(panel.getX()),y=float(panel.getY());
         word(g,"SETTINGS",{x+22,y+13,306,25},13,gold,Justification::centredLeft,true);
-        if(owner.wingsLogo) owner.wingsLogo->drawWithin(g,{x+22,y+50,46,46},RectanglePlacement::centred,1.f);
+        if(wingsLogo) wingsLogo->drawWithin(g,{x+22,y+50,46,46},RectanglePlacement::centred,1.f);
         displayTitle(g,"Fun Billiards",{panel.getX()+82,panel.getY()+47,230,34},25.f);
         word(g,"v" JucePlugin_VersionString,{x+325,y+60,63,17},11,dim,Justification::centredRight);
         word(g,String::fromUTF8("Made by BlueWingsMusic（羽翼深蓝）"),{x+83,y+82,305,20},11,light);
@@ -856,6 +857,7 @@ private:
         repaint();
     }
     Editor& owner;
+    std::unique_ptr<Drawable> wingsLogo;
     Rectangle<int> panel;
     TextButton close,check{"CHECK FOR UPDATES"},release{"VIEW RELEASE"};
     ToggleButton impact{"IMPACT FX"},autoCheck{"CHECK ON STARTUP"};
@@ -865,7 +867,6 @@ private:
 };
 
 Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
-    wingsLogo=Drawable::createFromImageData(FunBilliardsBrand::bluewings_svg,FunBilliardsBrand::bluewings_svgSize);
     setWantsKeyboardFocus(true);
     fxViewport.setComponentID("fx-viewport");
     fxViewport.setTitle("FX controls");
@@ -3143,7 +3144,6 @@ void Editor::paint(Graphics& g) {
     oval(g,{61.f,67.f},4.f,brass);
     displayTitle(g,"Fun Billiards",{84,16,444,46},37.f);
     word(g,"BILLIARD SEQUENCER   /   COLLISION INSTRUMENT", {86,60,435,19},11,gold,Justification::centredLeft,true);
-    if(wingsLogo) wingsLogo->drawWithin(g,{426.f,26.f,40.f,40.f},RectanglePlacement::centred,1.f);
     card(g,{481,29,321,45},Colour(0xff131e16),11.f);
     const auto tempo=proc.tempo();
     const bool syncOn=proc.get("sync")>.5, host=syncOn&&tempo>0.;
