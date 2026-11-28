@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include "DrumBank.h"
+#include "PitchedResampler.h"
 
 namespace rb {
 constexpr double pi = 3.14159265358979323846, width = 1.6, height = 1., radius = .019;
@@ -41,6 +42,7 @@ struct Glitch {
 struct BreakSettings {
     bool enabled=false; int balls=15; int mode=0; double depth=.72, friction=.69;
     std::array<int,rackBallLimit> ballMaterials{}; // Zero follows the rack; 1–5 override the ball's sound.
+    bool railPockets=false, pocketSound=false;
 };
 struct FillSettings {
     bool enabled=false, accent=false, glass=false, prism=false, pocket=false;
@@ -49,6 +51,7 @@ struct FillSettings {
 };
 inline constexpr std::array<V,6> pocketSlots{{{.034,.034},{.8,.034},{1.566,.034},
     {.034,.966},{.8,.966},{1.566,.966}}};
+inline constexpr double railPocketSinkSeconds=.13;
 inline constexpr std::array<V,3> pocketDefaults{{pocketSlots[3],pocketSlots[5],pocketSlots[1]}};
 struct PlaySettings {
     bool call=false, key=false;
@@ -172,15 +175,18 @@ struct LaneSettings {
         return step*timing.numerator()%timing.denominator()==0;
     }
 };
-struct LaneAudibility { unsigned materials,drums; };
+struct LaneAudibility { unsigned materials,drums; bool breakClip; };
 inline LaneAudibility laneAudibility(const LaneSettings& lane) {
     const unsigned materials=lane.laneMute?0u:allLaneMaterials&~lane.materialMix.muted;
     const unsigned drums=lane.drumsEnabled&&!lane.drumMute?allDrumRows&~lane.drumMix.muted:0u;
     const unsigned soloMaterials=materials&lane.materialMix.soloed, soloDrums=drums&lane.drumMix.soloed;
-    const bool soloBalls=materials!=0 && lane.materialMix.solo;
+    const bool breakAvailable=lane.playsBreak() && !lane.laneMute;
+    const bool soloBalls=(materials!=0 || breakAvailable) && lane.materialMix.solo;
     const bool soloRack=drums!=0 && lane.drumMix.solo;
-    if(!(soloMaterials||soloDrums||soloBalls||soloRack)) return {materials,drums};
-    return {soloMaterials?soloMaterials:soloBalls?materials:0u,soloDrums?soloDrums:soloRack?drums:0u};
+    if(!(soloMaterials||soloDrums||soloBalls||soloRack)) return {materials,drums,breakAvailable};
+    // Break is a printed clip on the Balls bus, not five live material tracks.
+    return {soloMaterials?soloMaterials:soloBalls?materials:0u,soloDrums?soloDrums:soloRack?drums:0u,
+            breakAvailable&&soloBalls};
 }
 inline Glitch laneGlitch(const LaneSettings& lane,int index,Glitch fx) {
     if(index<0 || index>=16) return fx;
@@ -254,9 +260,19 @@ inline V laneSlot(int i,int count) {
 inline double laneLaunch(double ppq) {
     return std::ceil(ppq-1.e-8);
 }
-struct Params { int palette=0; double paletteMix=defaultHybridMix; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; std::array<int,types> materialVariants{-1,-1,-1,-1,-1}; };
+struct Params { int palette=0; double paletteMix=defaultHybridMix; Glitch glitch; FillSettings fill; PlaySettings play; BreakSettings rack; double angle=-21, power=.65, speed=1, elasticity=.74, pitch=-7, volume=.52, dark=.60, bpm=120; bool sync=true, shuffle=false; uint32_t seed=42; LaneSettings lane; std::array<Pad,pads.size()> targets=pads; std::array<int,types> materialSlots{-1,-1,-1,-1,-1}; };
 using Bank = std::array<std::array<Ref,6>, types>;
 using Custom = std::array<Ref,types>;
+enum class RackSampleSource { imported, factory, silent };
+struct RackSampleChoice {
+    RackSampleSource source;
+    int variant=-1; // -1 resolves to the scene's automatic factory variant.
+};
+inline RackSampleChoice rackSampleChoice(int slot,const Ref& imported) {
+    if(imported) return {RackSampleSource::imported};
+    if(slot>=factorySampleCount) return {RackSampleSource::silent};
+    return {RackSampleSource::factory,slot};
+}
 inline const Ref& factoryVoice(const Bank& bank,const Bank* synth,const Bank* texture,size_t material,size_t variant,int palette) {
     const auto* alternate=palette==1?synth:palette==2?texture:nullptr;
     if(alternate && (*alternate)[material][variant]) return (*alternate)[material][variant];
@@ -281,7 +297,12 @@ struct Scene {
     int called=-1; bool sunk=false;
     std::array<V,3> bags=pocketDefaults;
     std::array<Pad,pads.size()> targets=pads;
-
+    double lastRailPocketTime() const {
+        double last=-1.;
+        for(size_t i=0;i<bodies.size();++i)
+            if(pocketAt[i]>=0) last=std::max(last,gone[i]);
+        return last;
+    }
 };
 inline Scene traceLane(const LaneSettings& lane,double bpm) {
     Scene s;
@@ -424,7 +445,7 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
                     const auto q=(prismX-b.p.x)/b.v.x, y=b.p.y+b.v.y*q;
                     if(q>=0 && q<hit.at && y>=prismLow && y<=prismHigh) hit={q,int(i),-1,-2,{}};
                 }
-                if(s.hasPocket && (s.called<0 || !s.sunk) && b.v.dot(b.v)>1.e-12) {
+                if((s.hasPocket || p.rack.railPockets) && b.v.dot(b.v)>1.e-12) {
                     const auto vv=b.v.dot(b.v);
                     auto seekPocket=[&](V centre,double radius,int slot) {
                         const auto d=b.p-centre;const auto ap=d.dot(b.v);
@@ -436,10 +457,12 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
                             if(q>=0 && q<hit.at) hit={q,int(i),slot,-3,{}};
                         }
                     };
-                    if(gameBodies) {
+                    if(!gameBodies && s.hasPocket && (s.called<0 || !s.sunk))
+                        seekPocket(pocket,pocketRadius,-1);
+                    if(gameBodies || p.rack.railPockets) {
                         for(int corner=0;corner<6;++corner)
                             seekPocket(pocketSlots[size_t(corner)],corner%3==1?.051:.049,corner);
-                    } else seekPocket(pocket,pocketRadius,-1);
+                    }
                 }
                 auto test=[&](double z,int side,V n) {
                     if(z>=-1.e-9 && z<=hit.at) hit={std::max(0.,z),int(i),-1,side,n};
@@ -472,11 +495,11 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
             if(hit.side==-3) {
                 s.gone[size_t(hit.a)]=t;s.pocketAt[size_t(hit.a)]=hit.b;
                 const double level=std::clamp(b.v.len()/speed,.22,.82);
-                if(s.hits.size()<720 || s.called>=0) {
+                if((gameBodies || hit.b<0) && (s.hits.size()<720 || s.called>=0)) {
                     s.hits.push_back({t,b.p,b.material,level,false,-1,false,hit.a,-1,true});
                     s.hits.back().payoff=s.called;
                 }
-                s.sunk=s.called>=0;
+                if(hit.b<0 && s.called>=0) s.sunk=true;
                 b.v={};
                 continue;
             }
@@ -675,18 +698,16 @@ inline Sample hybridVoice(const Sample& attack,const Sample& color,double blend)
     return o;
 }
 
-inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,double depth,int ma,int mb,const PlaySettings& play={},double pitchRatio=1.) {
+inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,double depth,int ma,int mb,const PlaySettings& play={},double pitchRatio=1.,PitchedResampler* shared=nullptr) {
     Sample o; o.rate=rate;
     const auto n=std::min(size_t(std::llround(rate*.48)),
         size_t(std::ceil(rate*std::max(a.left.size()/a.rate,b.left.size()/b.rate))));
     o.left.resize(n);o.right.resize(n);
     depth=std::clamp(depth,0.,1.);
-    auto read=[](const Sample& s,double index, bool right) {
-        auto& data=right && s.right.size()==s.left.size()?s.right:s.left;
-        auto k=size_t(index);
-        if(k>=data.size()) return 0.;
-        return double(data[k])+(index-double(k))*double((k+1<data.size()?data[k+1]:0.f)-data[k]);
-    };
+    PitchedResampler local;
+    auto& resampler=shared?*shared:local;
+    const auto* filterA=resampler.kernel(a.rate/rate);
+    const auto* filterB=resampler.kernel(b.rate/rate);
     constexpr double base[types]={980.,233.,543.,710.,108.};
     double envA=0.,envB=0.,phiA=0.,phiB=.6;
     const double attack=1.-std::exp(-1./(.0015*rate)), release=1.-std::exp(-1./(.020*rate));
@@ -695,7 +716,8 @@ inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,do
     auto follow=[&](double& e,double x) {const auto v=std::abs(x);e+=(v-e)*(v>e?attack:release);};
     for(size_t i=0;i<n;++i) {
         const double ia=double(i)*a.rate/rate, ib=double(i)*b.rate/rate;
-        const double al=read(a,ia,false),ar=read(a,ia,true),bl=read(b,ib,false),br=read(b,ib,true);
+        const auto [al,ar]=resampler.read(a.left,a.right,ia,filterA);
+        const auto [bl,br]=resampler.read(b.left,b.right,ib,filterB);
         const double x=(al+ar)*.5, y=(bl+br)*.5;
         double l=.65*(al+bl), r=.65*(ar+br);
         if(mode>0 && depth>0.) {
@@ -859,7 +881,6 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         out.scene=locked?*locked:p.rack.enabled?traceBreak(p):trace(p);
     }
     auto events=arrange(out.scene,p,out.anchor);
-    out.audibleHits=events.size();
     if(events.empty()) return out;
     const bool moving=!out.scene.bodies.empty();
     std::array<Sample,maxBodies> lastVoice{};
@@ -876,12 +897,18 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
     std::mt19937 paletteRng(p.seed^0x19b81a4u);
     auto pick=[&](size_t m,std::mt19937& rng,Sample& storage,int overridePalette=followRackPalette)->const Sample* {
         const bool followsRack=overridePalette==followRackPalette;
-        if(followsRack && custom[m]) return custom[m].get();
+        const auto choice=followsRack?rackSampleChoice(p.materialSlots[m],custom[m]):
+                                      RackSampleChoice{RackSampleSource::factory};
+        if(choice.source==RackSampleSource::imported) return custom[m].get();
         const auto palette=followsRack?p.palette:overridePalette;
         const auto blend=followsRack?p.paletteMix:defaultHybridMix;
-        const auto chosen=p.lane.enabled?size_t(laneVariant(p.lane.tone,int(m))):size_t(rng()%6);
-        const auto variant=p.materialVariants[m];
-        const auto v=followsRack && variant>=0 && variant<factorySampleCount?size_t(variant):chosen;
+        const auto chosen=p.lane.enabled?size_t(laneVariant(p.lane.tone,int(m))):size_t(rng()%factorySampleCount);
+        if(choice.source==RackSampleSource::silent) {
+            // Preserve the automatic draws so muting a slot does not reroll later hits.
+            if(!p.lane.enabled && palette==3 && blend>0) (void) paletteRng();
+            return nullptr;
+        }
+        const auto v=choice.variant>=0?size_t(choice.variant):chosen;
         const auto& first=factoryVoice(bank,synth,texture,m,v,palette);
         if(palette==3 && first && blend>0) {
             auto* layer=(p.lane.enabled?laneUsesSynthLayer(p.lane.tone,m):paletteRng()%100<64)?synth:texture;
@@ -895,6 +922,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
     out.left.resize(n); out.right.resize(n);
     size_t end=0,cutAt=0;
     double cutFade=.012;
+    PitchedResampler pitched;
     for(size_t h=0;h<events.size();++h) {
         auto& hit=events[h];
         const auto stage=out.anchor>0?2.0*hit.t/out.anchor:moving?std::max(0.,(hit.t-events.front().t)*2.2):double(h);
@@ -905,23 +933,24 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         Sample layeredA,layeredB;
         const auto overridePalette=p.lane.enabled && hit.stepIndex>=0?p.lane.paletteOverrides[size_t(hit.stepIndex)]:followRackPalette;
         const auto* chosen=pick(m,rng,layeredA,overridePalette);
-        if(!chosen || chosen->left.size()<2) continue;
-        const Sample* voice=chosen;
+        const auto* partner=moving && hit.other>=0?pick(size_t(hit.other),pairChoices,layeredB):nullptr;
+        const auto playable=[](const Sample* sample) {return sample && sample->left.size()>1;};
+        const bool primaryAudible=playable(chosen),partnerAudible=playable(partner);
+        if(!primaryAudible && !partnerAudible) continue;
+        ++out.audibleHits;
+        const Sample* voice=primaryAudible?chosen:partner;
+        const auto voiceMaterial=primaryAudible?hit.material:hit.other;
         Sample combined;
-        if(moving && hit.other>=0) {
-            const auto plus=size_t(hit.other);
-            const auto* partner=pick(plus,pairChoices,layeredB);
-            if(partner && partner->left.size()>1) {
-                combined=excitePair(*chosen,*partner,rate,(hit.prism?2:hit.pair?p.rack.mode:0),hit.prism?.88:p.rack.depth,hit.material,hit.other,p.play,pitchRatio);
-                if(combined.left.size()>1) voice=&combined;
-            }
+        if(primaryAudible && partnerAudible) {
+            combined=excitePair(*chosen,*partner,rate,(hit.prism?2:hit.pair?p.rack.mode:0),hit.prism?.88:p.rack.depth,hit.material,hit.other,p.play,pitchRatio,&pitched);
+            if(combined.left.size()>1) voice=&combined;
         }
         Sample frozen;
         if(hit.capture && hit.a>=0) {
             const auto& sample=lastVoice[size_t(hit.a)];
             if(hit.payoff!=0) {
                 frozen=freezeImpact(sample.left.size()>1?sample:*voice,rate);
-                colorTail(frozen,p.play,hit.material,pitchRatio,hit.payoff==1);
+                colorTail(frozen,p.play,voiceMaterial,pitchRatio,hit.payoff==1);
                 voice=&frozen;
             }
         } else if(out.scene.hasPocket) {
@@ -937,6 +966,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         }
         const auto& a=voice->left; const auto& b=voice->right;
         const double inc=pitchRatio*voice->rate/rate;
+        const auto* pitchFilter=pitched.kernel(inc);
         const double d=1-std::exp(-stage*.4);
         const double cutoff=std::min(rate*.45,18000.*std::exp(-p.dark*d*4.0));
         const double alpha=1-std::exp(-2*pi*cutoff/rate);
@@ -957,11 +987,12 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             const auto at=size_t(std::llround(hit.t*rate));
             const auto k=std::min(at,size_t(std::min(hit.payoff==2?.19:.10,
                 hit.payoff==2?hit.t:out.anchor*.30)*rate));
-            if(k>0) out.visuals.push_back({double(at-k)/rate,hit.p,HitReverse|HitInward,float(hit.impact),hit.material,double(k)/rate});
+            if(k>0) out.visuals.push_back({double(at-k)/rate,hit.p,HitReverse|HitInward,float(hit.impact),voiceMaterial,double(k)/rate});
             for(size_t j=0;j<k && j<at;++j) {
-                const auto ix=std::min(a.size()-1,size_t(double(k-1-j)*inc));
+                const double source=std::min(double(a.size()-1),double(k-1-j)*inc);
+                const auto mono=pitchFilter?pitched.read(a,b,source,pitchFilter).left:a[size_t(source)];
                 const auto env=std::sin(pi*.5*double(j)/std::max(size_t(1),k));
-                const float z=float((hit.payoff==2?.93:.42)*a[ix]*env*std::min(1.,double(k-1-j)/18.));
+                const float z=float((hit.payoff==2?.93:.42)*mono*env*std::min(1.,double(k-1-j)/18.));
                 out.left[at-k+j]+=z*.80f;out.right[at-k+j]+=z*.80f;
             }
         }
@@ -969,7 +1000,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const auto offset=size_t(std::llround(hit.t*rate));
         if(offset>=n) continue;
         if(hit.payoff==2) {
-            out.visuals.push_back({hit.t,hit.p,shape,float(hit.impact),hit.material});
+            out.visuals.push_back({hit.t,hit.p,shape,float(hit.impact),voiceMaterial});
             end=std::max(end,offset);cutAt=offset;cutFade=.003;continue;
         }
         if(hit.payoff==0) cutAt=offset+size_t(.019*rate);
@@ -1000,13 +1031,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             const auto wanted=size_t(std::clamp(fx.stepSeconds()*1.2,.055,.16)*rate);
             const auto lead=std::min({offset,wanted,count});
             if(lead>11) {
-                out.visuals.push_back({double(offset-lead)/rate,hit.p,HitReverse|HitInward,float(hit.impact),hit.material,double(lead)/rate});
+                out.visuals.push_back({double(offset-lead)/rate,hit.p,HitReverse|HitInward,float(hit.impact),voiceMaterial,double(lead)/rate});
                 for(size_t j=0;j<lead;++j) {
                     const double source=double(lead-1-j)*inc;
-                    const auto k=std::min(a.size()-2,size_t(source));
-                    const auto f=std::clamp(source-k,0.,1.);
-                    const auto x=a[k]+f*(a[k+1]-a[k]);
-                    const auto y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+                    const auto [x,y]=pitched.read(a,b,std::min(source,double(a.size()-1)),pitchFilter);
                     const auto rise=std::pow(std::sin(pi*.5*double(j)/lead),2.);
                     const auto taper=std::min(1.,double(lead-1-j)/(rate*.0016));
                     const float g=float(rise*taper*fx.mix*.82);
@@ -1023,12 +1051,12 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             if(fx.crush) shape|=HitCrush;
             if(fx.ring) shape|=HitRing;
         }
-        out.visuals.push_back({hit.t,hit.p,shape,float(hit.impact),hit.material});
+        out.visuals.push_back({hit.t,hit.p,shape,float(hit.impact),voiceMaterial});
         const auto dry=wetSlices?float(1.-fx.mix):1.f;
         double l=0,r=0;
         for(size_t j=0;dry>0 && j<count;++j) {
             double pos=double(j)*inc; auto k=size_t(pos); if(k+1>=a.size()) break;
-            auto f=pos-double(k); auto x=a[k]+f*(a[k+1]-a[k]); auto y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+            const auto [x,y]=pitched.read(a,b,pos,pitchFilter);
             l+=alpha*(x-l); r+=alpha*(y-r);
             auto ramp=float(std::min({1.,double(j)/24.,double(count-1-j)/96.}));
             out.left[offset+j]+=float(l)*gl*ramp*dry; out.right[offset+j]+=float(r)*gr*ramp*dry;
@@ -1040,6 +1068,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const auto bits=std::clamp(14-int(std::lround(fx.crushAmount*11.)),3,14);
         const double levels=double(1<<(bits-1));
         const auto hold=std::max(size_t(1),size_t(std::llround(rate/(rate*.92*std::pow(.03125,fx.crushAmount)))));
+        // Pitch-filter each repeated slice once; bitcrush and ring carrier still
+        // run per repeat at their original rate/phase.
+        std::vector<PitchedResampler::Stereo> repeated;
+        if(pitchFilter && countTaps>1) repeated.reserve(slice);
         for(int tap=0;tap<countTaps;++tap) {
             const size_t to=offset+size_t(tap)*interval;
             if(to>=n) break;
@@ -1059,9 +1091,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             const double phase=2*pi*std::min(rate*.225,fx.ringHz*(1.+.09*tap))/rate;
             for(size_t j=0;j<len;++j) {
                 const double xPos=double(fx.reverse?slice-1-j:j)*inc;
-                const auto k=std::min(a.size()-2,size_t(xPos));
-                const auto f=std::clamp(xPos-double(k),0.,1.);
-                const double x=a[k]+f*(a[k+1]-a[k]), y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+                const auto sample=j<repeated.size()?repeated[j]:
+                    pitched.read(a,b,std::min(xPos,double(a.size()-1)),pitchFilter);
+                if(pitchFilter && countTaps>1 && j==repeated.size()) repeated.push_back(sample);
+                const auto [x,y]=sample;
                 fl+=alpha*(x-fl); fr+=alpha*(y-fr);
                 double xfx=fl, yfx=fr;
                 if(fx.crush) {
@@ -1084,7 +1117,8 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             out.left[end-fade+j]*=w;out.right[end-fade+j]*=w;
         }
     }
-    if(p.lane.enabled) end=std::max(end,size_t(std::llround(out.scene.stop*rate)));
+    // Keep the programmed scene, but don't manufacture a silent Take from empty slots.
+    if(p.lane.enabled && out.audibleHits>0) end=std::max(end,size_t(std::llround(out.scene.stop*rate)));
     out.left.resize(end); out.right.resize(end);
     std::stable_sort(out.visuals.begin(),out.visuals.end(),[](auto& a,auto& b){return a.t<b.t;});
     for(size_t j=0;j<end;++j) {
@@ -1098,6 +1132,40 @@ inline float mixSaturated(float a,float b) {
     if(a==0.f) return b;
     if(b==0.f) return a;
     return float(std::clamp((double(a)+b)/std::max(1.e-9,1.+double(a)*b),-1.,1.));
+}
+inline double pocketPlaybackTime(const Take& take,double time) {
+    return take.anchor>0. && take.scene.stop>0.?time*take.anchor/take.scene.stop:time;
+}
+inline void addRailPocketSounds(Take& take) {
+    if(take.scene.lastRailPocketTime()<0.) return;
+    const auto length=size_t(std::ceil(.075*take.rate));
+    for(size_t i=0;i<take.scene.bodies.size();++i) {
+        const auto slot=take.scene.pocketAt[i];
+        if(slot<0) continue;
+        const auto start=size_t(std::llround(pocketPlaybackTime(take,take.scene.gone[i])*take.rate));
+        take.left.resize(std::max(take.left.size(),start+length));
+        take.right.resize(take.left.size());
+        const auto pan=.09+.82*pocketSlots[size_t(slot)].x/width;
+        const auto left=float(std::cos(pan*pi*.5)), right=float(std::sin(pan*pi*.5));
+        uint32_t noise=0xf92da921u^uint32_t(i*329+slot);
+        double felt=0.;
+        for(size_t n=0;n<length;++n) {
+            const auto t=double(n)/take.rate;
+            noise=noise*1664525u+1013904223u;
+            const double white=double(noise>>8)/8388608.-1.;
+            felt+=(white-felt)*.075;
+            const auto envelope=std::min(t/.001,1.)*std::min(double(length-n)/(take.rate*.009),1.);
+            const auto level=float((.33*felt*std::exp(-65.*t)+.043*white*std::exp(-340.*t))*envelope);
+            take.left[start+n]=mixSaturated(take.left[start+n],level*left);
+            take.right[start+n]=mixSaturated(take.right[start+n],level*right);
+        }
+        ++take.audibleHits;
+    }
+    take.wave.fill(0.f);
+    for(size_t i=0;i<take.left.size();++i) {
+        auto& bin=take.wave[std::min(take.wave.size()-1,i*take.wave.size()/take.left.size())];
+        bin=std::max(bin,std::max(std::abs(take.left[i]),std::abs(take.right[i])));
+    }
 }
 
 inline Scene traceRandomBreak(Params& tail,unsigned audibleMaterials) {
@@ -1155,7 +1223,8 @@ inline RackBreak renderRackBreak(Params p,const Bank& bank,const Custom& custom,
     rack.recipe=p;rack.materials=audibleMaterials;
     rack.audio=std::make_shared<Sample>(Sample{shot.rate,std::move(shot.left),std::move(shot.right)});
     rack.audibleHits=shot.audibleHits;
-    for(const auto& hit:shot.scene.hits) rack.impactFrames.push_back(int(std::llround(hit.t*rate)));
+    for(const auto& hit:shot.visuals) if(hit.shape&HitPulse)
+        rack.impactFrames.push_back(int(std::llround(hit.t*rate)));
     rack.scene=std::make_shared<Scene>(std::move(shot.scene));
     rack.visuals=std::move(shot.visuals);
     rack.measureWaveforms();
@@ -1301,13 +1370,17 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
 }
 
 inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,const DrumSamples& drumSamples={},const Sample* breakTake=nullptr,const RackBreak* cachedRack=nullptr) {
-    if(!p.lane.enabled) return renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
+    if(!p.lane.enabled) {
+        auto out=renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
+        if(p.rack.railPockets && p.rack.pocketSound) addRailPocketSounds(out);
+        return out;
+    }
     const auto audible=laneAudibility(p.lane);
     auto musical=p;
-    if(audible.materials==0) musical.lane.handoff=0;
+    if(!audible.breakClip) musical.lane.handoff=0;
     for(auto& step:musical.lane.steps)
         if(step>0 && !(audible.materials&(1u<<((step-1)%types)))) step=0;
-    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture,audible.materials,breakTake,cachedRack);
+    auto out=renderLaneAndRelay(musical,bank,custom,rate,locked,synth,texture,allLaneMaterials,breakTake,cachedRack);
     out.lane=p.lane;
     if(audible.drums==0 || p.lane.drumLevel<=0.) return out;
     const double step=p.lane.beatStep()*60./std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);

@@ -3,6 +3,8 @@
 #include "SelectiveDice.h"
 #include "CaptureStart.h"
 #include "LanePresets.h"
+#include <cstring>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <locale>
@@ -10,83 +12,177 @@
 namespace rb {
 using namespace juce;
 namespace {
+constexpr double hostTempoThreshold=.01;
 constexpr double maxSampleRate=384000.;
 constexpr double maxTakeRate=192000.;
 constexpr int sampleSeconds=3;
-constexpr int breakTakeSeconds=16; // 16 eighth-note steps at the engine's minimum tempo.
 constexpr int rackBreakSeconds=20; // Includes cue travel and the longest rendered FX tail.
+// Six quarter notes per dotted whole step at 30 BPM, plus legacy rack/FX tails.
+constexpr int breakTakeSeconds=maxLaneSteps*6*2+rackBreakSeconds;
 constexpr int sampleHeaderBytes=16;
+constexpr size_t sampleCodecBlockFrames=4096;
 constexpr auto sampleAssetsTag="SAMPLE_ASSETS";
 constexpr auto breakTakeTag="BREAK_TAKE";
 constexpr auto breakRackTag="BREAK_RACK";
 constexpr auto breakEndId="lanebreakend";
 constexpr int breakPreviewSlot=types+drumRows;
+constexpr int firstTakePreviewSlot=breakPreviewSlot+1;
 
-String encodeSample(const Sample& sample) {
-    MemoryOutputStream raw;
-    raw.writeDouble(sample.rate);
-    raw.writeInt(int(sample.left.size()));
-    raw.writeInt(sample.right.empty()?1:2);
-    for(float value:sample.left) raw.writeFloat(value);
-    for(float value:sample.right) raw.writeFloat(value);
+using CancelSampleRead=std::function<bool()>;
+String encodeSample(const Sample& sample,const CancelSampleRead& cancelled={}) {
     MemoryOutputStream packed;
     {
         GZIPCompressorOutputStream compressor(packed,1);
-        if(!compressor.write(raw.getData(),raw.getDataSize())) return {};
+        // Keep the existing little-endian header and separate float channels. A long
+        // Break need not be duplicated in a second, uncompressed memory stream.
+        if(!compressor.writeDouble(sample.rate) || !compressor.writeInt(int(sample.left.size())) ||
+           !compressor.writeInt(sample.right.empty()?1:2)) return {};
+        const auto writeChannel=[&](const std::vector<float>& channel) {
+            for(size_t offset=0;offset<channel.size();offset+=sampleCodecBlockFrames) {
+                if(cancelled && cancelled()) return false;
+                const auto count=std::min(sampleCodecBlockFrames,channel.size()-offset);
+                const auto* source=channel.data()+offset;
+#if JUCE_BIG_ENDIAN
+                std::array<uint32_t,sampleCodecBlockFrames> words;
+                std::memcpy(words.data(),source,count*sizeof(float));
+                for(size_t i=0;i<count;++i) words[i]=ByteOrder::swap(words[i]);
+                if(!compressor.write(words.data(),count*sizeof(float))) return false;
+#else
+                if(!compressor.write(source,count*sizeof(float))) return false;
+#endif
+            }
+            return true;
+        };
+        if(!writeChannel(sample.left) || !writeChannel(sample.right)) return {};
     }
-    return Base64::toBase64(packed.getData(),packed.getDataSize());
+    if(!cancelled) return Base64::toBase64(packed.getData(),packed.getDataSize());
+    const auto size=packed.getDataSize();
+    MemoryOutputStream encoded((size+2)/3*4);
+    const auto* bytes=static_cast<const char*>(packed.getData());
+    constexpr size_t chunk=3*16384; // A multiple of three; only the final block may add Base64 padding.
+    for(size_t offset=0;offset<size;offset+=chunk) {
+        if(cancelled() || !Base64::convertToBase64(encoded,bytes+offset,std::min(chunk,size-offset))) return {};
+    }
+    return cancelled()?String{}:encoded.toString();
 }
 Ref decodeSample(const String& encoded,int seconds=sampleSeconds,double maxRate=maxSampleRate) {
-    const int maxBytes=sampleHeaderBytes+seconds*int(maxRate)*2*int(sizeof(float));
-    if(encoded.isEmpty() || encoded.length()>maxBytes*4/3+65536) return {};
-    MemoryOutputStream packed;
+    const auto maxBytes=sampleHeaderBytes+int64(seconds)*int64(maxRate)*2*int64(sizeof(float));
+    // Allow zlib's small worst-case expansion as well as Base64 padding.
+    const auto maxPackedBytes=maxBytes+maxBytes/100+1024;
+    const auto encodedBytes=encoded.getNumBytesAsUTF8();
+    if(encodedBytes==0 || encodedBytes>size_t((maxPackedBytes+2)/3*4)) return {};
+    MemoryOutputStream packed(encodedBytes/4*3);
     if(!Base64::convertFromBase64(packed,encoded)) return {};
     MemoryInputStream input(packed.getData(),packed.getDataSize(),false);
     GZIPDecompressorInputStream inflater(input);
-    MemoryOutputStream raw;
-    const auto bytes=raw.writeFromInputStream(inflater,maxBytes+1);
-    if(bytes<sampleHeaderBytes || bytes>maxBytes) return {};
-    MemoryInputStream data(raw.getData(),raw.getDataSize(),false);
+    std::array<char,sampleHeaderBytes> header;
+    if(inflater.read(header.data(),sampleHeaderBytes)!=sampleHeaderBytes) return {};
+    MemoryInputStream data(header.data(),header.size(),false);
     const auto rate=data.readDouble();
     const auto frames=data.readInt(), channels=data.readInt();
     if(!std::isfinite(rate) || rate<8000. || rate>maxRate || frames<2 || frames>rate*seconds ||
-       (channels!=1 && channels!=2) || bytes!=sampleHeaderBytes+int64(frames)*channels*int(sizeof(float))) return {};
+       (channels!=1 && channels!=2)) return {};
     auto sample=std::make_shared<Sample>();
     sample->rate=rate;
     auto readChannel=[&](std::vector<float>& channel) {
-        channel.resize(size_t(frames));
-        for(auto& value:channel) {
-            value=data.readFloat();
-            if(!std::isfinite(value) || std::abs(value)>1.f) return false;
+        std::array<float,sampleCodecBlockFrames> block;
+        for(size_t offset=0;offset<size_t(frames);offset+=sampleCodecBlockFrames) {
+            const auto count=std::min(sampleCodecBlockFrames,size_t(frames)-offset);
+            const auto bytes=int(count*sizeof(float));
+            if(inflater.read(block.data(),bytes)!=bytes) return false;
+#if JUCE_BIG_ENDIAN
+            for(size_t i=0;i<count;++i) {
+                uint32_t bits;
+                std::memcpy(&bits,&block[i],sizeof(bits));
+                bits=ByteOrder::swap(bits);
+                std::memcpy(&block[i],&bits,sizeof(bits));
+            }
+#endif
+            if(std::any_of(block.begin(),block.begin()+count,[](float value) {
+                return !std::isfinite(value) || std::abs(value)>1.f;
+            })) return false;
+            if(channel.empty()) channel.reserve(size_t(frames));
+            channel.insert(channel.end(),block.begin(),block.begin()+count);
         }
         return true;
     };
     if(!readChannel(sample->left) || (channels==2 && !readChannel(sample->right))) return {};
+    char extra;
+    if(inflater.read(&extra,1)!=0 || !inflater.isExhausted()) return {};
     return sample;
 }
-std::optional<SampleAssignment> readSampleFile(const File& file,int seconds=sampleSeconds,double maxRate=maxSampleRate) {
+// For Break Takes the entire source is required. Ordinary sample imports still read just
+// their initial excerpt. A non-null tooLong asks for strict length and reports that failure.
+std::optional<SampleAssignment> readSampleFile(const File& file,int seconds=sampleSeconds,double maxRate=maxSampleRate,
+                                               bool* tooLong=nullptr,const CancelSampleRead& cancelled={}) {
+    if(tooLong) *tooLong=false;
+    if(cancelled && cancelled()) return std::nullopt;
     if(file==File{}) return SampleAssignment{};
     AudioFormatManager formats;formats.registerBasicFormats();
     std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
     if(!reader || !std::isfinite(reader->sampleRate) || reader->sampleRate<8000. ||
        reader->sampleRate>maxRate || reader->lengthInSamples<2 || reader->numChannels==0) return std::nullopt;
-    const auto frames=int(std::min<int64>(reader->lengthInSamples,int64(reader->sampleRate*seconds)));
+    const auto frameLimit=int64(reader->sampleRate*seconds);
+    if(tooLong && reader->lengthInSamples>frameLimit) {
+        *tooLong=true;
+        return std::nullopt;
+    }
+    const auto frames=int(std::min(reader->lengthInSamples,frameLimit));
     const auto channels=int(std::min(2u,reader->numChannels));
-    AudioBuffer<float> buffer(channels,frames);
-    buffer.clear();
-    if(!reader->read(&buffer,0,frames,0,true,channels==2)) return std::nullopt;
     auto sample=std::make_shared<Sample>();
     sample->rate=reader->sampleRate;
-    auto copyChannel=[&](int index,std::vector<float>& channel) {
-        const auto* source=buffer.getReadPointer(index);
-        channel.assign(source,source+frames);
+    sample->left.resize(size_t(frames));
+    if(channels==2) sample->right.resize(size_t(frames));
+    // Let JUCE convert directly into the retained channels, not a full temporary buffer.
+    float* destinations[]{sample->left.data(),channels==2?sample->right.data():nullptr};
+    AudioBuffer<float> buffer(destinations,channels,frames);
+    if(cancelled) {
+        for(int offset=0;offset<frames;) {
+            const auto chunk=std::min(65536,frames-offset);
+            if(cancelled() || !reader->read(&buffer,offset,chunk,offset,true,channels==2)) return std::nullopt;
+            offset+=chunk;
+        }
+    } else if(!reader->read(&buffer,0,frames,0,true,channels==2)) return std::nullopt;
+    auto sanitise=[](std::vector<float>& channel) {
         for(auto& value:channel) value=std::isfinite(value)?std::clamp(value,-1.f,1.f):0.f;
     };
-    copyChannel(0,sample->left);
-    if(channels==2) copyChannel(1,sample->right);
-    auto encoded=encodeSample(*sample);
-    if(encoded.isEmpty()) return std::nullopt;
-    return SampleAssignment{std::move(sample),file.getFileName(),std::move(encoded)};
+    sanitise(sample->left);sanitise(sample->right);
+    if(cancelled && cancelled()) return std::nullopt;
+    auto encoded=encodeSample(*sample,cancelled);
+    const auto encodedBytes=encoded.getNumBytesAsUTF8();
+    if(encodedBytes==0) return std::nullopt;
+    return SampleAssignment{std::move(sample),file.getFileName(),std::move(encoded),encodedBytes};
+}
+struct PreparedBreakTake {SampleAssignment sample; BreakWave wave; String error;};
+PreparedBreakTake readCapturedBreakTake(const File& file,int captureId,const CancelSampleRead& cancelled={}) {
+    try {
+        bool tooLong=false;
+        auto sample=readSampleFile(file,breakTakeSeconds,maxTakeRate,&tooLong,cancelled);
+        if(!sample || !sample->audio)
+            return {{},{},tooLong?"Break Take is longer than the "+String(breakTakeSeconds)+"-second source limit."
+                                 :String("Could not read the selected Break Take.")};
+        sample->name="Take "+String(captureId).paddedLeft('0',2);
+        if(cancelled && cancelled()) return {};
+        const auto& audio=*sample->audio;
+        auto wave=measureBreakWave(audio.left,audio.right,0,audio.rate);
+        return {std::move(*sample),wave,{}};
+    } catch(const std::bad_alloc&) {
+        return {{},{},"Not enough memory to load this Break Take."};
+    }
+}
+constexpr auto breakTakeStorageError="The Break Take and user samples exceed the project storage limit.";
+bool canEmbedBreakTake(const SampleAssignment& take,const SampleAssignments& samples,
+                       const SampleAssignment* replace=nullptr,const SampleAssignment* replacement=nullptr) {
+    if(!take.audio) return true;
+    auto bytes=take.encodedBytes;
+    const auto add=[&](const SampleAssignment& slot) {
+        bytes+=(&slot==replace?*replacement:slot).encodedBytes;
+    };
+    for(const auto& row:samples.materials) for(const auto& slot:row.samples) add(slot);
+    for(const auto& slot:samples.drums) add(slot);
+    // Asset data are Base64 (never XML-escaped). Reserve room for parameter XML,
+    // names, tags and the host-state wrapper, without increasing the existing cap.
+    return bytes<=size_t(Processor::maxPresetBytes)-1024*1024;
 }
 void appendSamples(XmlElement& root,const SampleAssignments& samples) {
     auto* assets=root.createNewChildElement(sampleAssetsTag);
@@ -126,7 +222,9 @@ std::optional<SampleAssignments> readSamples(const XmlElement& assets) {
         auto encoded=slot->getStringAttribute("data");
         auto audio=decodeSample(encoded);
         if(!audio) return std::nullopt;
-        sample={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),std::move(encoded)};
+        const auto encodedBytes=encoded.getNumBytesAsUTF8();
+        sample={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),
+                std::move(encoded),encodedBytes};
         if(version==1 && index<types) samples.materials[size_t(index)].selected=variant;
     }
     return samples;
@@ -137,13 +235,16 @@ void appendBreakTake(XmlElement& root,const SampleAssignment& take) {
     asset->setAttribute("name",take.name);
     asset->setAttribute("data",take.encoded);
 }
-std::optional<SampleAssignment> readBreakTake(const XmlElement& root) {
+std::optional<SampleAssignment> readBreakTake(const XmlElement& root,BreakWave& wave) {
     auto* asset=root.getChildByName(breakTakeTag);
     if(!asset) return SampleAssignment{};
     auto encoded=asset->getStringAttribute("data");
     auto audio=decodeSample(encoded,breakTakeSeconds,maxTakeRate);
     if(!audio) return std::nullopt;
-    return SampleAssignment{std::move(audio),asset->getStringAttribute("name","Take").substring(0,255),std::move(encoded)};
+    wave=measureBreakWave(audio->left,audio->right,0,audio->rate);
+    const auto encodedBytes=encoded.getNumBytesAsUTF8();
+    return SampleAssignment{std::move(audio),asset->getStringAttribute("name","Take").substring(0,255),
+                            std::move(encoded),encodedBytes};
 }
 void appendRackBreak(XmlElement& root,const StoredRackBreak& stored) {
     if(!stored.rack) return;
@@ -339,6 +440,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fillbeats",1},"Fill lead-in",
       StringArray{kFillLabels[0],kFillLabels[1],kFillLabels[2],kFillLabels[3]},1));
     l.add(std::make_unique<B>(ParameterID{"callpocket",1},"Call Your Pocket",false));
+    l.add(std::make_unique<B>(ParameterID{kPocketSound,15},"Free Table Pocket Sound",false));
     addModeParameter<B>(l,"keymode",1,"Tune tonal layers",false);
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"target",1},"Called pocket",
       StringArray{kBagLabels[0],kBagLabels[1],kBagLabels[2]},1));
@@ -457,6 +559,8 @@ Processor::Processor()
 Processor::~Processor() {
     stopTimer();
     forEachLiveLaneParameter([this](const char* id){state.removeParameterListener(id,this);});
+    {const ScopedLock lock(meta);invalidateBreakImport();}
+    breakImportPool.removeAllJobs(true,-1);
     pool.removeAllJobs(true,-1);
     session.deleteRecursively();
 }
@@ -465,7 +569,7 @@ std::optional<PlaybackSnapshot> Processor::playbackSnapshot() {
     const SpinLock::ScopedTryLockType lock(audioGate);
     if(!lock.isLocked()) return std::nullopt;
     if(!active || active->playGeneration!=playGeneration.load()) return PlaybackSnapshot{};
-    return PlaybackSnapshot{next,playedSamples.load()};
+    return PlaybackSnapshot{next,playedSamples.load(),laneHostClock.paused};
 }
 std::vector<Capture> Processor::history() const {ScopedLock l(meta); return captures;}
 size_t Processor::takeCount() const {ScopedLock l(meta); return captures.size();}
@@ -473,11 +577,12 @@ void Processor::stop() {
     const SpinLock::ScopedLockType lock(audioGate);
     playGeneration.fetch_add(1);
     fadeRemaining=0;
-    previewTake.store(0);
+    laneTempoPhaseDelta=0.;
+    laneHostClock={};
     samplePreviewGeneration.fetch_add(1);
     previewSample.store(-1);
 }
-bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,bool replaceLane) {
+bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,bool replaceLane) {
     std::shared_ptr<const Clip> retired;
     const SpinLock::ScopedLockType lock(audioGate);
     if(clip->playGeneration!=playGeneration.load()) return false;
@@ -485,6 +590,7 @@ bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,b
         if(!next || !next->loopSamples || (!active&&!playPending) || stepLaneEnabled->load()<=.5f)
             return false;
         if(active) {
+            if(!clip->sync) laneHostClock={};
             if(!queued) {
                 retired=std::move(fadingLane);
                 fadingLane=next;
@@ -493,8 +599,12 @@ bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,b
                 const auto samplesPerBeatRatio=(clip->take.rate/active->take.rate)*
                     (active->take.laneBpm/clip->take.laneBpm);
                 const auto oldPhase=std::fmod(cursor,double(active->loopSamples));
-                cursor=std::fmod(oldPhase*samplesPerBeatRatio,double(clip->loopSamples));
+                const auto correction=active->sync && clip->sync?
+                    laneTempoPhaseDelta*60.*clip->take.rate/clip->take.laneBpm:0.;
+                cursor=std::fmod(oldPhase*samplesPerBeatRatio+correction,double(clip->loopSamples));
+                if(cursor<0.) cursor+=double(clip->loopSamples);
             } else if(!clip->sync) queued=false;
+            laneTempoPhaseDelta=0.;
             next.swap(clip);
             active=next.get();
             audibleClip.store(active->id);
@@ -504,11 +614,12 @@ bool Processor::publishPlayback(std::shared_ptr<const Clip> clip,int previewId,b
     }
     retired=std::move(fadingLane);
     fadeRemaining=0;
+    laneTempoPhaseDelta=0.;
+    laneHostClock={};
     next.swap(clip);
     active=nullptr;
     playPending=true;
     playedSamples.store(-1);
-    previewTake.store(previewId);
     return true;
 }
 std::shared_ptr<const Clip> Processor::runningLane() {
@@ -524,57 +635,59 @@ void Processor::timerCallback() {
     if(breakRackDirty.exchange(false)) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     if(stepLaneEnabled->load()<=.5f || busy.load() || laneRefreshPending.load()) return;
     const auto playing=runningLane();
-    if(playing && playing->laneRevision!=laneEditRevision.load(std::memory_order_relaxed))
+    const auto host=tempo();
+    const bool hostTempoChanged=playing && playing->sync && host>0. &&
+        std::abs(std::clamp(host,30.,320.)-playing->take.laneBpm)>=hostTempoThreshold;
+    if(playing && (hostTempoChanged || playing->laneRevision!=laneEditRevision.load(std::memory_order_relaxed)))
         queueLanePlayback(0,LaneRender::refresh);
 }
 bool Processor::toggleTakePreview(int id) {
     File file;
-    uint64_t generation;
     {
-        const ScopedLock metadataLock(meta);
+        const ScopedLock lock(meta);
         const auto capture=std::find_if(captures.begin(),captures.end(),[id](const Capture& c){return c.id==id;});
-        if(capture==captures.end()) return false;
+        if(capture==captures.end() || id<1 || id>std::numeric_limits<int>::max()-firstTakePreviewSlot) return false;
         file=capture->exportFile(get("exportstart")>.5);
-        {
-            const SpinLock::ScopedLockType lock(audioGate);
-            const bool stopping=previewTake.load()==id;
-            if(!stopping && file==File{}) return false;
-            generation=playGeneration.fetch_add(1)+1;
-            previewTake.store(stopping?0:id);
-            if(stopping) return true;
-        }
+        if(file==File{}) return false;
         error.clear();
     }
-    pool.addJob([this,id,file,generation] {
-        if(generation!=playGeneration.load()) return;
+    const auto generation=beginSamplePreview(firstTakePreviewSlot+id-1);
+    if(!generation) return true;
+    pool.addJob([this,id,file,generation=*generation] {
+        if(generation!=samplePreviewGeneration.load()) return;
         WavAudioFormat wav;
         auto stream=file.createInputStream();
         std::unique_ptr<AudioFormatReader> reader(stream?wav.createReaderFor(stream.release(),true):nullptr);
         if(reader && reader->numChannels==2 && std::isfinite(reader->sampleRate) && reader->sampleRate>0 &&
            reader->lengthInSamples>0 && reader->lengthInSamples<=std::numeric_limits<int>::max()) {
             const int length=int(reader->lengthInSamples);
-            auto clip=std::make_shared<Clip>();
-            clip->sync=false;
-            clip->playGeneration=generation;
-            // Leave the clip ID at zero so auditioning does not animate the table or lane.
-            clip->take.rate=reader->sampleRate;
-            clip->take.left.resize(size_t(length));
-            clip->take.right.resize(size_t(length));
-            float* channels[]{clip->take.left.data(),clip->take.right.data()};
+            auto sample=std::make_shared<Sample>();
+            sample->rate=reader->sampleRate;
+            sample->left.resize(size_t(length));
+            sample->right.resize(size_t(length));
+            float* channels[]{sample->left.data(),sample->right.data()};
             if(reader->read(channels,2,0,length)) {
-                publishPlayback(std::move(clip),id);
+                publishSamplePreview(generation,std::move(sample));
                 return;
             }
         }
         auto message="Could not preview Take "+String(id).paddedLeft('0',2)+".";
         const ScopedLock metadataLock(meta);
         const SpinLock::ScopedLockType audioLock(audioGate);
-        if(generation==playGeneration.load()) {
-            previewTake.store(0);
+        if(generation==samplePreviewGeneration.load()) {
+            previewSample.store(-1);
             error=std::move(message);
         }
     });
     return true;
+}
+int Processor::previewingTake() const {
+    const auto slot=previewSample.load();
+    return slot>=firstTakePreviewSlot?slot-firstTakePreviewSlot+1:0;
+}
+int Processor::takePreviewPosition() {
+    const SpinLock::ScopedLockType lock(audioGate);
+    return previewingTake() && samplePreview?int(samplePreviewCursor):-1;
 }
 void Processor::toggleMaterialPreview(int material) {
     if(material>=0 && material<types) toggleSamplePreview(material);
@@ -639,13 +752,16 @@ void Processor::toggleSamplePreview(int slot) {
         if(!sample && slot>=types) {
             auto voice=renderDrumVoice(kit,slot-types,rate);
             sample=std::make_shared<Sample>(Sample{rate,std::move(voice.left),std::move(voice.right)});
-        } else if(!sample && variant<factorySampleCount) {
-            const auto material=size_t(slot);
-            const auto voice=size_t(variant>=0?variant:laneVariant(tone,slot));
-            sample=factoryVoice(bank,&synthBank,&textureBank,material,voice,palette);
-            if(palette==3 && blend>0. && sample) {
-                const auto& layer=(laneUsesSynthLayer(tone,material)?synthBank:textureBank)[material][voice];
-                if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
+        } else if(slot<types) {
+            const auto choice=rackSampleChoice(variant,sample);
+            if(choice.source==RackSampleSource::factory) {
+                const auto material=size_t(slot);
+                const auto voice=size_t(choice.variant>=0?choice.variant:laneVariant(tone,slot));
+                sample=factoryVoice(bank,&synthBank,&textureBank,material,voice,palette);
+                if(palette==3 && blend>0. && sample) {
+                    const auto& layer=(laneUsesSynthLayer(tone,material)?synthBank:textureBank)[material][voice];
+                    if(layer) sample=std::make_shared<Sample>(hybridVoice(*sample,*layer,blend));
+                }
             }
         }
         publishSamplePreview(generation,std::move(sample));
@@ -662,7 +778,8 @@ void Processor::toggleBreakPreview() {
     const auto generation=beginSamplePreview(breakPreviewSlot);
     if(!generation) return;
     if(p.sync) {
-        if(const auto playing=runningLane();playing && playing->sync) p.bpm=p.glitch.bpm=playing->take.laneBpm;
+        if(const auto playing=runningLane();playing && playing->sync && tempo()<=0.)
+            p.bpm=p.glitch.bpm=playing->take.laneBpm;
     }
     const auto rate=std::clamp(hostRate.load(),8000.,192000.);
     pool.addJob([this,p,rate,epoch,generation=*generation]() mutable {
@@ -678,8 +795,7 @@ void Processor::toggleBreakPreview() {
         }
         if(!audio && !rack) {
             p.seed=uint32_t(Random::getSystemRandom().nextInt());
-            const auto audible=laneAudibility(p.lane).materials;
-            rack=generateRackBreak(p,materials,rate,audible?audible:allLaneMaterials,epoch);
+            rack=generateRackBreak(p,materials,rate,allLaneMaterials,epoch);
         }
         const bool fromTake=bool(audio);
         const auto impactStart=rack?rack->impactStart():size_t(0);
@@ -719,41 +835,107 @@ Ref Processor::breakTakeAudio() const {
     const ScopedLock lock(meta);
     return breakTake.audio;
 }
+BreakWave Processor::breakTakeWaveform() const {
+    const ScopedLock lock(meta);
+    return breakTakeWave;
+}
 BreakWave Processor::breakRackWave(bool fromImpact) const {
     const ScopedLock lock(meta);
     if(!breakRack.rack) return {};
     return fromImpact?breakRack.rack->impactWave:breakRack.rack->fullWave;
 }
 bool Processor::setBreakTake(int captureId) {
-    SampleAssignment selected;
-    if(captureId>0) {
-        File file;
-        {
-            const ScopedLock lock(meta);
+    PreparedBreakTake prepared;
+    File file;
+    uint64_t epoch;
+    {
+        const ScopedLock lock(meta);
+        if(captureId>0) {
             const auto capture=std::find_if(captures.begin(),captures.end(),[captureId](const Capture& item){return item.id==captureId;});
             if(capture==captures.end()) return false;
             file=capture->exportFile(true);
         }
-        auto sample=readSampleFile(file,breakTakeSeconds,maxTakeRate);
-        if(!sample || !sample->audio) {
-            const ScopedLock lock(meta);error="Could not read the selected Break Take.";
-            return false;
-        }
-        selected=std::move(*sample);
-        selected.name="Take "+String(captureId).paddedLeft('0',2);
+        invalidateBreakImport();
+        epoch=breakSourceEpoch;
     }
+    if(captureId>0) prepared=readCapturedBreakTake(file,captureId);
+    SampleAssignment retired;
     {
         const ScopedLock lock(meta);
-        breakTake=std::move(selected);breakTakeId=captureId;breakRack={};++breakSourceEpoch;error.clear();
-        laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+        if(epoch!=breakSourceEpoch || breakImport) return false;
+        if(prepared.error.isNotEmpty()) {error=std::move(prepared.error);return false;}
+        if(!canEmbedBreakTake(prepared.sample,imported)) {error=breakTakeStorageError;return false;}
+        retired=installBreakTake(std::move(prepared.sample),prepared.wave,captureId);
     }
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     return true;
+}
+void Processor::invalidateBreakImport() {
+    if(breakImport) breakImport->cancelled.store(true);
+    breakImport.reset();
+}
+SampleAssignment Processor::installBreakTake(SampleAssignment selected,BreakWave wave,int captureId) {
+    auto retired=std::move(breakTake);
+    breakTake=std::move(selected);breakTakeWave=wave;breakTakeId=captureId;
+    breakRack={};++breakSourceEpoch;error.clear();
+    laneEditRevision.fetch_add(1,std::memory_order_relaxed);
+    return retired;
+}
+uint64_t Processor::requestBreakTakeImport(int captureId) {
+    if(captureId<=0) return 0;
+    File file;
+    std::shared_ptr<BreakImport> request;
+    {
+        const ScopedLock lock(meta);
+        invalidateBreakImport();
+        const auto capture=std::find_if(captures.begin(),captures.end(),[captureId](const Capture& item){return item.id==captureId;});
+        if(capture==captures.end()) {error="The selected Break Take is no longer available.";return 0;}
+        file=capture->exportFile(true);
+        request=std::make_shared<BreakImport>();
+        request->ticket=++nextBreakImport;
+        request->sourceEpoch=breakSourceEpoch;
+        request->captureId=captureId;
+        breakImport=request;
+    }
+    // Separate from rendering: a long WAV must not hold up live lane edits. The worker
+    // retains only its own result and never calls back into the processor or editor.
+    breakImportPool.addJob([file,request] {
+        auto cancelled=[&]{return request->cancelled.load(std::memory_order_relaxed);};
+        if(cancelled()) return;
+        auto prepared=readCapturedBreakTake(file,request->captureId,cancelled);
+        if(cancelled()) return;
+        request->sample=std::move(prepared.sample);
+        request->wave=prepared.wave;
+        request->error=std::move(prepared.error);
+        request->ready.store(true,std::memory_order_release);
+    });
+    return request->ticket;
+}
+Processor::BreakImportStatus Processor::pollBreakTakeImport(uint64_t ticket) {
+    std::shared_ptr<BreakImport> request;
+    SampleAssignment retired;
+    {
+        const ScopedLock lock(meta);
+        if(!breakImport || breakImport->ticket!=ticket) return BreakImportStatus::inactive;
+        if(breakImport->sourceEpoch!=breakSourceEpoch) {invalidateBreakImport();return BreakImportStatus::inactive;}
+        if(!breakImport->ready.load(std::memory_order_acquire)) return BreakImportStatus::loading;
+        request=std::move(breakImport);
+        if(request->error.isNotEmpty()) {error=std::move(request->error);return BreakImportStatus::failed;}
+        if(!canEmbedBreakTake(request->sample,imported)) {error=breakTakeStorageError;return BreakImportStatus::failed;}
+        retired=installBreakTake(std::move(request->sample),request->wave,request->captureId);
+    }
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    return BreakImportStatus::applied;
+}
+void Processor::cancelBreakTakeImport(uint64_t ticket) {
+    const ScopedLock lock(meta);
+    if(breakImport && breakImport->ticket==ticket) invalidateBreakImport();
 }
 void Processor::clearGeneratedBreak() {
     bool hadRack;
     {
         const ScopedLock lock(meta);
+        invalidateBreakImport();
         hadRack=bool(breakRack.rack);
         breakRack={};++breakSourceEpoch;
         if(hadRack) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
@@ -786,15 +968,15 @@ bool Processor::regenerateBreakRack() {
         const ScopedLock lock(meta);
         p=params();
         if(!p.lane.enabled || !p.lane.hasBreak() || breakTake.audio || busy.exchange(true)) return false;
+        invalidateBreakImport();
         epoch=++breakSourceEpoch;
         p.seed=uint32_t(Random::getSystemRandom().nextInt());
         if(breakRack.rack && p.seed==breakRack.rack->recipe.seed) ++p.seed;
         custom=selectedMaterialAudio(p);
     }
     const auto rate=std::clamp(hostRate.load(),8000.,192000.);
-    const auto audible=laneAudibility(p.lane).materials;
-    pool.addJob([this,p,custom,rate,epoch,audible] {
-        auto generated=renderStoredRackBreak(p,custom,rate,audible?audible:allLaneMaterials);
+    pool.addJob([this,p,custom,rate,epoch] {
+        auto generated=renderStoredRackBreak(p,custom,rate,allLaneMaterials);
         {
             const ScopedLock lock(meta);
             if(epoch==breakSourceEpoch) {
@@ -817,26 +999,38 @@ Custom Processor::selectedMaterialAudio(Params& p) const {
     for(size_t i=0;i<custom.size();++i) {
         const auto& row=imported.materials[i];
         if(row.selected>=0) custom[i]=row.samples[size_t(row.selected)].audio;
-        p.materialVariants[i]=row.selected<factorySampleCount?row.selected:-1;
+        p.materialSlots[i]=row.selected;
     }
     return custom;
 }
+Processor::RenderSources Processor::snapshotRenderSources(Params& p) const {
+    RenderSources sources;
+    sources.materials=selectedMaterialAudio(p);
+    for(size_t i=0;i<sources.drums.size();++i) sources.drums[i]=imported.drums[i].audio;
+    sources.breakAudio=breakTake.audio;
+    sources.rack=breakRack.rack;
+    return sources;
+}
 Take Processor::renderTake(Params p,double rate,const Scene* locked,uint64_t sourceEpoch) {
-    Custom materials;
-    DrumSamples drums;
-    Ref breakAudio;
-    std::shared_ptr<const RackBreak> rack;
+    RenderSources sources;
     {
         const ScopedLock lock(meta);
-        materials=selectedMaterialAudio(p);
-        for(size_t i=0;i<drums.size();++i) drums[i]=imported.drums[i].audio;
-        breakAudio=breakTake.audio;
-        rack=breakRack.rack;
+        sources=snapshotRenderSources(p);
     }
+    return renderWithSources(p,rate,std::move(sources),locked,sourceEpoch);
+}
+Take Processor::renderWithSources(Params p,double rate,RenderSources sources,const Scene* locked,uint64_t sourceEpoch) {
     const auto audible=laneAudibility(p.lane);
-    if(p.lane.enabled && p.lane.playsBreak() && audible.materials && !breakAudio && !rack)
-        rack=generateRackBreak(p,materials,rate,audible.materials,sourceEpoch);
-    return render(p,bank,materials,rate,locked,&synthBank,&textureBank,drums,breakAudio.get(),rack.get());
+    if(p.lane.enabled && audible.breakClip && !sources.breakAudio && !sources.rack) {
+        // A queued job may have printed this same source since the save was clicked.
+        {
+            const ScopedLock lock(meta);
+            if(sourceEpoch==breakSourceEpoch) sources.rack=breakRack.rack;
+        }
+        if(!sources.rack) sources.rack=generateRackBreak(p,sources.materials,rate,allLaneMaterials,sourceEpoch);
+    }
+    return render(p,bank,sources.materials,rate,locked,&synthBank,&textureBank,sources.drums,
+                  sources.breakAudio.get(),sources.rack.get());
 }
 void Processor::set(StringRef id,float v) {
     if(auto* param=state.getParameter(id)) {
@@ -864,7 +1058,7 @@ bool Processor::resetFreeTable() {
     if(stepLaneEnabled->load()>.5f || busy.load()) return false;
     {
         const SpinLock::ScopedLockType lock(audioGate);
-        if(next && next->id>0 && !next->loopSamples && previewTake.load()==0)
+        if(next && next->id>0 && !next->loopSamples)
             playGeneration.fetch_add(1);
     }
     {
@@ -888,13 +1082,16 @@ Params Processor::params() const {
     const auto shared=[&](const char* id){return independent?get(freeTableParameterId(id)):get(id);};
     p.angle=get("angle");p.power=get("power");p.speed=shared("speed");p.elasticity=shared("elastic");
     p.pitch=shared("pitch");p.volume=shared("volume");p.dark=shared("dark");p.sync=shared("sync")>.5;
-    p.shuffle=shared("shuffle")>.5; p.bpm=tempo()>0?tempo():shared("bpm");
+    const auto host=tempo();
+    p.shuffle=shared("shuffle")>.5; p.bpm=host>0?host:shared("bpm");
     auto& fx=p.glitch;
     fx.bypassed=get(p.lane.enabled?kLaneFxBypass:kFreeFxBypass)>.5;
     fx.stutter=shared("stutter")>.5;fx.reverse=shared("reverse")>.5;fx.crush=shared("crush")>.5;fx.ring=shared("ring")>.5;
     fx.mix=shared("fxmix");fx.chance=shared("chance");fx.repeats=int(shared("repeats"));fx.step=int(shared("fxstep"));
     fx.reverseLead=shared("revstyle")>.5;fx.crushAmount=shared("crushamt");fx.ringHz=shared("ringhz");fx.bpm=p.sync?p.bpm:shared("bpm");
     p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(shared("balls"));p.rack.mode=int(shared("couple"));
+    p.rack.railPockets=p.rack.enabled&&!p.lane.enabled;
+    p.rack.pocketSound=p.rack.railPockets&&get(kPocketSound)>.5;
     for(int i=0;i<rackBallLimit;++i) p.rack.ballMaterials[size_t(i)]=int(shared(kRackBallMaterialIds[i]));
     p.rack.depth=shared("coupleamt");p.rack.friction=shared("friction");
     for(size_t i=0;i<p.targets.size();++i) {
@@ -1010,7 +1207,8 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
         const ScopedLock lock(meta);
         laneUndo.reset();
         hadTake=breakTake.audio||breakRack.rack;
-        breakTake={};breakTakeId=0;breakRack={};++breakSourceEpoch;
+        invalidateBreakImport();
+        breakTake={};breakTakeWave={};breakTakeId=0;breakRack={};++breakSourceEpoch;
         if(hadTake) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
     if(hadTake) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -1049,7 +1247,8 @@ bool Processor::loadLanePreset(const String& xml) {
         const auto* assets=tree->getChildByName(sampleAssetsTag);
         if(!assets || !(samples=readSamples(*assets))) return false;
     }
-    auto take=readBreakTake(*tree);
+    BreakWave takeWave;
+    auto take=readBreakTake(*tree,takeWave);
     auto rack=readRackBreak(*tree);
     if(!take || !rack || (take->audio && rack->rack)) return false;
     std::vector<std::pair<const char*,float>> edits;
@@ -1107,7 +1306,8 @@ bool Processor::loadLanePreset(const String& xml) {
         laneUndo.reset();
         sourceChanged=bool(samples)||breakTake.audio||take->audio||breakRack.rack||rack->rack;
         if(samples) imported=std::move(*samples);
-        breakTake=std::move(*take);breakTakeId=0;
+        invalidateBreakImport();
+        breakTake=std::move(*take);breakTakeWave=takeWave;breakTakeId=0;
         breakRack=std::move(*rack);++breakSourceEpoch;
         if(sourceChanged) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
@@ -1323,7 +1523,7 @@ bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
     Params p;
     uint64_t sourceEpoch;
     {ScopedLock lock(meta);p=params();sourceEpoch=breakSourceEpoch;}
-    if(previous && previous->sync && p.sync) {
+    if(previous && previous->sync && p.sync && tempo()<=0.) {
         p.bpm=p.glitch.bpm=previous->take.laneBpm;
     }
     p.seed=laneSeed(p.lane,seed);
@@ -1338,7 +1538,7 @@ bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
             const bool didRender=clip->loopSamples && (!clip->take.left.empty() || replace || hasProgrammedLane(p.lane));
             const ScopedLock lock(meta);
             // An explicit transport or preset action queued behind a refresh takes precedence.
-            if(didRender && (!refresh || !busy.load()) && publishPlayback(clip,0,replace)) {
+            if(didRender && (!refresh || !busy.load()) && publishPlayback(clip,replace)) {
                 lastClip=clip;
                 error.clear();
             } else if(!didRender && generation==playGeneration.load()) error=emptyLaneError;
@@ -1350,7 +1550,13 @@ bool Processor::queueLanePlayback(uint32_t seed,LaneRender request) {
 Capture Processor::writeCapture(const Take& take,int sourceClip) {
     const int id=captureSerial+1;
     const auto base="Fun Billiards Take "+String(id).paddedLeft('0',3);
-    const auto write=[&](const File& file,size_t offset) -> File {
+    const auto sourceFrames=take.left.size();
+    // A short, bounded Break can be the only audible part of a Lane take. Keep its
+    // whole grid for alignment without touching the playback render or cutting natural tails.
+    const auto gridFrames=take.lane.enabled?
+        size_t(std::llround(take.scene.stop*take.rate)):size_t(0);
+    const auto padFrames=std::max(gridFrames,sourceFrames)-sourceFrames;
+    const auto write=[&](const File& file,size_t offset,size_t padding) -> File {
         WavAudioFormat wav;
         std::unique_ptr<OutputStream> stream=file.createOutputStream();
         if(!stream) return {};
@@ -1358,31 +1564,55 @@ Capture Processor::writeCapture(const Take& take,int sourceClip) {
         if(!writer) {stream.reset();file.deleteFile();return {};}
         stream.release();
         const float* channels[]{take.left.data()+offset,take.right.data()+offset};
-        const bool ok=writer->writeFromFloatArrays(channels,2,int(take.left.size()-offset));
+        bool ok=writer->writeFromFloatArrays(channels,2,int(sourceFrames-offset));
+        if(ok && padding) {
+            constexpr std::array<float,4096> silence{};
+            const float* zeros[]{silence.data(),silence.data()};
+            while(ok && padding) {
+                const auto block=std::min(padding,silence.size());
+                ok=writer->writeFromFloatArrays(zeros,2,int(block));
+                padding-=block;
+            }
+        }
         writer.reset();
         if(!ok || file.getSize()<45) {file.deleteFile();return {};}
         return file;
     };
     const auto offset=captureStart(take,true);
-    const auto file=write(session.getChildFile(base+".wav"),0);
+    const auto file=write(session.getChildFile(base+".wav"),0,padFrames);
     if(file==File{}) return {};
-    const auto trimmed=offset>0?write(session.getChildFile(base+" - Trim.wav"),offset):file;
+    const auto trimmed=offset>0 || padFrames>0?write(session.getChildFile(base+" - Trim.wav"),offset,0):file;
     if(trimmed==File{}) {file.deleteFile();return {};}
     ++captureSerial;
-    return {file,id,int(take.audibleHits),double(take.left.size())/take.rate,take.wave,trimmed,
-            double(offset)/take.rate,sourceClip};
+    return {file,id,int(take.audibleHits),double(sourceFrames+padFrames)/take.rate,take.wave,trimmed,
+            double(offset)/take.rate,sourceClip,double(padFrames)/take.rate};
 }
 bool Processor::saveLane() {
     Params p;
     uint64_t sourceEpoch;
-    {ScopedLock lock(meta);p=params();sourceEpoch=breakSourceEpoch;}
-    if(!p.lane.enabled || busy.exchange(true)) return false;
-    const auto source=runningLane();
-    if(!source) p.seed=laneSeed(p.lane,0);
+    RenderSources sources;
+    if(stepLaneEnabled->load()<=.5f || busy.exchange(true)) return false;
+    auto source=runningLane();
+    {
+        const ScopedLock lock(meta);
+        const auto revision=laneEditRevision.load(std::memory_order_relaxed);
+        p=params();sourceEpoch=breakSourceEpoch;
+        if(!p.lane.enabled) {busy.store(false);return false;}
+        const auto host=tempo();
+        if(p.sync && source && source->sync && host<=0.)
+            p.bpm=p.glitch.bpm=source->take.laneBpm;
+        const auto bpm=std::clamp(p.sync?p.bpm:p.glitch.bpm,30.,320.);
+        if(!source || source->laneRevision!=revision || source->sync!=p.sync ||
+           std::abs(source->take.laneBpm-bpm)>=hostTempoThreshold) {
+            source.reset();
+            p.seed=laneSeed(p.lane,0);
+            sources=snapshotRenderSources(p);
+        }
+    }
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
-    pool.addJob([this,p,sr,source,sourceEpoch] {
+    pool.addJob([this,p,sr,source,sourceEpoch,sources=std::move(sources)]() mutable {
         Take rendered;
-        if(!source) rendered=renderTake(p,sr,nullptr,sourceEpoch);
+        if(!source) rendered=renderWithSources(p,sr,std::move(sources),nullptr,sourceEpoch);
         const auto& take=source?source->take:rendered;
         const auto capture=take.left.empty()?Capture{}:writeCapture(take,source?source->id:0);
         {
@@ -1415,7 +1645,7 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
             // Retry weak shots that stop before making contact.
             for(int i=0;i<3;++i) {
                 auto scene=traceBreak(p);
-                if(!scene.hits.empty() || scene.called>=0) {
+                if(!scene.hits.empty() || scene.called>=0 || scene.lastRailPocketTime()>=0.) {
                     rolledScene=std::make_shared<Scene>(std::move(scene));break;
                 }
                 draw();
@@ -1428,14 +1658,18 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
         auto c=std::make_shared<Clip>();
         c->take=renderTake(p,sr,locked?&locked->take.scene:rolledScene.get());
         c->id=++serial;c->sync=p.sync;c->playGeneration=requestedGeneration;
-        auto capture=c->take.left.empty()?Capture{}:writeCapture(c->take,c->id);
+        const auto lastPocket=c->take.scene.lastRailPocketTime();
+        if(lastPocket>=0.)
+            c->visualFrames=size_t(std::ceil((pocketPlaybackTime(c->take,lastPocket)+railPocketSinkSeconds+.04)*sr));
+        const bool hasAudio=!c->take.left.empty();
+        auto capture=hasAudio?writeCapture(c->take,c->id):Capture{};
         c->file=capture.file;
         {
             const ScopedLock lock(meta);
-            if(c->take.left.empty()) {
+            if(!hasAudio && c->visualFrames==0) {
                 error="No impact. Try more force, speed, or a different angle.";
             } else {
-                error=capture.file==File{}?captureError:String{};
+                error=hasAudio && capture.file==File{}?captureError:String{};
                 publishPlayback(c);
                 lastClip=c;
                 if(capture.file!=File{}) captures.push_back(std::move(capture));
@@ -1462,6 +1696,9 @@ void Processor::loadMaterialSample(int material,int slot,const File& file) {
                                              [](const auto& item){return !item.audio;});
                 if(free==row.samples.end()) {error="Sample row full. Choose a slot to replace.";return;}
                 slot=int(free-row.samples.begin());
+            }
+            if(!canEmbedBreakTake(breakTake,imported,&row.samples[size_t(slot)],&*sample)) {
+                error=breakTakeStorageError;return;
             }
             row.samples[size_t(slot)]=std::move(*sample);
             row.selected=slot;
@@ -1497,6 +1734,9 @@ void Processor::loadDrumSample(int row,File file) {
             error="Could not read "+file.getFileName()+".";
             return;
         }
+        if(!canEmbedBreakTake(breakTake,imported,&imported.drums[size_t(row)],&*sample)) {
+            error=breakTakeStorageError;return;
+        }
         imported.drums[size_t(row)]=std::move(*sample);
         error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
@@ -1505,13 +1745,26 @@ void Processor::loadDrumSample(int row,File file) {
 }
 void Processor::prepareToPlay(double sr,int) {
     hostRate.store(sr);
+    hostBpm.store(0.);
     releaseResources();
 }
 void Processor::releaseResources() {
     const SpinLock::ScopedLockType l(audioGate);
-    if(previewTake.exchange(0)!=0) playGeneration.fetch_add(1);
-    if(previewSample.exchange(-1)>=0) samplePreviewGeneration.fetch_add(1);
-    active=nullptr;playPending=false;queued=false;fadeRemaining=0;playedSamples.store(-1);
+    // A worker may still be rendering a shot, lane or audition that has not
+    // been published yet. Invalidate those playback requests even if the
+    // current preview markers are already clear. The capture job can still
+    // finish writing its take; only publication to the transport is stale.
+    playGeneration.fetch_add(1);
+    samplePreviewGeneration.fetch_add(1);
+    previewSample.store(-1);
+    active=nullptr;
+    playPending=false;
+    queued=false;
+    fadeRemaining=0;
+    laneTempoPhaseDelta=0.;
+    laneHostClock={};
+    audibleClip.store(0);
+    playedSamples.store(-1);
 }
 bool Processor::isBusesLayoutSupported(const BusesLayout& l) const {
     return l.getMainOutputChannelSet()==AudioChannelSet::stereo() || l.getMainOutputChannelSet()==AudioChannelSet::mono();
@@ -1526,7 +1779,7 @@ struct PlaybackAudio {
     PlaybackAudio(const Clip& clip,double rate)
         : left(clip.loopAudio[0].empty()?clip.take.left:clip.loopAudio[0]),
           right(clip.loopAudio[1].empty()?clip.take.right:clip.loopAudio[1]),
-          loop(clip.loopSamples),frames(std::max(left.size(),loop)),increment(clip.take.rate/rate) {}
+          loop(clip.loopSamples),frames(std::max({left.size(),loop,clip.visualFrames})),increment(clip.take.rate/rate) {}
 
     StereoFrame read(double& cursor) const {
         if(loop && cursor>=double(frames))
@@ -1537,6 +1790,16 @@ struct PlaybackAudio {
         if(frame>=left.size()) return {}; // Silence between the end of a Relay and its next grid start.
         const auto following=frame+1<frames?frame+1:loop?frames-loop:frame;
         return {interpolateFrame(left,frame,following,fraction),interpolateFrame(right,frame,following,fraction)};
+    }
+
+    double seek(double elapsedFrames) const {
+        if(!std::isfinite(elapsedFrames)) return 0.;
+        const auto rounded=std::round(elapsedFrames);
+        if(std::abs(elapsedFrames-rounded)<1.e-6) elapsedFrames=rounded;
+        if(elapsedFrames>=0. && elapsedFrames<double(frames)) return elapsedFrames;
+        // Outside the initial build-up, read the matching position in the steady loop.
+        const auto phase=std::fmod(elapsedFrames,double(loop));
+        return double(frames-loop)+(phase<0.?phase+loop:phase);
     }
 
     const std::vector<float>& left;
@@ -1593,17 +1856,19 @@ bool Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sam
     if(current.cursor>=current.slice.frames) previewSample.store(-1);
     return true;
 }
-bool Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
+int Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
     const auto slot=previewSample.load();
-    if(slot<0 || !samplePreview) return false;
+    if(slot<0 || !samplePreview) return 0;
     const auto& sample=*samplePreview;
-    if(slot==breakPreviewSlot) return breakPreviewState && mixBreakPreview(buffer,rate,sample,*breakPreviewState);
+    if(slot==breakPreviewSlot)
+        return breakPreviewState && mixBreakPreview(buffer,rate,sample,*breakPreviewState)?buffer.getNumSamples():0;
     const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
     const auto frames=sample.left.size();
     const double increment=sample.rate/rate;
     auto* left=buffer.getWritePointer(0);
     auto* right=buffer.getNumChannels()>1?buffer.getWritePointer(1):nullptr;
-    for(int i=0;i<buffer.getNumSamples() && samplePreviewCursor<double(frames);++i,samplePreviewCursor+=increment) {
+    int i=0;
+    for(;i<buffer.getNumSamples() && samplePreviewCursor<double(frames);++i,samplePreviewCursor+=increment) {
         const auto frame=size_t(samplePreviewCursor);
         const auto fraction=float(samplePreviewCursor-double(frame));
         const auto following=std::min(frame+1,frames-1);
@@ -1613,17 +1878,18 @@ bool Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
         if(right) right[i]=y;
     }
     if(samplePreviewCursor>=double(frames)) previewSample.store(-1);
-    return false;
+    return slot>=firstTakePreviewSlot?i:0;
 }
 void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     ScopedNoDenormals denormals;
     b.clear();
     if(b.getNumChannels()==0) return;
     double bpm=0, ppq=0, barBeats=4., barStart=0.;
-    bool timing=false;
+    bool timing=false, hostStopped=false;
     if(auto* h=getPlayHead()) if(auto pos=h->getPosition()) {
+        hostStopped=!pos->getIsPlaying();
         if(auto t=pos->getBpm(); t && std::isfinite(*t) && *t>0) bpm=*t;
-        if(auto q=pos->getPpqPosition(); q && std::isfinite(*q) && bpm>0 && pos->getIsPlaying()) {
+        if(auto q=pos->getPpqPosition(); q && std::isfinite(*q) && bpm>0 && !hostStopped) {
             ppq=*q; timing=true;
             if(auto sig=pos->getTimeSignature(); sig && sig->numerator>0 && sig->denominator>0)
                 barBeats=4.*sig->numerator/sig->denominator;
@@ -1635,13 +1901,13 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
     const SpinLock::ScopedTryLockType l(audioGate);
     if(!l.isLocked()) return;
     const auto rate=hostRate.load();
-    const bool soloBreak=mixSamplePreview(b,rate);
+    const int soloPreviewSamples=mixSamplePreview(b,rate);
     const auto generation=playGeneration.load();
     const auto canPlay=[&](const Clip& clip) {
         return clip.playGeneration==generation && (!clip.loopSamples || stepLaneEnabled->load()>.5f);
     };
     if(active && !canPlay(*active)) {
-        active=nullptr;queued=false;fadeRemaining=0;playedSamples.store(-1);
+        active=nullptr;queued=false;fadeRemaining=0;laneTempoPhaseDelta=0.;laneHostClock={};playedSamples.store(-1);
     }
     auto schedule=[&]{
         if(active->take.lane.enabled) return laneLaunch(ppq);
@@ -1653,23 +1919,60 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
         if(canPlay(*next)) {
             active=next.get();cursor=0;queued=active->sync && timing;
             boundary=queued?schedule():-1;previousPpq=ppq;queuedTempo=bpm;
+            laneHostClock.nextPpq=ppq;
             audibleClip.store(active->id);playedSamples.store(queued?-2:0);
         }
     }
     if(!active) return;
+    const bool syncLane=active->loopSamples && active->sync;
+    const auto hostBeatPerSample=bpm/(60.*rate);
+    auto& clock=laneHostClock;
+    const auto hostMoved=[&] {
+        return clock.needsSeek || std::abs(ppq-clock.nextPpq)>std::max(1.e-6,2.*hostBeatPerSample);
+    };
     int startIndex=0;
+    bool launchedOnHost=false;
     if(queued) {
+        // A pending host launch must not turn into an audition when transport stops.
+        if(syncLane && !timing) {clock.needsSeek=true;return;}
         if(timing) {
-            const double blockBeats=b.getNumSamples()*bpm/(60.*rate);
-            if(ppq+1.e-7<previousPpq || ppq-previousPpq>std::max(.20,blockBeats*5.) ||
+            const double blockBeats=b.getNumSamples()*hostBeatPerSample;
+            if(syncLane?hostMoved():ppq+1.e-7<previousPpq || ppq-previousPpq>std::max(.20,blockBeats*5.) ||
               (active->take.anchor>0. && std::abs(bpm-queuedTempo)>.001)) boundary=schedule();
+            clock.needsSeek=false;
+            clock.nextPpq=ppq+blockBeats;
             previousPpq=ppq;queuedTempo=bpm;
             startIndex=int(std::clamp(std::llround((boundary-ppq)*60.*rate/bpm),0LL,static_cast<long long>(b.getNumSamples())));
             if(startIndex==b.getNumSamples()) return;
+            launchedOnHost=syncLane;
         }
         queued=false;
     }
     const PlaybackAudio audio(*active,rate);
+    if(syncLane) {
+        clock.paused=hostStopped && clock.tracking;
+        if(timing) {
+            const auto framesPerBeat=active->take.rate*60./active->take.laneBpm;
+            if(launchedOnHost || !clock.tracking) {
+                // A queued launch starts on the requested grid. An existing free
+                // audition (or newly enabled Sync) can join without losing its phase.
+                clock.originPpq=launchedOnHost?boundary:ppq-cursor/framesPerBeat;
+                clock.tracking=true;
+            } else if(hostMoved()) {
+                cursor=audio.seek((ppq-clock.originPpq)*framesPerBeat);
+                laneTempoPhaseDelta=0.;
+                fadeRemaining=0; // Do not mix audio from the old DAW position.
+            }
+            clock.needsSeek=false;
+            clock.nextPpq=ppq+b.getNumSamples()*hostBeatPerSample;
+            const auto delta=std::clamp(bpm,30.,320.)-active->take.laneBpm;
+            if(std::abs(delta)>=hostTempoThreshold)
+                laneTempoPhaseDelta+=(b.getNumSamples()-startIndex)*delta/(60.*rate);
+        } else if(clock.tracking) {
+            clock.needsSeek=true;
+            if(hostStopped) return; // Leave the phase visible, but do not advance or sound.
+        }
+    }
     std::optional<PlaybackAudio> fade;
     if(fadeRemaining>0) fade.emplace(*fadingLane,rate);
     auto* left=b.getWritePointer(0);
@@ -1683,13 +1986,12 @@ void Processor::processBlock(AudioBuffer<float>& b,MidiBuffer&) {
             frame.left=old.left+(frame.left-old.left)*wet;
             frame.right=old.right+(frame.right-old.right)*wet;
         }
-        if(!soloBreak) {
+        if(i>=soloPreviewSamples) {
             left[i]=mixSaturated(left[i],right?frame.left:(frame.left+frame.right)*.5f);
             if(right) right[i]=mixSaturated(right[i],frame.right);
         }
     }
     if(!audio.loop && cursor>=double(audio.frames)) {
-        if(active->id==0) previewTake.store(0);
         active=nullptr;playedSamples.store(-1);
     } else playedSamples.store(audio.loop?int(size_t(cursor)%audio.loop):int(cursor));
 }
@@ -1708,7 +2010,8 @@ void Processor::getStateInformation(MemoryBlock& m) {
 void Processor::setStateInformation(const void* b,int n) {
     if(n<=0 || n>maxPresetBytes) return;
     if(auto xml=getXmlFromBinary(b,n)) if(xml->hasTagName(state.state.getType())) {
-        auto take=readBreakTake(*xml);
+        BreakWave takeWave;
+        auto take=readBreakTake(*xml,takeWave);
         auto rack=readRackBreak(*xml);
         if(!take || !rack || (take->audio && rack->rack)) {
             const ScopedLock lock(meta);error="Could not restore the embedded Break audio.";
@@ -1781,7 +2084,8 @@ void Processor::setStateInformation(const void* b,int n) {
         {
             const ScopedLock lock(meta);
             imported=std::move(samples);
-            breakTake=std::move(*take);breakTakeId=0;
+            invalidateBreakImport();
+            breakTake=std::move(*take);breakTakeWave=takeWave;breakTakeId=0;
             breakRack=std::move(*rack);++breakSourceEpoch;
             laneUndo.reset();
             error=std::move(sampleError);

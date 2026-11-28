@@ -114,6 +114,20 @@ int main() {
         last=h.t;
     }
     auto add=rb::render(billiards,bank,{},48000);
+    auto normalPockets=billiards;
+    normalPockets.sync=false;normalPockets.rack.railPockets=true;normalPockets.rack.balls=15;
+    normalPockets.angle=-1;normalPockets.power=.94;normalPockets.speed=1.18;normalPockets.elasticity=.75;
+    const auto quietPots=rb::render(normalPockets,bank,{},48000);
+    check(quietPots.scene.lastRailPocketTime()>0. && quietPots.scene.pocketAt[0]<0 &&
+          !quietPots.scene.hasPocket && std::none_of(quietPots.scene.hits.begin(),quietPots.scene.hits.end(),
+              [](const rb::Hit& hit){return hit.capture;}),
+          "Regular pockets should pot object balls without triggering Capture Pocket");
+    normalPockets.rack.pocketSound=true;
+    const auto heardPots=rb::render(normalPockets,bank,{},48000);
+    const auto pots=std::count_if(heardPots.scene.pocketAt.begin(),heardPots.scene.pocketAt.end(),[](int slot){return slot>=0;});
+    check(heardPots.scene.pocketAt==quietPots.scene.pocketAt && heardPots.scene.gone==quietPots.scene.gone &&
+          heardPots.audibleHits==quietPots.audibleHits+size_t(pots) && heardPots.left!=quietPots.left,
+          "Pocket Sound should add only audible feedback to the same physics");
     std::vector<float> prev=add.left;
     for(int i=1;i<=3;++i) {
         billiards.rack.mode=i;
@@ -585,15 +599,18 @@ int main() {
         p.lane.drumMix.solo=false;p.lane.materialMix.solo=true;
         p.lane.handoff=5;
         const auto fullRelay=rb::render(p,bank,{},48000);
-        p.lane.materialMix.soloed=1u; // Glass
-        const auto glassRelay=rb::render(p,bank,{},48000);
-        check(fullRelay.breakScene && glassRelay.breakScene && glassRelay.drumHits==0 &&
-              fullRelay.breakScene->frames.size()==glassRelay.breakScene->frames.size() &&
-              glassRelay.breakScene->stop==fullRelay.breakScene->stop &&
-              std::all_of(glassRelay.breakScene->hits.begin(),glassRelay.breakScene->hits.end(),
-                  [](const auto& hit){return hit.material==0 && (hit.other<0 || hit.other==0);}),
-              "Material Solo should filter the Relay voices while preserving its physical path");
+        p.lane.materialMix.solo=false;
+        p.lane.materialMix.soloed=1u; // Glass only, not the printed Break.
+        const auto glassOnly=rb::render(p,bank,{},48000);
+        check(fullRelay.breakScene && !glassOnly.breakScene && glassOnly.drumHits==0 &&
+              glassOnly.scene.hits.size()==1 && glassOnly.scene.hits.front().material==0,
+              "A material solo must isolate that live row, not partially remix the printed Break");
+        p.lane.materialMix.solo=true;
+        const auto ballsSolo=rb::render(p,bank,{},48000);
+        check(ballsSolo.breakScene && ballsSolo.breakScene->hits.size()==fullRelay.breakScene->hits.size() &&
+              ballsSolo.drumHits==0,"The Balls group solo should include the independent Break audio");
 
     }
+#include "Round2Resample.inc"
     std::cout<<"PASS: 30 samples, 360 angles, sync, speed loss, decay, shuffle, custom stereo, determinism, four glitch modes, wet/odds bypass, timed repeats and tail, swept multi-ball dynamics, all cross modes, toys, fill duration, exact anchors, geometry lock, called outcomes, groove, selective tuning, all six rail sockets, 60 new stereo voices, palette bypass, hybrid attack, custom priority, reverse lead parity, effect markers and bounded intro, exact Step Lane, accents, rests, 8/16 and manual BPM\n";
 }

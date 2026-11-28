@@ -39,9 +39,26 @@ void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=
         PNGImageFormat format; check(format.writeImageToStream(screenshot,*stream),"Could not save screenshot");
     }
 }
+#include "LaneWorkflowRegression.inc"
+#include "EmptySlotRegression.inc"
+#include "LongBreakRegression.inc"
+#include "Round2TakePreview.inc"
+#include "Round2Export.inc"
+#include "Round2Lifecycle.inc"
+#include "Round2Transport.inc"
+#include "Round2BreakImport.inc"
 int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI setup;
+        checkLaneWorkflowRegressions();
+        verifyEmptySlotEngine();
+        verifyEmptySlotProcessor();
+        verifyLongBreakRegression();
+        verifyTakePreviewPreservesLane();
+        verifyRound2Export();
+        verifyRound2Lifecycle();
+        verifyRound2Transport();
+        verifyRound2BreakImport();
         using UpdateStatus=rb::UpdateCheck::Status;
         check(rb::UpdateCheck::parseRelease(200,String("{\"tag_name\":\"v")+JucePlugin_VersionString+"\"}").status==UpdateStatus::current &&
               rb::UpdateCheck::parseRelease(200,"{\"tag_name\":\"v99.2.1\"}").status==UpdateStatus::available &&
@@ -52,6 +69,34 @@ int main(int argc,char** argv) {
         const auto out=argc>1?File::getCurrentWorkingDirectory().getChildFile(argv[1]):File::getSpecialLocation(File::tempDirectory);
         out.createDirectory();
         File clipFile;
+        {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",0);p.set("sync",0);
+            p.set("angle",-112);p.set("power",.8f);
+            check(p.params().rack.railPockets && !p.params().rack.pocketSound && p.fire(false,22),
+                  "Moving Balls should start with silent rail pockets");
+            ready(p);
+            const auto scratch=p.latest();
+            check(scratch && scratch->take.scene.pocketAt[0]==0 && scratch->take.left.empty() &&
+                  scratch->visualFrames>size_t(scratch->take.scene.gone[0]*48000.) && p.takeCount()==0,
+                  "A clean silent scratch must still animate without creating a silent Take");
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;p.processBlock(buffer,midi);
+            check(p.playedSamples.load()==256 && buffer.getMagnitude(0,256)==0.f,
+                  "A pocket-only shot must advance visuals without audio");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto* pockets=dynamic_cast<TextButton*>(ed->findChildWithID("pockets-tab"));
+            auto* sound=dynamic_cast<ToggleButton*>(ed->findChildWithID("pocket-sound"));
+            check(pockets && sound,"Missing Free Table Pocket Sound controls");
+            pockets->onClick();
+            check(sound->isVisible() && !sound->getToggleState(),"Pocket Sound must be off in the Pockets panel");
+            sound->setToggleState(true,sendNotificationSync);
+            check(p.fire(false,22,true),"Could not replay the scratch with Pocket Sound");ready(p);
+            check(p.latest()->take.scene.pocketAt==scratch->take.scene.pocketAt &&
+                  p.latest()->take.audibleHits==1 && p.takeCount()==1,"A sounding pocket should be captured once");
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recall;recall.setStateInformation(state.getData(),int(state.getSize()));
+            check(recall.params().rack.pocketSound && recall.resetFreeTable() && !recall.params().rack.pocketSound,
+                  "Pocket Sound must persist in projects and reset to off");
+        }
         {
             rb::Processor p; Host h; p.setPlayHead(&h);p.prepareToPlay(48000.,256);
             p.set("steplane",0);p.set("breaktable",0);
@@ -1034,6 +1079,9 @@ int main(int argc,char** argv) {
             from->setSelectedId(5,sendNotificationSync);
             through->setSelectedId(9,sendNotificationSync);
             source->setSelectedItemIndex(1,sendNotificationSync);
+            for(int i=0;i<500 && p.breakTakeSelection().first!=capture.id;++i) {
+                Thread::sleep(10);Timer::callPendingTimersSynchronously();
+            }
             auto* regenerate=ed->findChildWithID("lane-break-regenerate");
             check(regenerate && regenerate->isVisible() && !regenerate->isEnabled() && !p.regenerateBreakRack(),
                   "A Take source must disable the random rack regeneration action");
@@ -1431,10 +1479,11 @@ int main(int argc,char** argv) {
                       "Preview icon did not show its active take");
                 for(int tries=0;tries<500;++tries) {
                     p.processBlock(buffer,midi);
-                    if(p.playedSamples.load()>=0) break;
+                    if(p.takePreviewPosition()>0) break;
                     Thread::sleep(2);
                 }
-                check(p.playedSamples.load()==256,"Take preview must start immediately while the host is off-grid");
+                check(p.takePreviewPosition()==256 && p.playedSamples.load()==-1,
+                      "Take preview must start immediately off-grid without moving the stopped lane");
                 for(int channel=0;channel<2;++channel)
                     check(std::equal(expected.getReadPointer(channel),expected.getReadPointer(channel)+256,buffer.getReadPointer(channel)),
                           "Take preview did not play the selected stereo WAV");

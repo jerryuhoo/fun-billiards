@@ -938,9 +938,14 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     rackTab.onClick=[this]{if(laneOn) setSampleRackExpanded(false);tab(laneOn?Panel::drums:Panel::rack);};
     impactTab.onClick=[this]{tab(Panel::impact);};fillTab.onClick=[this]{tab(Panel::fill);};
     playTab.onClick=[this]{tab(Panel::play);};
+    playTab.setComponentID("pockets-tab");
     laneFxTab.onClick=[this]{setSampleRackExpanded(false);tab(Panel::laneFx);};
     addChildComponent(callPocket);addChildComponent(keyMode);
     callAttach=std::make_unique<BAttach>(proc.state,"callpocket",callPocket);
+    pocketSound.setComponentID("pocket-sound");
+    pocketSound.setTooltip("Add a short sound when a ball drops into a regular pocket.");
+    addChildComponent(pocketSound);
+    pocketSoundAttach=std::make_unique<BAttach>(proc.state,kPocketSound,pocketSound);
     callPocket.setTooltip("Calls one pocket, enables the moving table, and gives a payoff only if hit");
     callPocket.onClick=[this]{if(callPocket.getToggleState()) proc.set("breaktable",1);};
     keyMode.setTooltip("Tune FM carriers and tonal grain tails, not sampled percussion transients");
@@ -1345,17 +1350,18 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         repaint();
     };
     breakSource.setComponentID("lane-break-source");breakSource.setTitle("Break audio source");
-    breakSource.setTooltip("Choose a random rack or reuse a Take from its first sound.");
+    breakSource.setTooltip("Use a rendered random rack or a Take from its first sound. Break uses its own mix; material mute and solo do not remix the file.");
     breakSource.onChange=[this]{
         const int id=breakSource.getSelectedId();
-        if(id==1 || id>=100) {
-            if(proc.setBreakTake(id==1?0:id-100)) {
-                const auto lane=proc.params().lane;
-                if(id>=100 && lane.breakEnd==0) proc.set("lanebreakend",float(lane.count()));
-                if(id>=100 && !lane.hasBreak())
-                    proc.set("lanehandoff",float(lane.count()/2+1));
-            }
+        if(id>=100) {
+            breakTakeImportTicket=proc.requestBreakTakeImport(id-100);
+            loadingBreakTakeId=breakTakeImportTicket?id-100:0;
+        } else if(id==1 || id==2) {
+            proc.cancelBreakTakeImport(breakTakeImportTicket);
+            breakTakeImportTicket=0;loadingBreakTakeId=0;
+            if(id==1) proc.setBreakTake(0);
         }
+        if(loadingBreakTakeId) {saveTake.setEnabled(false);saveLanePreset.setEnabled(false);}
         updateBreakControls(proc.params().lane);
         repaint();
     };
@@ -1539,8 +1545,11 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     };
     addMixButtons(laneGroupMix,kLaneGroupMixIds,"lane-group","Step Lane");
     addMixButtons(drumGroupMix,kDrumGroupMixIds,"drum-group","Drum Rack");
-    for(size_t i=0;i<materialMixer.size();++i)
+    for(size_t i=0;i<materialMixer.size();++i) {
         addMixButtons(materialMixer[i],kLaneMaterialMixIds[i],"lane-material-"+String(int(i)),names[i]);
+        materialMixer[i].mute.setTooltip("Mute live "+String(names[i])+" steps. The printed Break is unchanged.");
+        materialMixer[i].solo.setTooltip("Solo live "+String(names[i])+" steps. Use Balls Solo to include the Break.");
+    }
     for(size_t i=0;i<drumRowMixer.size();++i)
         addMixButtons(drumRowMixer[i],kDrumRowMixIds[i],"drum-row-"+String(int(i)),kDrumLabels[i]);
     clearDrumGrid.onClick=[this]{
@@ -1563,7 +1572,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     startTimerHz(35);
     timerCallback();
 }
-Editor::~Editor() {stopTimer();cancelAim();setLookAndFeel(nullptr);}
+Editor::~Editor() {stopTimer();proc.cancelBreakTakeImport(breakTakeImportTicket);cancelAim();setLookAndFeel(nullptr);}
 void Editor::setSettingsVisible(bool visible) {
     settings->setVisible(visible);
     settingsButton.setToggleState(visible,dontSendNotification);
@@ -1638,13 +1647,14 @@ void Editor::updateBreakControls(const LaneSettings& lane) {
     if(source!=shownBreakSource || captures.size()!=shownBreakCaptures) {
         shownBreakSource=source;shownBreakCaptures=captures.size();
         breakSource.clear(dontSendNotification);
-        breakSource.addItem("Random rack",1);
+        breakSource.addItem("Random rack (audio)",1);
         if(source.first==0 && source.second.isNotEmpty())
             breakSource.addItem(source.second+" (saved)",2);
         for(auto item=captures.rbegin();item!=captures.rend();++item)
             breakSource.addItem("Take "+String(item->id).paddedLeft('0',2),100+item->id);
     }
-    breakSource.setSelectedId(source.first>0?100+source.first:source.second.isNotEmpty()?2:1,dontSendNotification);
+    breakSource.setSelectedId(loadingBreakTakeId>0?100+loadingBreakTakeId:
+                              source.first>0?100+source.first:source.second.isNotEmpty()?2:1,dontSendNotification);
     for(int i=1;i<=16;++i) {
         handoff.setItemEnabled(i+1,i<=lane.count());
         breakEnd.setItemEnabled(i+1,i<=lane.count());
@@ -1662,19 +1672,16 @@ void Editor::updateBreakControls(const LaneSettings& lane) {
     breakButton.setTitle(lane.playsBreak()?"Mute Break":"Enable Break");
     breakButton.setTooltip(breakButton.getTitle()+" and open Break controls.");
     if(panel==Panel::laneBreak) {
-        const auto audio=proc.breakTakeAudio();
-        if(audio!=shownBreakAudio || !audio) {
-            shownBreakAudio=audio;
-            const auto wave=audio?measureBreakWave(audio->left,audio->right,0,audio->rate):
-                proc.breakRackWave(lane.breakEnd>0 || !lane.breakPlayback.isDefault());
-            if(wave.seconds!=shownBreakWave.seconds || wave.peaks!=shownBreakWave.peaks) {
-                shownBreakWave=wave;
-                repaint(742,292,274,62);
-            }
+        const auto takeWave=proc.breakTakeWaveform();
+        const bool fromTake=takeWave.seconds>0.;
+        const auto wave=fromTake?takeWave:proc.breakRackWave(lane.breakEnd>0 || !lane.breakPlayback.isDefault());
+        if(wave.seconds!=shownBreakWave.seconds || wave.peaks!=shownBreakWave.peaks) {
+            shownBreakWave=wave;
+            repaint(742,292,274,62);
         }
-        breakRegenerate.setEnabled(lane.hasBreak() && !audio && !proc.busy.load());
+        breakRegenerate.setEnabled(lane.hasBreak() && !fromTake && !proc.busy.load() && !loadingBreakTakeId);
         const bool previewing=proc.previewingBreak();
-        breakPreview.setEnabled(previewing || (lane.hasBreak() && !proc.busy.load()));
+        breakPreview.setEnabled(previewing || (lane.hasBreak() && !proc.busy.load() && !loadingBreakTakeId));
         breakPreview.setToggleState(previewing,dontSendNotification);
         breakPreview.setTitle(previewing?"Stop Break preview":"Preview Break");
         const auto& playback=lane.breakPlayback;
@@ -1924,6 +1931,7 @@ void Editor::tab(Panel next) {
     if(!clubOn && laneOn) showLaneControls(!relayShowing);
     playTab.setToggleState(play,dontSendNotification);
     callPocket.setVisible(play);keyMode.setVisible(impact);
+    pocketSound.setVisible(play);
     for(auto& b:bagButtons)b.setVisible(play);
     groove.setVisible(fill);root.setVisible(impact);scale.setVisible(impact);grooveLabel.setVisible(fill);
     grooveStrength.label.setVisible(fill);grooveStrength.slide.setVisible(fill);
@@ -2122,6 +2130,7 @@ void Editor::resized() {
     paletteLayer.slide.setBounds(896,725,120,19);
     gameplayTab.setBounds(741,107,135,29);effectsTab.setBounds(881,107,135,29);
     callPocket.setBounds(742,181,274,29);
+    pocketSound.setBounds(742,378,132,27);
     for(int i=0;i<3;++i) bagButtons[size_t(i)].setBounds(742+i*93,220,88,25);
     grooveLabel.setBounds(740,299,97,26);groove.setBounds(843,299,173,26);
     grooveStrength.label.setBounds(740,331,97,24);grooveStrength.slide.setBounds(839,331,178,24);
@@ -2173,19 +2182,34 @@ const Capture* Editor::row(int i) const {
 void Editor::timerCallback() {
     if(settings) settings->poll();
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
+    bool breakImportFinished=false;
+    if(breakTakeImportTicket) {
+        if(clubOn || !laneOn) proc.cancelBreakTakeImport(breakTakeImportTicket);
+        const auto result=proc.pollBreakTakeImport(breakTakeImportTicket);
+        if(result!=Processor::BreakImportStatus::loading) {
+            breakTakeImportTicket=0;loadingBreakTakeId=0;breakImportFinished=true;
+            if(result==Processor::BreakImportStatus::applied) {
+                const auto lane=proc.params().lane;
+                if(lane.breakEnd==0) proc.set("lanebreakend",float(lane.count()));
+                if(!lane.hasBreak()) proc.set("lanehandoff",float(lane.count()/2+1));
+            }
+        }
+    }
     bindModeControls();
     updateTempoControls();
     auto fresh=proc.latest();
     bool playbackChanged=false;
     if(auto snapshot=proc.playbackSnapshot()) {
-        playbackChanged=snapshot->clip!=playingClip || snapshot->cursor!=lastUiCursor;
+        playbackChanged=snapshot->clip!=playingClip || snapshot->cursor!=lastUiCursor ||
+            snapshot->hostPaused!=lastUiHostPaused;
         playingClip=std::move(snapshot->clip);
         lastUiCursor=snapshot->cursor;
+        lastUiHostPaused=snapshot->hostPaused;
     }
     const int cursor=lastUiCursor;
     const auto tempo=proc.tempo();
     auto& controls=proc.getParameters();
-    bool dirty=fresh!=active||playbackChanged||tempo!=lastUiTempo||aiming||draggingBag>=0||draggingTarget>=0;
+    bool dirty=breakImportFinished||fresh!=active||playbackChanged||tempo!=lastUiTempo||aiming||draggingBag>=0||draggingTarget>=0;
     if(presetStatus.isNotEmpty() && Time::getMillisecondCounterHiRes()>=presetStatusUntil) {
         presetStatus.clear();dirty=true;
     }
@@ -2250,9 +2274,10 @@ void Editor::timerCallback() {
     paletteLayer.slide.setVisible(palette.isVisible() && proc.get("palette")==3);
     auto busy=proc.busy.load();
     if(!busy) savingTake=false;
-    saveTake.setEnabled(!busy);
+    saveTake.setEnabled(!busy && !loadingBreakTakeId);
     shiftLaneLeft.setEnabled(!busy);shiftLaneRight.setEnabled(!busy);
-    lanePresets.setEnabled(!busy);previousPreset.setEnabled(!busy);nextPreset.setEnabled(!busy);saveLanePreset.setEnabled(!busy);
+    lanePresets.setEnabled(!busy);previousPreset.setEnabled(!busy);nextPreset.setEnabled(!busy);
+    saveLanePreset.setEnabled(!busy && !loadingBreakTakeId);
     shot.setEnabled(clubOn?proc.canShootClub():!busy);newRack.setEnabled(!busy);dice.setEnabled(!busy);dice.tick();powerShot.setEnabled(!busy);
     freeTableReset.setEnabled(!busy);
     fxDice.tick();
@@ -2277,14 +2302,17 @@ void Editor::timerCallback() {
         updateBreakControls(p.lane);
     }
     fillSwitch[3].setEnabled(p.rack.enabled);fillSwitch[4].setEnabled(p.rack.enabled&&!p.play.call);
+    pocketSound.setEnabled(p.rack.enabled);
     for(int i=0;i<3;++i) {
         bagButtons[size_t(i)].setEnabled(p.play.call);
         bagButtons[size_t(i)].setToggleState(p.play.call&&i==p.play.target,dontSendNotification);
     }
     auto preceding=status;
-    status=busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):proc.previewingBreak()?"PREVIEWING BREAK":
+    status=loadingBreakTakeId>0?"LOADING BREAK TAKE "+String(loadingBreakTakeId).paddedLeft('0',2):
+        busy?(savingTake?"SAVING TAKE":laneOn?"UPDATING LOOP":"RENDERING TAKE"):proc.previewingBreak()?"PREVIEWING BREAK":
         audition>0?"PREVIEWING TAKE "+String(audition).paddedLeft('0',2):error.isNotEmpty()?error:cursor==-2?
         (playingClip && playingClip->take.lane.enabled?"QUEUED / NEXT BEAT":playingClip && playingClip->take.anchor>0?"QUEUED / DOWNBEAT":"QUEUED / 1/16"):
+        lastUiHostPaused?"PAUSED / HOST":
         cursor>=0&&playingClip&&playingClip->id>0?(relayShowing?"PLAYING BREAK":laneOn?"PLAYING LOOP":"PLAYING TAKE"):pullingTable()?"RELEASE TO FIRE":"READY";
     if(clubOn) {
         const bool clubPlaying=cursor>=0 && clubReplay && playingClip==clubReplay->clip &&
@@ -2723,15 +2751,16 @@ void Editor::drawTable(Graphics& g,bool relay) {
     auto p=proc.params();
     const double soundTime=t;
     const bool showImpact=proc.get("impactui")>.5;
-    if(t>=0 && take->anchor>0.) t=std::min(t/take->anchor,1.)*playback->stop;
+    if(t>=0 && take->anchor>0.) t=t/take->anchor*playback->stop;
     auto sink=[&](size_t i,V original) {
         if(t<0||playback->bodies.empty()) return std::make_pair(original,1.f);
         const auto& scene=*playback;
         const auto gone=scene.gone[i];
         if(t<gone) return std::make_pair(original,1.f);
-        const double span=.13*(take->anchor>0.?std::max(1.,scene.stop/take->anchor):1.);
+        const double span=railPocketSinkSeconds*(take->anchor>0. && scene.stop>0.?scene.stop/take->anchor:1.);
         const double f=std::clamp((t-gone)/span,0.,1.);
-        const auto to=scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
+        const auto slot=scene.pocketAt[i];
+        const auto to=slot>=0?pocketSlots[size_t(slot)]:scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
         return std::make_pair(original+(to-original)*f,float(1.-f*f));
     };
     const bool moving=t>=0?!playback->bodies.empty():p.rack.enabled;
@@ -3205,7 +3234,10 @@ void Editor::drawBreakSource(Graphics& g,const LaneSettings& lane) {
     if(lane.hasBreak()) {
         g.setColour(pink.withAlpha(.14f));g.fillRoundedRectangle(selection,3.f);
     }
-    if(wave.seconds>0.) {
+    if(loadingBreakTakeId>0) {
+        word(g,"LOADING TAKE "+String(loadingBreakTakeId).paddedLeft('0',2),
+             {750,320,258,28},9,dim,Justification::centred);
+    } else if(wave.seconds>0.) {
         for(size_t i=0;i<wave.peaks.size();++i) {
             const auto x=area.getX()+(float(i)+.5f)*area.getWidth()/float(wave.peaks.size());
             const auto peak=std::sqrt(std::clamp(wave.peaks[i],0.f,1.f));
@@ -3299,7 +3331,8 @@ void Editor::paint(Graphics& g) {
     } else if(panel==Panel::impact) {
         if(!p.rack.enabled) word(g,"BALL-TO-BALL EFFECTS USE MOVING BALLS.",{742,445,274,14},9,dim);
     } else if(panel==Panel::laneBreak && p.lane.enabled) {
-        word(g,"SOURCE",{742,171,274,20},10,dim,Justification::centredLeft,true);
+        word(g,"AUDIO SOURCE",{742,171,99,20},10,dim,Justification::centredLeft,true);
+        word(g,"SEPARATE FROM MATERIAL MIX",{844,171,172,20},9,dim,Justification::centredRight);
         word(g,"START",{742,231,132,20},10,dim,Justification::centredLeft,true);
         word(g,"THROUGH",{884,231,132,20},10,dim,Justification::centredLeft,true);
         word(g,"SOURCE SLICE",{742,292,165,19},10,dim,Justification::centredLeft,true);
@@ -3355,18 +3388,21 @@ void Editor::paint(Graphics& g) {
         }
         g.setColour(line);g.drawHorizontalLine(roundToInt(y),43,682);
         word(g,"TAKE "+String(c.id).paddedLeft('0',2),{44,y+1,90,24},11,mint,Justification::centredLeft,true);
-        const bool trimmed=proc.get("exportstart")>.5 && c.trimSeconds>0.;
-        const auto caption=trimmed?fmt(c.seconds-c.trimSeconds,2)+"s / −"+String(roundToInt(c.trimSeconds*1000.))+"ms":
-                                   fmt(c.seconds,2)+"s / "+String(c.hits)+" hits";
+        const bool trim=proc.get("exportstart")>.5;
+        const auto seconds=trim?c.seconds-c.gridPadSeconds-c.trimSeconds:c.seconds;
+        const auto caption=trim && c.trimSeconds>0.?fmt(seconds,2)+"s / −"+String(roundToInt(c.trimSeconds*1000.))+"ms":
+                                                     fmt(seconds,2)+"s / "+String(c.hits)+" hits";
         word(g,caption,{399,y+1,128,24},11,dim,Justification::centredRight);
         const auto waveform=Rectangle<float>(132.f,rowBounds.getY()+3.f,262.f,rowBounds.getHeight()-6.f);
         Graphics::ScopedSaveState keep(g);
         g.reduceClipRegion(waveform.toNearestInt());
         g.setColour(mint.withAlpha(.68f));
         const auto centre=waveform.getCentreY(), peakHeight=waveform.getHeight()*.5f-.5f;
+        const auto waveScale=!trim && c.gridPadSeconds>0. && c.seconds>0.?
+            float((c.seconds-c.gridPadSeconds)/c.seconds):1.f;
         for(size_t k=0;k<c.wave.size();++k) {
             const auto peak=std::clamp(c.wave[k],0.f,1.f);
-            const auto h=std::max(.55f,std::sqrt(peak)*peakHeight), x=133.f+float(k)*1.81f;
+            const auto h=std::max(.55f,std::sqrt(peak)*peakHeight), x=133.f+float(k)*1.81f*waveScale;
             g.drawLine(x,centre-h,x,centre+h,1.f);
         }
     }

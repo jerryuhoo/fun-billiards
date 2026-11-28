@@ -19,7 +19,7 @@ Fun Billiards is a billiard-inspired instrument and step sequencer built with JU
 1. Build the plug-in and load it on a MIDI track, or launch the standalone app. In Live, look under **Plug-Ins → Blue Wings Music**. [Build from source](#build-from-source)
 2. In **Step Lane**, choose a factory preset or select **Init Preset** to start with a blank 16-step grid. Click play to loop the pattern.
 3. Select a ball to edit its material, sound bank, pitch, volume, or pan. You can hear changes while the loop is playing.
-4. Click **Save Take** to put one pass in the **Take Tray**. Use the play icon to audition it, then drag **Drag WAV** to an audio track or clip slot.
+4. Click **Save Take** to put one pass in the **Take Tray**. Use the play icon to audition it without stopping the running pattern, then drag **Drag WAV** to an audio track or clip slot.
 
 ## Step Lane
 
@@ -33,13 +33,13 @@ Fun Billiards is a billiard-inspired instrument and step sequencer built with JU
 - Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. The lock icon and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
 - The left and right arrows beside **Break** rotate the Step Lane by one step. Balls, their settings, step FX, locks, and the Break move together. The drum grid plays its original steps. A Break that crosses Step 01 continues across the seam.
 
-Use **Sync** and the BPM field in the top-right corner. With Sync on, the field shows the host tempo and is read-only. The loop starts on the next quarter-note beat if the host is playing, or immediately if it is stopped. With Sync off, click the BPM field to type a value or drag it up or down. Pattern, mix, and manual tempo edits update the running loop at its current beat.
+Use **Sync** and the BPM field in the top-right corner. With Sync on, the field shows the host tempo and is read-only. The loop starts on the next quarter-note beat if the host is playing, or immediately for audition if it is stopped. Once following the host, the loop pauses when the host stops and follows timeline jumps and loop wraps. With Sync off, click the BPM field to type a value or drag it up or down. Pattern and mix edits, manual BPM changes, and host BPM changes with Sync on update the running loop without restarting it.
 
 ### Drum Rack
 
 Open **02 / Controls → Drums** for **Kick**, **Snare**, **Hat**, and **Perc**. The drum rows share Step Lane’s grid, tempo, and swing, and multiple rows can play on the same step. Left-click toggles a hit, left-drag writes hits across the grid, and right-drag erases them.
 
-Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or each ball material. Multiple solos can be active, and mute takes precedence. **Save Take** captures the resulting stereo mix.
+Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or each ball material. Multiple solos can be active, and mute takes precedence. **Save Take** captures the settings at the moment you click, even if the running loop is still updating.
 
 ### FX
 
@@ -51,13 +51,14 @@ The FX dice can randomize Global settings, one step, or **All occupied steps**. 
 
 ### Break clips
 
-Open the right-hand **Break** tab and choose **Random rack** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
+Open the right-hand **Break** tab and choose **Random rack (audio)** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
 
 - Drag the middle of the pink range to move the whole clip. Drag either edge to resize it. The Start and Through menus update as you drag.
 - Click the pink range to select the Break and open its settings in **02**. Edit its **Volume** and **Pan** below the grid in section **01**. Click a ball to switch the mixer back to that ball.
 - Drag inside the **Source Slice** selection to move it along the waveform at the same length. Drag its handles or adjust **In / Out** to trim it. **Speed** ranges from 0.25× to 4× and changes pitch with playback rate. **Reverse** plays the selected slice backward.
 - The Break dice randomize the source slice, speed, and direction. Click the left-hand **Break** button to open the controls and toggle the clip. While it is muted, the underlying balls play again. Enable it to restore the configured clip.
-- The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
+- Break is a stereo clip with its own Volume, Pan, and Mute. Material mutes change the live balls, not the clip. Soloing an individual row isolates it from Break; the Balls group M/S can control the whole clip.
+- Takes are prepared in the background; the previous Break stays available until the new source is ready. Full Take audio is retained as the source; Start/Through and Source Slice change what plays, not the stored source. The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
 - A random rack is generated the first time its Break needs audio. Play reuses the generated stereo source, which is embedded in the project and user presets. The circular arrow beside **Random rack** regenerates only the source audio so the range, slice, speed, and mix settings still apply.
 - Use the play icon beside the Break source to audition the processed clip from its onset, including its grid duration, slice, speed, reverse, and mix. Slice, speed, reverse, volume, and pan edits take effect during audition. Click again to stop. A running Step Lane continues in the background and becomes audible again after the preview.
 
@@ -73,7 +74,7 @@ In **Gameplay → Shot**, click the table to aim, pull back for power, and relea
 
 - The reset arrow in section 01 restores the factory table, shot, effects, and tempo. It keeps the Step Lane, Club Game, loaded samples, and recorded takes.
 - Use **Power Break** to shoot a fresh rack. Click an object ball before shooting to choose its material sound in the Table controls. Each choice is saved with the project. Speed, elasticity, and rolling drag shape the collisions. **Effects → Impact** lets ball-to-ball hits combine materials using **Mix**, **AM**, **Ring**, or **FM**. Key Mode tunes FM carriers and resonant tails to the selected key.
-- **Gameplay → Pockets** lets you call a pocket for a **Cut**, **Ring**, or **Suck** ending. In Moving Balls, the Prism Gate colors subsequent impacts and the Capture Pocket turns an impact into a granular tail.
+- In **Moving Balls**, all six rail pockets can collect balls. **Gameplay → Pockets → Pocket Sound** adds a short drop sound and defaults to off. Call a pocket for a **Cut**, **Ring**, or **Suck** ending. The Prism Gate colors subsequent impacts, and the Capture Pocket turns an impact into a granular tail.
 - **Effects → Glitch** applies Stutter, Reverse, Bit Crush, and Ring Mod per impact. **After Hit** reverses the slice after impact and **Suck-In** adds a reverse swell before impact. **Clear** restores the Glitch defaults. **Bypass** skips Glitch on new shots and retains its settings.
 - **Effects → Fill** fits a selection of collisions into a pickup of half a beat, one beat, two beats, or four beats. Groove adjusts the placement of the main pickup hits. **Reroll Tone** lets you try new sound variations on the same shot path.
 
@@ -85,11 +86,11 @@ Aim by moving the mouse, pull back and release, or press **Shoot**. Pocket six b
 
 ## Samples and WAV export
 
-Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
+Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. An empty selected slot stays silent in both preview and playback. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
 
 The rack has Material, Synth, and Texture banks. **Hybrid** preserves the material attack and adds an electronic tail. Sample Rack and Drum Rack accept WAV, AIFF, FLAC, OGG, and MP3, including drops from DAWs that provide the underlying file. Each sample uses up to the first three seconds of mono or stereo audio. The slot contents and selection are embedded in the project and user preset.
 
-The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid Start** retains leading rests. **Trim to First Sound** removes the leading silence while retaining the start of the audible event. Use the arrows to page through recordings, the play icon to audition them, and **Drag WAV** to move one into your session. In Ableton Live, **Collect All and Save** can keep the imported WAV with the project.
+The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid Start** preserves leading rests and pads a short Break-only print to the grid end without cutting natural tails. **Trim to First Sound** removes leading silence and does not add this end padding. Use the arrows to page through recordings, the play icon to audition them, and **Drag WAV** to move one into your session. In Ableton Live, **Collect All and Save** can keep the imported WAV with the project.
 
 ## Settings and updates
 

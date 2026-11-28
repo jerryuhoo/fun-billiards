@@ -13,7 +13,8 @@ inline constexpr const char* kRackBallMaterialIds[rackBallLimit]={
     "rackmat01","rackmat02","rackmat03","rackmat04","rackmat05","rackmat06","rackmat07","rackmat08","rackmat09","rackmat10","rackmat11",
     "rackmat12","rackmat13","rackmat14","rackmat15","rackmat16","rackmat17","rackmat18","rackmat19","rackmat20","rackmat21"};
 inline constexpr const char* kCouplingLabels[]={"Mix","AM","Ring","FM"};
-inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y"};
+inline constexpr const char* kPocketSound="railpocketsound";
+inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y",kPocketSound};
 inline constexpr const char* kGrooveLabels[]={"Natural","Syncopation","Triplet","Swing"};
 inline constexpr const char* kNoteLabels[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
 inline constexpr const char* kScaleLabels[]={"Root + Fifth","Major","Natural Minor","Minor Pentatonic"};
@@ -64,11 +65,13 @@ struct Clip {
     uint64_t playGeneration=0;
     uint64_t laneRevision=0;
     size_t loopSamples=0;
+    size_t visualFrames=0;
     std::array<std::vector<float>,2> loopAudio;
 };
 struct PlaybackSnapshot {
     std::shared_ptr<const Clip> clip;
     int cursor=-1;
+    bool hostPaused=false;
 };
 struct ClubReplay {
     std::shared_ptr<const Clip> clip;
@@ -84,11 +87,13 @@ struct Capture {
     juce::File trimmedFile;
     double trimSeconds=0;
     int sourceClip=0;
+    double gridPadSeconds=0.;
     juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
 };
 struct SampleAssignment {
     Ref audio;
     juce::String name, encoded;
+    size_t encodedBytes=0;
 };
 struct MaterialSamples {
     std::array<SampleAssignment,materialSlotCount> samples;
@@ -124,11 +129,16 @@ public:
     bool loadFactoryLane(int index);
     bool loadInitLane();
     bool setBreakTake(int captureId);
+    enum class BreakImportStatus { inactive, loading, applied, failed };
+    uint64_t requestBreakTakeImport(int captureId);
+    BreakImportStatus pollBreakTakeImport(uint64_t ticket);
+    void cancelBreakTakeImport(uint64_t ticket);
     void clearGeneratedBreak();
     bool regenerateBreakRack();
     bool claimStartupUpdateCheck() noexcept {return !startupUpdateCheckClaimed.exchange(true);}
     std::pair<int,juce::String> breakTakeSelection() const;
     Ref breakTakeAudio() const;
+    BreakWave breakTakeWaveform() const;
     BreakWave breakRackWave(bool fromImpact) const;
     juce::String serialiseLanePreset() const;
     bool loadLanePreset(const juce::String& xml);
@@ -149,7 +159,8 @@ public:
     void setModeParameter(const char* id,float value) {set(modeParameterId(id),value);}
     void stop();
     bool toggleTakePreview(int id);
-    int previewingTake() const {return previewTake.load();}
+    int previewingTake() const;
+    int takePreviewPosition();
     void toggleMaterialPreview(int material);
     void toggleDrumPreview(int row);
     void toggleBreakPreview();
@@ -206,9 +217,22 @@ private:
     Bank bank{}, synthBank{}, textureBank{};
     SampleAssignments imported{};
     SampleAssignment breakTake;
+    BreakWave breakTakeWave;
     StoredRackBreak breakRack;
     int breakTakeId=0;
     uint64_t breakSourceEpoch=0;
+    struct BreakImport {
+        uint64_t ticket=0,sourceEpoch=0;
+        int captureId=0;
+        std::atomic<bool> cancelled{false},ready{false};
+        SampleAssignment sample;
+        BreakWave wave;
+        juce::String error;
+    };
+    uint64_t nextBreakImport=0;
+    std::shared_ptr<BreakImport> breakImport;
+    void invalidateBreakImport(); // caller holds meta
+    SampleAssignment installBreakTake(SampleAssignment,BreakWave,int); // caller holds meta
     mutable juce::CriticalSection meta;
     juce::String error;
     std::shared_ptr<const Clip> lastClip;
@@ -221,6 +245,7 @@ private:
     void restoreParameterDefault(juce::StringRef id);
     juce::File session;
     juce::ThreadPool pool{1};
+    juce::ThreadPool breakImportPool{1};
     std::atomic<double> hostRate{48000}, hostBpm{0};
     int serial=0;
     int captureSerial=0;
@@ -229,6 +254,11 @@ private:
     const Clip* active=nullptr; // protected by audioGate; lifetime pinned in next
     bool playPending=false;
     double cursor=0, boundary=-1, previousPpq=0, queuedTempo=0;
+    double laneTempoPhaseDelta=0.; // Beats gained or lost while a tempo render is pending.
+    struct LaneHostClock {
+        bool tracking=false, needsSeek=false, paused=false;
+        double originPpq=0., nextPpq=0.;
+    } laneHostClock;
     bool queued=false;
     std::shared_ptr<const Clip> fadingLane; // retained until it can be released off the audio thread
     double fadeCursor=0.;
@@ -238,7 +268,6 @@ private:
     std::atomic<bool> laneRefreshPending{false};
     std::atomic<bool> breakRackDirty{false};
     std::atomic<bool> startupUpdateCheckClaimed{false};
-    std::atomic<int> previewTake{0};
     std::atomic<uint64_t> samplePreviewGeneration{0};
     std::atomic<int> previewSample{-1};
     Ref samplePreview; // retained off the audio thread under audioGate
@@ -265,16 +294,24 @@ private:
         size_t fadeRemaining=0,fadeLength=0;
     };
     std::optional<BreakPreviewState> breakPreviewState;
-    bool mixSamplePreview(juce::AudioBuffer<float>&,double);
+    int mixSamplePreview(juce::AudioBuffer<float>&,double);
     bool mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
     std::optional<uint64_t> beginSamplePreview(int slot);
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void toggleSamplePreview(int slot);
     Custom selectedMaterialAudio(Params&) const;
+    struct RenderSources {
+        Custom materials;
+        DrumSamples drums;
+        Ref breakAudio;
+        std::shared_ptr<const RackBreak> rack;
+    };
+    RenderSources snapshotRenderSources(Params&) const; // caller holds meta
+    Take renderWithSources(Params,double,RenderSources,const Scene*,uint64_t);
     StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;
     std::shared_ptr<const RackBreak> generateRackBreak(Params,const Custom&,double rate,unsigned materials,uint64_t sourceEpoch);
     Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);
-    bool publishPlayback(std::shared_ptr<const Clip>,int previewId=0,bool replaceLane=false);
+    bool publishPlayback(std::shared_ptr<const Clip>,bool replaceLane=false);
     std::shared_ptr<const Clip> runningLane();
     enum class LaneRender { start, replace, refresh };
     bool queueLanePlayback(uint32_t seed,LaneRender);
