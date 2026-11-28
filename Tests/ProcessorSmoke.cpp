@@ -1696,9 +1696,11 @@ int main(int argc,char** argv) {
             auto* impact=dynamic_cast<ToggleButton*>(settings->findChildWithID("settings-impact-fx"));
             auto* autoUpdate=settings->findChildWithID("settings-auto-update");
             auto* checkUpdate=settings->findChildWithID("settings-check-update");
-            check(settings->isVisible() && impact && autoUpdate && checkUpdate &&
+            auto* viewRelease=settings->findChildWithID("settings-view-release");
+            check(settings->isVisible() && impact && autoUpdate && checkUpdate && viewRelease &&
                   autoUpdate->isEnabled()==rb::UpdateCheck::configured() &&
-                  checkUpdate->isEnabled()==rb::UpdateCheck::configured(),"Settings should reflect the configured release channel");
+                  checkUpdate->isEnabled()==rb::UpdateCheck::configured() &&
+                  viewRelease->isVisible()==rb::UpdateCheck::configured(),"Settings should expose the configured release channel before checking");
             check(impact->getButtonText()=="IMPACT VISUALS","Settings should label the switch as a visual preference");
             const bool showImpact=p.get("impactui")>.5;
             impact->setToggleState(!showImpact,sendNotificationSync);

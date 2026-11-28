@@ -785,12 +785,14 @@ public:
         autoCheck.setTooltip("Check for a published Fun Billiards update when the plug-in editor opens.");
         check.setComponentID("settings-check-update");
         release.setComponentID("settings-view-release");
+        release.setTooltip("Open the latest public Fun Billiards release on GitHub.");
         check.onClick=[this]{checkForUpdate();};
         release.onClick=[] {URL(UpdateCheck::releasesPage()).launchInDefaultBrowser();};
         for(auto* child:std::array<Component*,4>{&close,&impact,&autoCheck,&check}) addAndMakeVisible(child);
         addChildComponent(release);
         const bool configured=UpdateCheck::configured();
         autoCheck.setEnabled(configured);check.setEnabled(configured);
+        release.setVisible(configured);
         updateStatus=configured?"Check for a newer version on GitHub.":"Updates are not configured for this build.";
         if(configured) {
             if(auto* prefs=settingsPreferences())
@@ -814,7 +816,6 @@ public:
         if(!completed) return;
         check.setEnabled(true);
         const bool available=completed->status==UpdateCheck::Status::available;
-        release.setVisible(available);
         owner.settingsButton.getProperties().set("updateAvailable",available);
         owner.settingsButton.setTooltip(available?"Settings. A Fun Billiards update is available.":"Open settings");
         owner.settingsButton.repaint();
@@ -837,7 +838,8 @@ public:
         word(g,String::fromUTF8("Made by BlueWingsMusic（羽翼深蓝）"),{x+83,y+82,305,20},11,light);
         g.setColour(line);g.drawHorizontalLine(panel.getY()+153,x+22,x+394);
         word(g,"UPDATES",{x+22,y+162,306,19},11,gold,Justification::centredLeft,true);
-        word(g,updateStatus,{x+22,y+218,365,22},11,release.isVisible()?mint:dim);
+        const bool available=bool(owner.settingsButton.getProperties().getWithDefault("updateAvailable",false));
+        word(g,updateStatus,{x+22,y+218,365,22},11,available?mint:dim);
     }
     void resized() override {
         panel=getLocalBounds().withSizeKeepingCentre(416,298);

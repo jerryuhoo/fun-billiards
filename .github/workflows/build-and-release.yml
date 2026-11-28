@@ -1,0 +1,161 @@
+name: Build and release
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.platform }}
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS universal
+            runner: macos-15
+            archive: macOS-Universal
+          - platform: Windows x64
+            runner: windows-2022
+            archive: Windows-x64
+          - platform: Linux x64
+            runner: ubuntu-22.04
+            archive: Linux-x64
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Read project version
+        id: version
+        run: |
+          version=$(sed -nE 's/^project\([^ ]+ VERSION ([0-9]+\.[0-9]+(\.[0-9]+)?) .*/\1/p' CMakeLists.txt)
+          test -n "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Tag $GITHUB_REF_NAME must match project version v$version"
+            exit 1
+          fi
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build libasound2-dev libcurl4-openssl-dev \
+            libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev libx11-dev \
+            libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxi-dev
+
+      - name: Configure
+        run: |
+          args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRICOCHET_BUILD_CLAP=ON
+                "-DFUN_BILLIARDS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY")
+          case "$RUNNER_OS" in
+            Windows) args+=(-G "Visual Studio 17 2022" -A x64) ;;
+            macOS) args+=(-G Ninja "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0) ;;
+            Linux) args+=(-G Ninja) ;;
+          esac
+          cmake -S . -B build "${args[@]}"
+
+      - name: Build and test
+        run: |
+          cmake --build build --config Release --parallel 3
+          ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Package plug-ins and standalone
+        env:
+          VERSION: ${{ steps.version.outputs.number }}
+          PLATFORM: ${{ matrix.archive }}
+        run: |
+          product="Fun Billiards"
+          artifacts="$PWD/build/RicochetFill_artefacts/Release"
+          stage="$PWD/release-package"
+          archive="$PWD/dist/Fun-Billiards-v$VERSION-$PLATFORM.zip"
+          mkdir -p "$PWD/dist" "$stage"/{VST3,CLAP,Standalone}
+          cp -R "$artifacts/VST3/$product.vst3" "$stage/VST3/"
+          cp -R "$artifacts/CLAP/$product.clap" "$stage/CLAP/"
+
+          case "$RUNNER_OS" in
+            macOS)
+              mkdir -p "$stage/AU"
+              cp -R "$artifacts/AU/$product.component" "$stage/AU/"
+              cp -R "$artifacts/Standalone/$product.app" "$stage/Standalone/"
+              for bundle in "$stage"/{AU,VST3,CLAP,Standalone}/*; do
+                codesign --verify --deep --strict "$bundle"
+                lipo "$bundle/Contents/MacOS/$product" -verify_arch arm64 x86_64
+              done
+              ditto -c -k --norsrc "$stage" "$archive"
+              ;;
+            Windows)
+              cp "$artifacts/Standalone/$product.exe" "$stage/Standalone/"
+              (cd "$stage" && cmake -E tar cf "$archive" --format=zip VST3 CLAP Standalone)
+              ;;
+            Linux)
+              cp -p "$artifacts/Standalone/$product" "$stage/Standalone/"
+              (cd "$stage" && cmake -E tar cf "$archive" --format=zip VST3 CLAP Standalone)
+              ;;
+          esac
+          test -s "$archive"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: fun-billiards-${{ matrix.archive }}
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    name: Publish GitHub Release
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: fun-billiards-*
+          merge-multiple: true
+          path: dist
+
+      - name: Verify, checksum and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          archives=()
+          for platform in macOS-Universal Windows-x64 Linux-x64; do
+            archive="Fun-Billiards-$tag-$platform.zip"
+            test -s "dist/$archive"
+            unzip -tq "dist/$archive"
+            archives+=("$archive")
+          done
+          (cd dist && sha256sum "${archives[@]}" > SHA256SUMS.txt)
+
+          notes="Documentation/Releases/$tag.md"
+          options=(--generate-notes)
+          if [[ -f "$notes" ]]; then options=(--notes-file "$notes"); fi
+          gh release create "$tag" dist/*.zip dist/SHA256SUMS.txt \
+            --verify-tag --latest --title "Fun Billiards $tag" "${options[@]}"

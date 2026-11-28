@@ -6,6 +6,8 @@
 
 **Made by BlueWingsMusic（羽翼深蓝）**
 
+[下载最新版本](https://github.com/jerryuhoo/fun-billiards/releases/latest)
+
 Fun Billiards 是用 JUCE 开发的台球式采样乐器和步进音序器。把撞击声变成打击乐、循环和过门，调整每次撞击的时序和音色，在插件中试听后，可以把成品拖进 DAW 作为 24 位立体声 WAV 使用。
 
 | 模式 | 用途 |
@@ -93,11 +95,11 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 
 ## 设置与更新
 
-顶部齿轮可打开设置，查看版本和厂牌标志，也可用 **Impact Visuals** 开关撞击闪光、球的拖尾和得分动画。配置了公开 GitHub 发布仓库的构建支持手动检查，也可以选择在打开插件界面时自动检查。发现新版本时会提供发布页供手动下载。
+顶部齿轮可打开设置，查看版本和厂牌标志，也可用 **Impact Visuals** 开关撞击动画。**View Release** 可直接打开最新发布页。**Check for Updates** 手动检查版本，打开 **Check on Startup** 后可在启动插件界面时自动检查。新版本需要手动下载和安装。
 
 ## 从源码构建
 
-需要 Git、CMake 3.22 或更新版本，以及支持 C++17 的编译工具链。默认构建会获取 JUCE 8.0.8，也可以指定本机 JUCE 源码目录。
+需要 Git、CMake 3.22 或更新版本，以及支持 C++17 的编译工具链。默认构建会获取 JUCE 9.0.3 和固定版本的 CLAP 适配器。可用 `RICOCHET_JUCE_PATH` 和 `RICOCHET_CLAP_PATH` 指定本机源码。用 CMake 配置时可通过 `RICOCHET_BUILD_CLAP=OFF` 跳过 CLAP。
 
 ### macOS
 
@@ -107,7 +109,7 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 bash ./build-macos.command
 ```
 
-脚本按本机架构生成 AU、VST3 和 Standalone。可用下列命令指定本机 JUCE，或把插件安装到当前用户目录。
+脚本按本机架构生成 AU、VST3、CLAP 和 Standalone。可用下列命令指定本机 JUCE，或把插件安装到当前用户目录。
 
 ```sh
 RICOCHET_JUCE_PATH=/path/to/JUCE bash ./build-macos.command
@@ -118,7 +120,7 @@ bash ./build-macos.command --install
 
 ### Linux 和 Windows
 
-CMake 提供 VST3 和 Standalone 构建目标。Linux 需要安装 ALSA、FreeType、fontconfig 和 X11 的开发库。
+CMake 提供 VST3、CLAP 和 Standalone 构建目标。Linux 需要安装 ALSA、FreeType、fontconfig、X11 和 libcurl 的开发库。
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -128,4 +130,6 @@ ctest --test-dir build -C Release --output-on-failure
 
 配置时可用 `-DRICOCHET_JUCE_PATH=/path/to/JUCE` 指定本机源码。产物在构建目录的 `RicochetFill_artefacts` 子目录。启用 `-DRICOCHET_INTEGRATION_TESTS=ON` 后可编译 `ricochet_smoke`，在图形会话中运行处理器和界面测试。[验证说明](Documentation/Verification.md)
 
-要启用更新提示，配置 CMake 时传入 `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository`，指向发布 Fun Billiards 的公开仓库。Linux 和 BSD 上这一选项使用 libcurl。
+推送代码会触发 GitHub Actions 的三平台构建。推送与 CMake 版本一致的 `v` 标签还会发布压缩包及 SHA-256 校验文件。macOS 的通用包面向 macOS 12 及以上，采用临时签名。
+
+更新检查默认使用 `jerryuhoo/fun-billiards`。配置 CMake 时可用 `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository` 指定其他公开发布仓库，设为空可以关闭更新入口。Linux 和 BSD 上的更新检查使用 libcurl。

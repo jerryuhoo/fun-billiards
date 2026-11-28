@@ -6,6 +6,8 @@
 
 **Made by BlueWingsMusic（羽翼深蓝）**
 
+[Download the latest release](https://github.com/jerryuhoo/fun-billiards/releases/latest)
+
 Fun Billiards is a billiard-inspired instrument and step sequencer built with JUCE. Turn ball collisions into percussion, rhythm loops, and fills. Shape the timing and sound of each hit, then audition the result and drag it into your DAW as a 24-bit stereo WAV.
 
 | Mode | What you can do |
@@ -94,11 +96,11 @@ The **Take Tray** holds session recordings as 24-bit stereo WAVs. **Keep Grid St
 
 ## Settings and updates
 
-Open the gear in the header to see the build version, Blue Wings Music branding, and **Impact Visuals**. The switch controls collision flashes, ball trails, and scoring animations. Builds configured with a public GitHub release repository offer a manual update check and an opt-in startup check. An available update opens the release page for manual download.
+Open the gear in the header to see the build version, Blue Wings Music branding, and **Impact Visuals**. **View Release** opens the latest GitHub release even when you are already up to date. Use **Check for Updates** to check manually or enable **Check on Startup** for update notices. Download and install new versions manually.
 
 ## Build from source
 
-Use Git, CMake 3.22 or later, and a C++17 toolchain. The default build fetches JUCE 8.0.8. You can also point the build at a local JUCE checkout.
+Use Git, CMake 3.22 or later, and a C++17 toolchain. The default build fetches JUCE 9.0.3 and a pinned CLAP adapter. Point `RICOCHET_JUCE_PATH` and `RICOCHET_CLAP_PATH` at local checkouts if needed. Set `RICOCHET_BUILD_CLAP=OFF` when configuring with CMake to skip CLAP.
 
 ### macOS
 
@@ -108,7 +110,7 @@ Install the Xcode Command Line Tools and run the build script from the repositor
 bash ./build-macos.command
 ```
 
-The script builds AU, VST3, and Standalone for the local architecture. To use a local JUCE checkout or install the plug-ins for the current user, run these commands as needed.
+The script builds AU, VST3, CLAP, and Standalone for the local architecture. To use a local JUCE checkout or install the plug-ins for the current user, run these commands as needed.
 
 ```sh
 RICOCHET_JUCE_PATH=/path/to/JUCE bash ./build-macos.command
@@ -119,7 +121,7 @@ The installer checks the user and system plug-in folders for existing copies. To
 
 ### Linux and Windows
 
-CMake defines VST3 and Standalone targets on both platforms. Linux builds require the ALSA, FreeType, fontconfig, and X11 development libraries.
+CMake builds VST3, CLAP, and Standalone on both platforms. Linux builds require the ALSA, FreeType, fontconfig, X11, and libcurl development libraries.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -131,4 +133,6 @@ Add `-DRICOCHET_JUCE_PATH=/path/to/JUCE` when configuring to use a local checkou
 
 See the automated checks and host verification steps. [Verification](Documentation/Verification.md)
 
-For a build with update notices, add `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository` at CMake configure time. Set it to the public repository that publishes Fun Billiards releases. On Linux and BSD, this option uses libcurl.
+GitHub Actions builds all three platforms after a push. A `v` tag that matches the CMake version also publishes the packages and SHA-256 checksums to GitHub Releases. The macOS package contains a universal build for macOS 12 or later. Its bundles are ad hoc signed.
+
+Update checks use `jerryuhoo/fun-billiards` by default. To point a build at another public release repository, use `-DFUN_BILLIARDS_RELEASE_REPOSITORY=owner/repository` at CMake configure time. An empty value disables the update controls. On Linux and BSD, update checks use libcurl.

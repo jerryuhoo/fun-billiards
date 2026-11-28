@@ -2,8 +2,11 @@ cmake_minimum_required(VERSION 3.22)
 project(RicochetFill VERSION 0.1 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED YES)
+include(FetchContent)
 set(RICOCHET_JUCE_PATH "" CACHE PATH "Optional JUCE checkout")
-set(FUN_BILLIARDS_RELEASE_REPOSITORY "" CACHE STRING "Optional public GitHub release repository (owner/name)")
+set(RICOCHET_CLAP_PATH "" CACHE PATH "Optional clap-juce-extensions checkout with submodules")
+option(RICOCHET_BUILD_CLAP "Build the CLAP plug-in" ON)
+set(FUN_BILLIARDS_RELEASE_REPOSITORY "jerryuhoo/fun-billiards" CACHE STRING "Public GitHub release repository (owner/name)")
 if(FUN_BILLIARDS_RELEASE_REPOSITORY AND NOT FUN_BILLIARDS_RELEASE_REPOSITORY MATCHES "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
   message(FATAL_ERROR "FUN_BILLIARDS_RELEASE_REPOSITORY must be in owner/name format")
 endif()
@@ -14,9 +17,8 @@ endif()
 if(RICOCHET_JUCE_PATH)
   add_subdirectory("${RICOCHET_JUCE_PATH}" "${CMAKE_BINARY_DIR}/juce")
 else()
-  include(FetchContent)
   FetchContent_Declare(JUCE GIT_REPOSITORY https://github.com/juce-framework/JUCE.git
-    GIT_TAG 8.0.8 GIT_SHALLOW TRUE)
+    GIT_TAG 9.0.3 GIT_SHALLOW TRUE)
   FetchContent_MakeAvailable(JUCE)
 endif()
 set(formats Standalone VST3)
@@ -36,6 +38,34 @@ target_compile_definitions(RicochetFill
 juce_add_binary_data(FunBilliardsBrand HEADER_NAME FunBilliardsBrand.h NAMESPACE FunBilliardsBrand
     SOURCES Assets/blue-wings.svg)
 target_link_libraries(RicochetFill PRIVATE juce::juce_audio_utils FunBilliardsBrand)
+if(RICOCHET_BUILD_CLAP)
+  if(RICOCHET_CLAP_PATH)
+    add_subdirectory("${RICOCHET_CLAP_PATH}" "${CMAKE_BINARY_DIR}/clap-juce-extensions" EXCLUDE_FROM_ALL)
+  else()
+    # This revision includes the JUCE 9 compatibility fixes.
+    FetchContent_Declare(clap_juce_extensions
+      GIT_REPOSITORY https://github.com/free-audio/clap-juce-extensions.git
+      GIT_TAG 3837f4a6ed2ab0ba46aba69ae5b7041c7c64ce74
+      GIT_SUBMODULES_RECURSE TRUE)
+    FetchContent_MakeAvailable(clap_juce_extensions)
+  endif()
+  clap_juce_extensions_plugin(TARGET RicochetFill
+    CLAP_ID "audio.ricochetlab.ricochetfill"
+    CLAP_FEATURES instrument synthesizer)
+endif()
+if(APPLE)
+  # Seal the complete bundles, including the VST3 manifest and CLAP resources.
+  foreach(format IN ITEMS AU VST3 CLAP Standalone)
+    if(TARGET RicochetFill_${format})
+      add_custom_command(TARGET RicochetFill_${format} POST_BUILD
+        COMMAND /usr/bin/codesign --force --sign - --timestamp=none
+          "$<TARGET_BUNDLE_DIR:RicochetFill_${format}>"
+        COMMAND /usr/bin/codesign --verify --deep --strict
+          "$<TARGET_BUNDLE_DIR:RicochetFill_${format}>"
+        VERBATIM)
+    endif()
+  endforeach()
+endif()
 include(CTest)
 if(BUILD_TESTING)
   add_executable(ricochet_engine_tests Tests/EngineTests.cpp)
