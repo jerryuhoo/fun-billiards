@@ -8,6 +8,8 @@
 
 [Download the latest release](https://github.com/jerryuhoo/fun-billiards/releases/latest)
 
+Demo video · [YouTube](https://youtu.be/fMyk_atzV2Q) · [Bilibili](https://www.bilibili.com/video/BV1SW1NzcECF/)
+
 Fun Billiards is a billiard-inspired instrument and step sequencer built with JUCE. Turn ball collisions into percussion, rhythm loops, and fills. Shape the timing and sound of each hit, then audition the result and drag it into your DAW as a 24-bit stereo WAV.
 
 | Mode | What you can do |

@@ -8,6 +8,8 @@
 
 [下载最新版本](https://github.com/jerryuhoo/fun-billiards/releases/latest)
 
+演示视频 · [YouTube](https://youtu.be/fMyk_atzV2Q) · [哔哩哔哩](https://www.bilibili.com/video/BV1SW1NzcECF/)
+
 Fun Billiards 是用 JUCE 开发的台球式采样乐器和步进音序器。把撞击声变成打击乐、循环和过门，调整每次撞击的时序和音色，在插件中试听后，可以把成品拖进 DAW 作为 24 位立体声 WAV 使用。
 
 | 模式 | 用途 |
