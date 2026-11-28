@@ -938,9 +938,14 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     rackTab.onClick=[this]{if(laneOn) setSampleRackExpanded(false);tab(laneOn?Panel::drums:Panel::rack);};
     impactTab.onClick=[this]{tab(Panel::impact);};fillTab.onClick=[this]{tab(Panel::fill);};
     playTab.onClick=[this]{tab(Panel::play);};
+    playTab.setComponentID("pockets-tab");
     laneFxTab.onClick=[this]{setSampleRackExpanded(false);tab(Panel::laneFx);};
     addChildComponent(callPocket);addChildComponent(keyMode);
     callAttach=std::make_unique<BAttach>(proc.state,"callpocket",callPocket);
+    pocketSound.setComponentID("pocket-sound");
+    pocketSound.setTooltip("Add a short sound when a ball drops into a regular pocket.");
+    addChildComponent(pocketSound);
+    pocketSoundAttach=std::make_unique<BAttach>(proc.state,kPocketSound,pocketSound);
     callPocket.setTooltip("Calls one pocket, enables the moving table, and gives a payoff only if hit");
     callPocket.onClick=[this]{if(callPocket.getToggleState()) proc.set("breaktable",1);};
     keyMode.setTooltip("Tune FM carriers and tonal grain tails, not sampled percussion transients");
@@ -1926,6 +1931,7 @@ void Editor::tab(Panel next) {
     if(!clubOn && laneOn) showLaneControls(!relayShowing);
     playTab.setToggleState(play,dontSendNotification);
     callPocket.setVisible(play);keyMode.setVisible(impact);
+    pocketSound.setVisible(play);
     for(auto& b:bagButtons)b.setVisible(play);
     groove.setVisible(fill);root.setVisible(impact);scale.setVisible(impact);grooveLabel.setVisible(fill);
     grooveStrength.label.setVisible(fill);grooveStrength.slide.setVisible(fill);
@@ -2124,6 +2130,7 @@ void Editor::resized() {
     paletteLayer.slide.setBounds(896,725,120,19);
     gameplayTab.setBounds(741,107,135,29);effectsTab.setBounds(881,107,135,29);
     callPocket.setBounds(742,181,274,29);
+    pocketSound.setBounds(742,378,132,27);
     for(int i=0;i<3;++i) bagButtons[size_t(i)].setBounds(742+i*93,220,88,25);
     grooveLabel.setBounds(740,299,97,26);groove.setBounds(843,299,173,26);
     grooveStrength.label.setBounds(740,331,97,24);grooveStrength.slide.setBounds(839,331,178,24);
@@ -2295,6 +2302,7 @@ void Editor::timerCallback() {
         updateBreakControls(p.lane);
     }
     fillSwitch[3].setEnabled(p.rack.enabled);fillSwitch[4].setEnabled(p.rack.enabled&&!p.play.call);
+    pocketSound.setEnabled(p.rack.enabled);
     for(int i=0;i<3;++i) {
         bagButtons[size_t(i)].setEnabled(p.play.call);
         bagButtons[size_t(i)].setToggleState(p.play.call&&i==p.play.target,dontSendNotification);
@@ -2743,15 +2751,16 @@ void Editor::drawTable(Graphics& g,bool relay) {
     auto p=proc.params();
     const double soundTime=t;
     const bool showImpact=proc.get("impactui")>.5;
-    if(t>=0 && take->anchor>0.) t=std::min(t/take->anchor,1.)*playback->stop;
+    if(t>=0 && take->anchor>0.) t=t/take->anchor*playback->stop;
     auto sink=[&](size_t i,V original) {
         if(t<0||playback->bodies.empty()) return std::make_pair(original,1.f);
         const auto& scene=*playback;
         const auto gone=scene.gone[i];
         if(t<gone) return std::make_pair(original,1.f);
-        const double span=.13*(take->anchor>0.?std::max(1.,scene.stop/take->anchor):1.);
+        const double span=railPocketSinkSeconds*(take->anchor>0. && scene.stop>0.?scene.stop/take->anchor:1.);
         const double f=std::clamp((t-gone)/span,0.,1.);
-        const auto to=scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
+        const auto slot=scene.pocketAt[i];
+        const auto to=slot>=0?pocketSlots[size_t(slot)]:scene.called>=0?scene.bags[size_t(scene.called)]:pocketCenter;
         return std::make_pair(original+(to-original)*f,float(1.-f*f));
     };
     const bool moving=t>=0?!playback->bodies.empty():p.rack.enabled;

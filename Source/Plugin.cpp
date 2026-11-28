@@ -440,6 +440,7 @@ AudioProcessorValueTreeState::ParameterLayout Processor::layout() {
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"fillbeats",1},"Fill lead-in",
       StringArray{kFillLabels[0],kFillLabels[1],kFillLabels[2],kFillLabels[3]},1));
     l.add(std::make_unique<B>(ParameterID{"callpocket",1},"Call Your Pocket",false));
+    l.add(std::make_unique<B>(ParameterID{kPocketSound,15},"Free Table Pocket Sound",false));
     addModeParameter<B>(l,"keymode",1,"Tune tonal layers",false);
     l.add(std::make_unique<AudioParameterChoice>(ParameterID{"target",1},"Called pocket",
       StringArray{kBagLabels[0],kBagLabels[1],kBagLabels[2]},1));
@@ -1089,6 +1090,8 @@ Params Processor::params() const {
     fx.mix=shared("fxmix");fx.chance=shared("chance");fx.repeats=int(shared("repeats"));fx.step=int(shared("fxstep"));
     fx.reverseLead=shared("revstyle")>.5;fx.crushAmount=shared("crushamt");fx.ringHz=shared("ringhz");fx.bpm=p.sync?p.bpm:shared("bpm");
     p.rack.enabled=get("breaktable")>.5;p.rack.balls=int(shared("balls"));p.rack.mode=int(shared("couple"));
+    p.rack.railPockets=p.rack.enabled&&!p.lane.enabled;
+    p.rack.pocketSound=p.rack.railPockets&&get(kPocketSound)>.5;
     for(int i=0;i<rackBallLimit;++i) p.rack.ballMaterials[size_t(i)]=int(shared(kRackBallMaterialIds[i]));
     p.rack.depth=shared("coupleamt");p.rack.friction=shared("friction");
     for(size_t i=0;i<p.targets.size();++i) {
@@ -1642,7 +1645,7 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
             // Retry weak shots that stop before making contact.
             for(int i=0;i<3;++i) {
                 auto scene=traceBreak(p);
-                if(!scene.hits.empty() || scene.called>=0) {
+                if(!scene.hits.empty() || scene.called>=0 || scene.lastRailPocketTime()>=0.) {
                     rolledScene=std::make_shared<Scene>(std::move(scene));break;
                 }
                 draw();
@@ -1655,14 +1658,18 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
         auto c=std::make_shared<Clip>();
         c->take=renderTake(p,sr,locked?&locked->take.scene:rolledScene.get());
         c->id=++serial;c->sync=p.sync;c->playGeneration=requestedGeneration;
-        auto capture=c->take.left.empty()?Capture{}:writeCapture(c->take,c->id);
+        const auto lastPocket=c->take.scene.lastRailPocketTime();
+        if(lastPocket>=0.)
+            c->visualFrames=size_t(std::ceil((pocketPlaybackTime(c->take,lastPocket)+railPocketSinkSeconds+.04)*sr));
+        const bool hasAudio=!c->take.left.empty();
+        auto capture=hasAudio?writeCapture(c->take,c->id):Capture{};
         c->file=capture.file;
         {
             const ScopedLock lock(meta);
-            if(c->take.left.empty()) {
+            if(!hasAudio && c->visualFrames==0) {
                 error="No impact. Try more force, speed, or a different angle.";
             } else {
-                error=capture.file==File{}?captureError:String{};
+                error=hasAudio && capture.file==File{}?captureError:String{};
                 publishPlayback(c);
                 lastClip=c;
                 if(capture.file!=File{}) captures.push_back(std::move(capture));
@@ -1772,7 +1779,7 @@ struct PlaybackAudio {
     PlaybackAudio(const Clip& clip,double rate)
         : left(clip.loopAudio[0].empty()?clip.take.left:clip.loopAudio[0]),
           right(clip.loopAudio[1].empty()?clip.take.right:clip.loopAudio[1]),
-          loop(clip.loopSamples),frames(std::max(left.size(),loop)),increment(clip.take.rate/rate) {}
+          loop(clip.loopSamples),frames(std::max({left.size(),loop,clip.visualFrames})),increment(clip.take.rate/rate) {}
 
     StereoFrame read(double& cursor) const {
         if(loop && cursor>=double(frames))

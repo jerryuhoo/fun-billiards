@@ -13,7 +13,8 @@ inline constexpr const char* kRackBallMaterialIds[rackBallLimit]={
     "rackmat01","rackmat02","rackmat03","rackmat04","rackmat05","rackmat06","rackmat07","rackmat08","rackmat09","rackmat10","rackmat11",
     "rackmat12","rackmat13","rackmat14","rackmat15","rackmat16","rackmat17","rackmat18","rackmat19","rackmat20","rackmat21"};
 inline constexpr const char* kCouplingLabels[]={"Mix","AM","Ring","FM"};
-inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y"};
+inline constexpr const char* kPocketSound="railpocketsound";
+inline constexpr const char* kPlayIds[]={"callpocket","target","groove","groovemix","keymode","keyroot","keyscale","bag0x","bag0y","bag1x","bag1y","bag2x","bag2y",kPocketSound};
 inline constexpr const char* kGrooveLabels[]={"Natural","Syncopation","Triplet","Swing"};
 inline constexpr const char* kNoteLabels[]={"C","C#","D","D#","E","F","F#","G","G#","A","A#","B"};
 inline constexpr const char* kScaleLabels[]={"Root + Fifth","Major","Natural Minor","Minor Pentatonic"};
@@ -64,6 +65,7 @@ struct Clip {
     uint64_t playGeneration=0;
     uint64_t laneRevision=0;
     size_t loopSamples=0;
+    size_t visualFrames=0;
     std::array<std::vector<float>,2> loopAudio;
 };
 struct PlaybackSnapshot {

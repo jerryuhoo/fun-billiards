@@ -42,6 +42,7 @@ struct Glitch {
 struct BreakSettings {
     bool enabled=false; int balls=15; int mode=0; double depth=.72, friction=.69;
     std::array<int,rackBallLimit> ballMaterials{}; // Zero follows the rack; 1–5 override the ball's sound.
+    bool railPockets=false, pocketSound=false;
 };
 struct FillSettings {
     bool enabled=false, accent=false, glass=false, prism=false, pocket=false;
@@ -50,6 +51,7 @@ struct FillSettings {
 };
 inline constexpr std::array<V,6> pocketSlots{{{.034,.034},{.8,.034},{1.566,.034},
     {.034,.966},{.8,.966},{1.566,.966}}};
+inline constexpr double railPocketSinkSeconds=.13;
 inline constexpr std::array<V,3> pocketDefaults{{pocketSlots[3],pocketSlots[5],pocketSlots[1]}};
 struct PlaySettings {
     bool call=false, key=false;
@@ -295,7 +297,12 @@ struct Scene {
     int called=-1; bool sunk=false;
     std::array<V,3> bags=pocketDefaults;
     std::array<Pad,pads.size()> targets=pads;
-
+    double lastRailPocketTime() const {
+        double last=-1.;
+        for(size_t i=0;i<bodies.size();++i)
+            if(pocketAt[i]>=0) last=std::max(last,gone[i]);
+        return last;
+    }
 };
 inline Scene traceLane(const LaneSettings& lane,double bpm) {
     Scene s;
@@ -438,7 +445,7 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
                     const auto q=(prismX-b.p.x)/b.v.x, y=b.p.y+b.v.y*q;
                     if(q>=0 && q<hit.at && y>=prismLow && y<=prismHigh) hit={q,int(i),-1,-2,{}};
                 }
-                if(s.hasPocket && (s.called<0 || !s.sunk) && b.v.dot(b.v)>1.e-12) {
+                if((s.hasPocket || p.rack.railPockets) && b.v.dot(b.v)>1.e-12) {
                     const auto vv=b.v.dot(b.v);
                     auto seekPocket=[&](V centre,double radius,int slot) {
                         const auto d=b.p-centre;const auto ap=d.dot(b.v);
@@ -450,10 +457,12 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
                             if(q>=0 && q<hit.at) hit={q,int(i),slot,-3,{}};
                         }
                     };
-                    if(gameBodies) {
+                    if(!gameBodies && s.hasPocket && (s.called<0 || !s.sunk))
+                        seekPocket(pocket,pocketRadius,-1);
+                    if(gameBodies || p.rack.railPockets) {
                         for(int corner=0;corner<6;++corner)
                             seekPocket(pocketSlots[size_t(corner)],corner%3==1?.051:.049,corner);
-                    } else seekPocket(pocket,pocketRadius,-1);
+                    }
                 }
                 auto test=[&](double z,int side,V n) {
                     if(z>=-1.e-9 && z<=hit.at) hit={std::max(0.,z),int(i),-1,side,n};
@@ -486,11 +495,11 @@ inline Scene traceBreak(Params p,const std::vector<Body>* gameBodies=nullptr) {
             if(hit.side==-3) {
                 s.gone[size_t(hit.a)]=t;s.pocketAt[size_t(hit.a)]=hit.b;
                 const double level=std::clamp(b.v.len()/speed,.22,.82);
-                if(s.hits.size()<720 || s.called>=0) {
+                if((gameBodies || hit.b<0) && (s.hits.size()<720 || s.called>=0)) {
                     s.hits.push_back({t,b.p,b.material,level,false,-1,false,hit.a,-1,true});
                     s.hits.back().payoff=s.called;
                 }
-                s.sunk=s.called>=0;
+                if(hit.b<0 && s.called>=0) s.sunk=true;
                 b.v={};
                 continue;
             }
@@ -1124,6 +1133,40 @@ inline float mixSaturated(float a,float b) {
     if(b==0.f) return a;
     return float(std::clamp((double(a)+b)/std::max(1.e-9,1.+double(a)*b),-1.,1.));
 }
+inline double pocketPlaybackTime(const Take& take,double time) {
+    return take.anchor>0. && take.scene.stop>0.?time*take.anchor/take.scene.stop:time;
+}
+inline void addRailPocketSounds(Take& take) {
+    if(take.scene.lastRailPocketTime()<0.) return;
+    const auto length=size_t(std::ceil(.075*take.rate));
+    for(size_t i=0;i<take.scene.bodies.size();++i) {
+        const auto slot=take.scene.pocketAt[i];
+        if(slot<0) continue;
+        const auto start=size_t(std::llround(pocketPlaybackTime(take,take.scene.gone[i])*take.rate));
+        take.left.resize(std::max(take.left.size(),start+length));
+        take.right.resize(take.left.size());
+        const auto pan=.09+.82*pocketSlots[size_t(slot)].x/width;
+        const auto left=float(std::cos(pan*pi*.5)), right=float(std::sin(pan*pi*.5));
+        uint32_t noise=0xf92da921u^uint32_t(i*329+slot);
+        double felt=0.;
+        for(size_t n=0;n<length;++n) {
+            const auto t=double(n)/take.rate;
+            noise=noise*1664525u+1013904223u;
+            const double white=double(noise>>8)/8388608.-1.;
+            felt+=(white-felt)*.075;
+            const auto envelope=std::min(t/.001,1.)*std::min(double(length-n)/(take.rate*.009),1.);
+            const auto level=float((.33*felt*std::exp(-65.*t)+.043*white*std::exp(-340.*t))*envelope);
+            take.left[start+n]=mixSaturated(take.left[start+n],level*left);
+            take.right[start+n]=mixSaturated(take.right[start+n],level*right);
+        }
+        ++take.audibleHits;
+    }
+    take.wave.fill(0.f);
+    for(size_t i=0;i<take.left.size();++i) {
+        auto& bin=take.wave[std::min(take.wave.size()-1,i*take.wave.size()/take.left.size())];
+        bin=std::max(bin,std::max(std::abs(take.left[i]),std::abs(take.right[i])));
+    }
+}
 
 inline Scene traceRandomBreak(Params& tail,unsigned audibleMaterials) {
     tail.lane.enabled=false;tail.lane.handoff=0;
@@ -1327,7 +1370,11 @@ inline Take renderLaneAndRelay(Params p,const Bank& bank,const Custom& custom,do
 }
 
 inline Take render(Params p,const Bank& bank,const Custom& custom,double rate,const Scene* locked=nullptr,const Bank* synth=nullptr,const Bank* texture=nullptr,const DrumSamples& drumSamples={},const Sample* breakTake=nullptr,const RackBreak* cachedRack=nullptr) {
-    if(!p.lane.enabled) return renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
+    if(!p.lane.enabled) {
+        auto out=renderLaneAndRelay(p,bank,custom,rate,locked,synth,texture);
+        if(p.rack.railPockets && p.rack.pocketSound) addRailPocketSounds(out);
+        return out;
+    }
     const auto audible=laneAudibility(p.lane);
     auto musical=p;
     if(!audible.breakClip) musical.lane.handoff=0;

@@ -73,14 +73,14 @@ private:
     void bindModeControls();
     std::optional<bool> boundToFreeTable;
     juce::TextButton playTab{"POCKETS"};
-    juce::ToggleButton callPocket{"CALL YOUR POCKET"}, keyMode{"KEY MODE"};
+    juce::ToggleButton callPocket{"CALL YOUR POCKET"}, pocketSound{"POCKET SOUND"}, keyMode{"KEY MODE"};
     std::array<juce::TextButton,3> bagButtons;
     juce::ComboBox groove, root, scale;
     juce::Label grooveLabel;
     Knob grooveStrength;
     using BAttach=juce::AudioProcessorValueTreeState::ButtonAttachment;
     using CAttach=juce::AudioProcessorValueTreeState::ComboBoxAttachment;
-    std::unique_ptr<BAttach> callAttach,keyAttach;
+    std::unique_ptr<BAttach> callAttach,pocketSoundAttach,keyAttach;
     std::unique_ptr<CAttach> grooveAttach,rootAttach,scaleAttach;
     int draggingBag=-1;
     juce::Image tableTexture, laneTexture;

@@ -70,6 +70,34 @@ int main(int argc,char** argv) {
         out.createDirectory();
         File clipFile;
         {
+            rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",0);p.set("sync",0);
+            p.set("angle",-112);p.set("power",.8f);
+            check(p.params().rack.railPockets && !p.params().rack.pocketSound && p.fire(false,22),
+                  "Moving Balls should start with silent rail pockets");
+            ready(p);
+            const auto scratch=p.latest();
+            check(scratch && scratch->take.scene.pocketAt[0]==0 && scratch->take.left.empty() &&
+                  scratch->visualFrames>size_t(scratch->take.scene.gone[0]*48000.) && p.takeCount()==0,
+                  "A clean silent scratch must still animate without creating a silent Take");
+            AudioBuffer<float> buffer(2,256);MidiBuffer midi;p.processBlock(buffer,midi);
+            check(p.playedSamples.load()==256 && buffer.getMagnitude(0,256)==0.f,
+                  "A pocket-only shot must advance visuals without audio");
+            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto* pockets=dynamic_cast<TextButton*>(ed->findChildWithID("pockets-tab"));
+            auto* sound=dynamic_cast<ToggleButton*>(ed->findChildWithID("pocket-sound"));
+            check(pockets && sound,"Missing Free Table Pocket Sound controls");
+            pockets->onClick();
+            check(sound->isVisible() && !sound->getToggleState(),"Pocket Sound must be off in the Pockets panel");
+            sound->setToggleState(true,sendNotificationSync);
+            check(p.fire(false,22,true),"Could not replay the scratch with Pocket Sound");ready(p);
+            check(p.latest()->take.scene.pocketAt==scratch->take.scene.pocketAt &&
+                  p.latest()->take.audibleHits==1 && p.takeCount()==1,"A sounding pocket should be captured once");
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recall;recall.setStateInformation(state.getData(),int(state.getSize()));
+            check(recall.params().rack.pocketSound && recall.resetFreeTable() && !recall.params().rack.pocketSound,
+                  "Pocket Sound must persist in projects and reset to off");
+        }
+        {
             rb::Processor p; Host h; p.setPlayHead(&h);p.prepareToPlay(48000.,256);
             p.set("steplane",0);p.set("breaktable",0);
             AudioBuffer<float> buffer(2,256);MidiBuffer midi;

@@ -73,7 +73,7 @@ FX 骰子可随机全局、某一步或 **All occupied steps**。在逐步或批
 
 - 点击 01 区的回转箭头，可恢复台面、击球、效果和速度的出厂设置。Step Lane、Club Game、采样和已录的 Take 都会保留。
 - **Power Break** 用新球架开球。开球前可点选目标球，在 **Table** 中单独选择材质音色，并随工程保存。速度、弹性和滚动阻力共同决定碰撞轨迹。在 **Effects → Impact** 可选 **Mix、AM、Ring、FM** 来改变球间撞击音色。Key Mode 用于调节 FM 载波和共振尾音的调性。
-- **Gameplay → Pockets** 可叫袋，触发 **Cut、Ring 或 Suck** 结尾。活动球台面的 Prism Gate 会给后续撞击染色，Capture Pocket 会把一击变成颗粒尾音。
+- **Moving Balls** 的六个普通球袋均可落球。**Gameplay → Pockets → Pocket Sound** 会为落袋添加短促的声音，默认为关闭。叫袋可触发 **Cut、Ring 或 Suck** 结尾。Prism Gate 会给后续撞击染色，Capture Pocket 会把一击变成颗粒尾音。
 - **Effects → Glitch** 为撞击加入切片重复、倒放、降采样与降位深或环形调制。**After Hit** 在撞击后倒放切片，**Suck-In** 在撞击前加入反向前吸。**Clear** 将 Glitch 恢复为默认值。打开 **Bypass** 后，新击球会跳过 Glitch，并保留其参数。
 - **Effects → Fill** 可筛选撞击，压进半拍、1 拍、2 拍或 4 拍的引子。Groove 调整主要引子撞击的位置，**Reroll Tone** 可在同一轨迹上试听其他音色变体。
 

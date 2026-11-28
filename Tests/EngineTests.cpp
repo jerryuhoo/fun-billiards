@@ -114,6 +114,20 @@ int main() {
         last=h.t;
     }
     auto add=rb::render(billiards,bank,{},48000);
+    auto normalPockets=billiards;
+    normalPockets.sync=false;normalPockets.rack.railPockets=true;normalPockets.rack.balls=15;
+    normalPockets.angle=-1;normalPockets.power=.94;normalPockets.speed=1.18;normalPockets.elasticity=.75;
+    const auto quietPots=rb::render(normalPockets,bank,{},48000);
+    check(quietPots.scene.lastRailPocketTime()>0. && quietPots.scene.pocketAt[0]<0 &&
+          !quietPots.scene.hasPocket && std::none_of(quietPots.scene.hits.begin(),quietPots.scene.hits.end(),
+              [](const rb::Hit& hit){return hit.capture;}),
+          "Regular pockets should pot object balls without triggering Capture Pocket");
+    normalPockets.rack.pocketSound=true;
+    const auto heardPots=rb::render(normalPockets,bank,{},48000);
+    const auto pots=std::count_if(heardPots.scene.pocketAt.begin(),heardPots.scene.pocketAt.end(),[](int slot){return slot>=0;});
+    check(heardPots.scene.pocketAt==quietPots.scene.pocketAt && heardPots.scene.gone==quietPots.scene.gone &&
+          heardPots.audibleHits==quietPots.audibleHits+size_t(pots) && heardPots.left!=quietPots.left,
+          "Pocket Sound should add only audible feedback to the same physics");
     std::vector<float> prev=add.left;
     for(int i=1;i<=3;++i) {
         billiards.rack.mode=i;
