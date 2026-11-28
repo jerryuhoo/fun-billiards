@@ -229,6 +229,7 @@ private:
     const Clip* active=nullptr; // protected by audioGate; lifetime pinned in next
     bool playPending=false;
     double cursor=0, boundary=-1, previousPpq=0, queuedTempo=0;
+    double laneTempoPhaseDelta=0.; // Beats gained or lost while a tempo render is pending.
     bool queued=false;
     std::shared_ptr<const Clip> fadingLane; // retained until it can be released off the audio thread
     double fadeCursor=0.;
@@ -271,6 +272,14 @@ private:
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void toggleSamplePreview(int slot);
     Custom selectedMaterialAudio(Params&) const;
+    struct RenderSources {
+        Custom materials;
+        DrumSamples drums;
+        Ref breakAudio;
+        std::shared_ptr<const RackBreak> rack;
+    };
+    RenderSources snapshotRenderSources(Params&) const; // caller holds meta
+    Take renderWithSources(Params,double,RenderSources,const Scene*,uint64_t);
     StoredRackBreak renderStoredRackBreak(Params,const Custom&,double rate,unsigned materials) const;
     std::shared_ptr<const RackBreak> generateRackBreak(Params,const Custom&,double rate,unsigned materials,uint64_t sourceEpoch);
     Take renderTake(Params,double rate,const Scene* locked=nullptr,uint64_t sourceEpoch=0);

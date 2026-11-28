@@ -585,14 +585,16 @@ int main() {
         p.lane.drumMix.solo=false;p.lane.materialMix.solo=true;
         p.lane.handoff=5;
         const auto fullRelay=rb::render(p,bank,{},48000);
-        p.lane.materialMix.soloed=1u; // Glass
-        const auto glassRelay=rb::render(p,bank,{},48000);
-        check(fullRelay.breakScene && glassRelay.breakScene && glassRelay.drumHits==0 &&
-              fullRelay.breakScene->frames.size()==glassRelay.breakScene->frames.size() &&
-              glassRelay.breakScene->stop==fullRelay.breakScene->stop &&
-              std::all_of(glassRelay.breakScene->hits.begin(),glassRelay.breakScene->hits.end(),
-                  [](const auto& hit){return hit.material==0 && (hit.other<0 || hit.other==0);}),
-              "Material Solo should filter the Relay voices while preserving its physical path");
+        p.lane.materialMix.solo=false;
+        p.lane.materialMix.soloed=1u; // Glass only, not the printed Break.
+        const auto glassOnly=rb::render(p,bank,{},48000);
+        check(fullRelay.breakScene && !glassOnly.breakScene && glassOnly.drumHits==0 &&
+              glassOnly.scene.hits.size()==1 && glassOnly.scene.hits.front().material==0,
+              "A material solo must isolate that live row, not partially remix the printed Break");
+        p.lane.materialMix.solo=true;
+        const auto ballsSolo=rb::render(p,bank,{},48000);
+        check(ballsSolo.breakScene && ballsSolo.breakScene->hits.size()==fullRelay.breakScene->hits.size() &&
+              ballsSolo.drumHits==0,"The Balls group solo should include the independent Break audio");
 
     }
     std::cout<<"PASS: 30 samples, 360 angles, sync, speed loss, decay, shuffle, custom stereo, determinism, four glitch modes, wet/odds bypass, timed repeats and tail, swept multi-ball dynamics, all cross modes, toys, fill duration, exact anchors, geometry lock, called outcomes, groove, selective tuning, all six rail sockets, 60 new stereo voices, palette bypass, hybrid attack, custom priority, reverse lead parity, effect markers and bounded intro, exact Step Lane, accents, rests, 8/16 and manual BPM\n";

@@ -33,13 +33,13 @@ Fun Billiards is a billiard-inspired instrument and step sequencer built with JU
 - Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. The lock icon and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
 - The left and right arrows beside **Break** rotate the Step Lane by one step. Balls, their settings, step FX, locks, and the Break move together. The drum grid plays its original steps. A Break that crosses Step 01 continues across the seam.
 
-Use **Sync** and the BPM field in the top-right corner. With Sync on, the field shows the host tempo and is read-only. The loop starts on the next quarter-note beat if the host is playing, or immediately if it is stopped. With Sync off, click the BPM field to type a value or drag it up or down. Pattern, mix, and manual tempo edits update the running loop at its current beat.
+Use **Sync** and the BPM field in the top-right corner. With Sync on, the field shows the host tempo and is read-only. The loop starts on the next quarter-note beat if the host is playing, or immediately if it is stopped. With Sync off, click the BPM field to type a value or drag it up or down. Pattern and mix edits, manual BPM changes, and host BPM changes with Sync on update the running loop without restarting it.
 
 ### Drum Rack
 
 Open **02 / Controls → Drums** for **Kick**, **Snare**, **Hat**, and **Perc**. The drum rows share Step Lane’s grid, tempo, and swing, and multiple rows can play on the same step. Left-click toggles a hit, left-drag writes hits across the grid, and right-drag erases them.
 
-Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or each ball material. Multiple solos can be active, and mute takes precedence. **Save Take** captures the resulting stereo mix.
+Use **M / S** to mute or solo the full Balls and Drums groups, each drum row, or each ball material. Multiple solos can be active, and mute takes precedence. **Save Take** captures the settings at the moment you click, even if the running loop is still updating.
 
 ### FX
 
@@ -51,13 +51,14 @@ The FX dice can randomize Global settings, one step, or **All occupied steps**. 
 
 ### Break clips
 
-Open the right-hand **Break** tab and choose **Random rack** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
+Open the right-hand **Break** tab and choose **Random rack (audio)** or a recording from the **Take Tray**. **Start** and **Through** define an inclusive range. A clip set to Step 04 through Step 08 starts on step 4 and cuts off before step 9. It replaces the balls in that range while the drum pattern continues.
 
 - Drag the middle of the pink range to move the whole clip. Drag either edge to resize it. The Start and Through menus update as you drag.
 - Click the pink range to select the Break and open its settings in **02**. Edit its **Volume** and **Pan** below the grid in section **01**. Click a ball to switch the mixer back to that ball.
 - Drag inside the **Source Slice** selection to move it along the waveform at the same length. Drag its handles or adjust **In / Out** to trim it. **Speed** ranges from 0.25× to 4× and changes pitch with playback rate. **Reverse** plays the selected slice backward.
 - The Break dice randomize the source slice, speed, and direction. Click the left-hand **Break** button to open the controls and toggle the clip. While it is muted, the underlying balls play again. Enable it to restore the configured clip.
-- The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
+- Break is a stereo clip with its own Volume, Pan, and Mute. Material mutes change the live balls, not the clip. Soloing an individual row isolates it from Break; the Balls group M/S can control the whole clip.
+- Full Take audio is retained as the source; Start/Through and Source Slice change what plays, not the stored source. The range, source edits, and selected Take audio are saved with the project and user presets. **After Hours Relay** uses steps 9–12 and **Orbit Handoff** uses steps 10–13 before returning to their ball patterns.
 - A random rack is generated the first time its Break needs audio. Play reuses the generated stereo source, which is embedded in the project and user presets. The circular arrow beside **Random rack** regenerates only the source audio so the range, slice, speed, and mix settings still apply.
 - Use the play icon beside the Break source to audition the processed clip from its onset, including its grid duration, slice, speed, reverse, and mix. Slice, speed, reverse, volume, and pan edits take effect during audition. Click again to stop. A running Step Lane continues in the background and becomes audible again after the preview.
 
@@ -85,7 +86,7 @@ Aim by moving the mouse, pull back and release, or press **Shoot**. Pocket six b
 
 ## Samples and WAV export
 
-Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
+Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. An empty selected slot stays silent in both preview and playback. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
 
 The rack has Material, Synth, and Texture banks. **Hybrid** preserves the material attack and adds an electronic tail. Sample Rack and Drum Rack accept WAV, AIFF, FLAC, OGG, and MP3, including drops from DAWs that provide the underlying file. Each sample uses up to the first three seconds of mono or stereo audio. The slot contents and selection are embedded in the project and user preset.
 

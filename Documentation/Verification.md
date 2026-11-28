@@ -14,7 +14,7 @@ ctest --test-dir build -C Release --output-on-failure
 - `club_game` covers collision outcomes, pocket scoring, scratches, and game feedback.
 - `drum_bank` covers the original drum voices, step timing, and stereo mixing.
 
-For processor and editor tests, configure with `-DRICOCHET_INTEGRATION_TESTS=ON`. Build and run `ricochet_smoke` in a graphical session and pass a temporary output directory. It exercises host timing with a mocked playhead, real audio blocks, WAV export and preview, editor interactions, live Break audition edits, and exact recall of embedded samples and random Break audio.
+For processor and editor tests, configure with `-DRICOCHET_INTEGRATION_TESTS=ON`. Build and run `ricochet_smoke` in a graphical session and pass a temporary output directory. It exercises host timing with a mocked playhead, real audio blocks, WAV export and preview, editor interactions, live Break audition edits, and exact recall of embedded samples and random Break audio. The workflow regressions cover live host tempo changes without restarting, immediate Take export after edits, full-length Break Takes with preset/project round-trips, mixer isolation for printed Break clips, and silent Sample Rack slots.
 
 ## macOS build checks
 

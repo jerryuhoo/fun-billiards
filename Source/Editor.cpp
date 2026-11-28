@@ -1345,7 +1345,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
         repaint();
     };
     breakSource.setComponentID("lane-break-source");breakSource.setTitle("Break audio source");
-    breakSource.setTooltip("Choose a random rack or reuse a Take from its first sound.");
+    breakSource.setTooltip("Use a rendered random rack or a Take from its first sound. Break uses its own mix; material mute and solo do not remix the file.");
     breakSource.onChange=[this]{
         const int id=breakSource.getSelectedId();
         if(id==1 || id>=100) {
@@ -1539,8 +1539,11 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     };
     addMixButtons(laneGroupMix,kLaneGroupMixIds,"lane-group","Step Lane");
     addMixButtons(drumGroupMix,kDrumGroupMixIds,"drum-group","Drum Rack");
-    for(size_t i=0;i<materialMixer.size();++i)
+    for(size_t i=0;i<materialMixer.size();++i) {
         addMixButtons(materialMixer[i],kLaneMaterialMixIds[i],"lane-material-"+String(int(i)),names[i]);
+        materialMixer[i].mute.setTooltip("Mute live "+String(names[i])+" steps. The printed Break is unchanged.");
+        materialMixer[i].solo.setTooltip("Solo live "+String(names[i])+" steps. Use Balls Solo to include the Break.");
+    }
     for(size_t i=0;i<drumRowMixer.size();++i)
         addMixButtons(drumRowMixer[i],kDrumRowMixIds[i],"drum-row-"+String(int(i)),kDrumLabels[i]);
     clearDrumGrid.onClick=[this]{
@@ -1638,7 +1641,7 @@ void Editor::updateBreakControls(const LaneSettings& lane) {
     if(source!=shownBreakSource || captures.size()!=shownBreakCaptures) {
         shownBreakSource=source;shownBreakCaptures=captures.size();
         breakSource.clear(dontSendNotification);
-        breakSource.addItem("Random rack",1);
+        breakSource.addItem("Random rack (audio)",1);
         if(source.first==0 && source.second.isNotEmpty())
             breakSource.addItem(source.second+" (saved)",2);
         for(auto item=captures.rbegin();item!=captures.rend();++item)
@@ -3299,7 +3302,8 @@ void Editor::paint(Graphics& g) {
     } else if(panel==Panel::impact) {
         if(!p.rack.enabled) word(g,"BALL-TO-BALL EFFECTS USE MOVING BALLS.",{742,445,274,14},9,dim);
     } else if(panel==Panel::laneBreak && p.lane.enabled) {
-        word(g,"SOURCE",{742,171,274,20},10,dim,Justification::centredLeft,true);
+        word(g,"AUDIO SOURCE",{742,171,99,20},10,dim,Justification::centredLeft,true);
+        word(g,"SEPARATE FROM MATERIAL MIX",{844,171,172,20},9,dim,Justification::centredRight);
         word(g,"START",{742,231,132,20},10,dim,Justification::centredLeft,true);
         word(g,"THROUGH",{884,231,132,20},10,dim,Justification::centredLeft,true);
         word(g,"SOURCE SLICE",{742,292,165,19},10,dim,Justification::centredLeft,true);

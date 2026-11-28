@@ -39,9 +39,16 @@ void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=
         PNGImageFormat format; check(format.writeImageToStream(screenshot,*stream),"Could not save screenshot");
     }
 }
+#include "LaneWorkflowRegression.inc"
+#include "EmptySlotRegression.inc"
+#include "LongBreakRegression.inc"
 int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI setup;
+        checkLaneWorkflowRegressions();
+        verifyEmptySlotEngine();
+        verifyEmptySlotProcessor();
+        verifyLongBreakRegression();
         using UpdateStatus=rb::UpdateCheck::Status;
         check(rb::UpdateCheck::parseRelease(200,String("{\"tag_name\":\"v")+JucePlugin_VersionString+"\"}").status==UpdateStatus::current &&
               rb::UpdateCheck::parseRelease(200,"{\"tag_name\":\"v99.2.1\"}").status==UpdateStatus::available &&
