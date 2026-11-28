@@ -198,7 +198,7 @@ private:
     void setClubMode(bool);
     void drawClub(juce::Graphics&);
     bool launch();
-    juce::ComboBox laneCount, laneDivision, laneBrush, diceScope, handoff, exportStart;
+    juce::ComboBox laneCount, laneDivision, diceScope, handoff, exportStart;
     juce::ComboBox breakSource, breakEnd;
     juce::TextButton breakTab{"BREAK"}, breakButton{"BREAK OFF"}, breakRegenerate, breakPreview;
     juce::Slider breakIn, breakOut, breakSpeed;
@@ -281,6 +281,7 @@ private:
     static constexpr int breakSelection=-2;
     int selectedLane=-1, laneDragSlot=-1;
     std::pair<int,int> inspectedLaneMaterial{-1,0};
+    int laneMaterial=1;
     float laneDragY=0.f, laneDragDb=0.f;
     void setLaneMaterial(int material);
     void refreshLaneInspector(const LaneSettings&);

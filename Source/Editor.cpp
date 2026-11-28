@@ -1179,12 +1179,6 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     laneCount.setComponentID("lane-count");
     for(int i=0;i<3;++i) laneDivision.addItem(kLaneDivisionLabels[i],i+1);
     laneDivision.setTitle("Lane note division");
-    for(int i=0;i<types;++i) laneBrush.addItem(names[size_t(i)],i+1);
-    laneBrush.setSelectedId(1,dontSendNotification);
-    laneBrush.setComponentID("lane-material");
-    laneBrush.setTitle("Ball material");
-    laneBrush.setTooltip("Change the selected ball's material or choose a material to place.");
-    laneBrush.onChange=[this]{setLaneMaterial(laneBrush.getSelectedId());};
     laneClear.setTooltip("Clear the visible steps. Steps 9–16 are retained when using 8 steps.");
     laneClear.onClick=[this]{
         for(int i=0;i<proc.params().lane.count();++i) proc.clearLaneSlot(i);
@@ -1246,7 +1240,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
             repaint(laneGrid.toNearestInt());
         }
     };
-    for(auto* c:std::array<Component*,4>{&laneCount,&laneDivision,&laneBrush,&laneClear}) addChildComponent(*c);
+    for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneClear}) addChildComponent(*c);
     laneCountAttach=std::make_unique<CAttach>(proc.state,"lanecount",laneCount);
     laneDivisionAttach=std::make_unique<CAttach>(proc.state,"lanediv",laneDivision);
     diceScope.addItemList({"Rhythm + Material","Material Only","Rhythm Only"},1);
@@ -1579,7 +1573,7 @@ void Editor::showLaneControls(bool on) {
     laneGroupMix.setVisible(laneOn&&!clubOn);drumGroupMix.setVisible(laneOn&&!clubOn);
     for(auto& buttons:materialMixer) buttons.setVisible(on&&panel!=Panel::drums);
     for(auto& buttons:drumRowMixer) buttons.setVisible(on&&panel==Panel::drums);
-    for(auto* c:std::array<Component*,9>{&laneBrush,&laneClear,&laneGain,&lanePan,&diceScope,&lockTool,&undoDice,&shiftLaneLeft,&shiftLaneRight})
+    for(auto* c:std::array<Component*,8>{&laneClear,&laneGain,&lanePan,&diceScope,&lockTool,&undoDice,&shiftLaneLeft,&shiftLaneRight})
         c->setVisible(on && panel!=Panel::drums);
     lanePitch.setVisible(laneGain.isVisible() && selectedLane!=breakSelection);
     lanePalette.setVisible(lanePitch.isVisible());
@@ -1692,7 +1686,7 @@ void Editor::setLaneMaterial(int material) {
             inspectedLaneMaterial={selectedLane,material};
         }
     }
-    laneBrush.setSelectedId(material,dontSendNotification);
+    laneMaterial=material;
     repaint();
 }
 void Editor::refreshLaneInspector(const LaneSettings& p) {
@@ -1703,7 +1697,7 @@ void Editor::refreshLaneInspector(const LaneSettings& p) {
     const auto selection=std::pair{selectedLane,material};
     if(selection!=inspectedLaneMaterial) {
         inspectedLaneMaterial=selection;
-        if(material>0) laneBrush.setSelectedId(material,dontSendNotification);
+        if(material>0) laneMaterial=material;
     }
     const bool showBallControls=laneGain.isVisible() && !breakSelected;
     lanePitch.setVisible(showBallControls);
@@ -2012,8 +2006,7 @@ void Editor::resized() {
         buttons.restore.setBounds(983,y,29,23);
     }
     clearDrumGrid.setBounds(742,416,274,30);
-    laneDivision.setBounds(183,196,77,26);
-    laneBrush.setBounds(274,196,118,26);
+    laneDivision.setBounds(183,196,209,26);
     laneClear.setBounds(571,196,84,26);
     laneSwing.setBounds(412,197,145,25);
     diceScope.setBounds(77,255,161,24);lockTool.setBounds(252,255,39,24);
@@ -2480,7 +2473,7 @@ void Editor::mouseDown(const MouseEvent& e) {
         }
         const int i=laneSlotAt(e.position,p.lane.count());
         if(i<0) return;
-        const int brush=std::clamp(laneBrush.getSelectedId(),1,types),old=p.lane.steps[size_t(i)];
+        const int brush=laneMaterial,old=p.lane.steps[size_t(i)];
         laneDragSlot=-1;
         if(e.mods.isPopupMenu()) {
             proc.clearLaneSlot(i);
@@ -2772,7 +2765,6 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     word(g,fmt(bpm,1)+" BPM  /  "+fmt(count*lane.beatStep(),2)+" BEATS",badge,11,chalk,Justification::centred,true);
     word(g,"GRID",{77,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"DIVISION",{183,178,94,16},10,dim,Justification::centredLeft,true);
-    word(g,"MATERIAL",{275,178,94,16},10,dim,Justification::centredLeft,true);
     word(g,"SWING",{415,178,66,16},10,dim,Justification::centredLeft,true);
     const auto hint=lockTool.getToggleState()?"LOCK TOOL ON   /   CLICK A BALL OR REST TO TOGGLE ITS LOCK":
                  "CLICK TO PLACE / SELECT     SHIFT TO RECOLOUR     RIGHT-CLICK TO ERASE";
@@ -2877,7 +2869,7 @@ void Editor::drawLane(Graphics& g,const Params& p) {
     ballArt(g,now,8.5f,chalk,-1);
     for(int i=0;i<types;++i) {
         const auto x=79.f+115.f*i;
-        const bool selected=laneBrush.getSelectedId()==i+1;
+        const bool selected=laneMaterial==i+1;
         g.setColour(ink[size_t(i)].withAlpha(selected?.19f:.045f));g.fillRoundedRectangle(x-4,materialChipY,105,materialChipHeight,7);
         g.setColour(ink[size_t(i)].withAlpha(selected?.55f:.14f));g.drawRoundedRectangle(x-4,materialChipY,105,materialChipHeight,7,1);
         oval(g,{x+9,materialChipY+materialChipHeight*.5f},5.f,ink[size_t(i)]);

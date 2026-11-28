@@ -1524,17 +1524,17 @@ int main(int argc,char** argv) {
             p.set(rb::kLaneFxIds[1],rb::LaneReverse);
             const Point<float> ironChip{330.f,438.f};
             ed->mouseDown(event(ironChip,ironChip,ModifierKeys::leftButtonModifier,false));
-            auto* material=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-material"));
-            check(material && material->getSelectedId()==3 && p.get(rb::kLaneStepIds[1])==rb::types+3,
-                  "The Iron chip did not update the selected accented ball and material menu");
-            material->setSelectedId(5,sendNotificationSync);
+            check(ed->findChildWithID("lane-material")==nullptr && p.get(rb::kLaneStepIds[1])==rb::types+3,
+                  "The material chips should work without a second selector");
+            const Point<float> rubberChip{560.f,438.f};
+            ed->mouseDown(event(rubberChip,rubberChip,ModifierKeys::leftButtonModifier,false));
             check(p.get(rb::kLaneStepIds[1])==rb::types+5 && p.get(rb::kLanePitchIds[1])==7 &&
                   std::abs(p.get(rb::kLaneGainIds[1])+4)<1.e-4 && p.get(rb::kLaneFxIds[1])==rb::LaneReverse &&
                   (p.laneLocks()&(1u<<1)),"Changing the selected material changed other ball settings");
             const auto other=rb::table::project(rb::laneSlot(0,8));
             ed->mouseDown(event(other,other,ModifierKeys::leftButtonModifier,false));ed->mouseUp(event(other,other,0,false));
-            check(material->getSelectedId()==2 && p.get(rb::kLaneStepIds[0])==2 && p.get(rb::kLaneStepIds[1])==rb::types+5,
-                  "Selecting another ball should show its material without editing either ball");
+            check(p.get(rb::kLaneStepIds[0])==2 && p.get(rb::kLaneStepIds[1])==rb::types+5,
+                  "Selecting another ball should preserve both materials");
             const auto qp=rb::table::project(rb::laneSlot(3,8));
             ed->mouseMove(event(qp,qp,0,false));
             auto* fileTarget=dynamic_cast<FileDragAndDropTarget*>(ed.get());
