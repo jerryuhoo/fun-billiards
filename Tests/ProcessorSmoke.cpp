@@ -26,9 +26,10 @@ std::shared_ptr<const rb::Clip> waitForLoopEdit(rb::Processor& p,const std::shar
 }
 struct Host final : AudioPlayHead {
     double ppq=.22;
+    double bpm=120.;
     Optional<PositionInfo> getPosition() const override {
         PositionInfo info;
-        info.setIsPlaying(true); info.setBpm(120.);info.setPpqPosition(ppq);return info;
+        info.setIsPlaying(true); info.setBpm(bpm);info.setPpqPosition(ppq);return info;
     }
 };
 void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=1.f) {
@@ -534,18 +535,60 @@ int main(int argc,char** argv) {
                   recall.params().lane.division==2,"Legacy presets must clear grid overrides");
         }
         {
-            rb::Processor p;p.prepareToPlay(48000.,257);p.set("steplane",1);
+            Host host;host.bpm=127.5;
+            rb::Processor p;p.setPlayHead(&host);p.prepareToPlay(48000.,257);p.set("steplane",1);
+            AudioBuffer<float> tempoBlock(2,257);MidiBuffer tempoMidi;p.processBlock(tempoBlock,tempoMidi);
             std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
             auto* sync=dynamic_cast<ToggleButton*>(editor->findChildWithID("tempo-sync"));
-            auto* bpm=editor->findChildWithID("manual-bpm");
-            auto* label=editor->findChildWithID("manual-bpm-label");
-            check(sync && bpm && label && sync->getToggleState() && !bpm->isVisible() && !label->isVisible(),
-                  "SYNC must hide Manual BPM when Step Lane opens");
+            auto* bpm=dynamic_cast<Slider*>(editor->findChildWithID("manual-bpm"));
+            auto* shotTab=editor->findChildWithID("shot-tab");
+            auto* fxTab=editor->findChildWithID("lane-fx-tab");
+            auto* value=bpm?dynamic_cast<Label*>(bpm->findChildWithID("slider-value-field")):nullptr;
+            check(sync && bpm && value && sync->isVisible() && bpm->isVisible() &&
+                  sync->getY()==bpm->getY() && sync->getRight()<bpm->getX() && bpm->getBottom()<87 &&
+                  sync->getToggleState() && !bpm->isEnabled() && !value->isEditable() && value->getText()=="127.5 BPM",
+                  "The header should show a locked host tempo when Sync is on");
+            check(shotTab && !shotTab->isVisible() && fxTab && fxTab->isVisible(),
+                  "The Step Lane sidebar should open on FX without a Tempo tab");
+            const auto mouse=Desktop::getInstance().getMainMouseSource();
+            const auto time=Time::getCurrentTime();
+            const auto point=value->getLocalBounds().getCentre().toFloat();
+            auto event=[&](Component* component,Point<float> position,int modifiers,bool drag) {
+                return MouseEvent(mouse,position,ModifierKeys(modifiers),0.f,0.f,0.f,0.f,0.f,
+                                  component,component,time,point,time,1,drag);
+            };
             sync->setToggleState(false,sendNotificationSync);
-            check(p.get("sync")==0 && bpm->isVisible() && label->isVisible(),"Manual BPM should appear with SYNC off");
+            check(p.get("sync")==0 && bpm->isEnabled() && value->isEditableOnSingleClick() && value->getText()=="120 BPM",
+                  "Turning Sync off should restore the saved manual tempo");
+            bpm->showTextBox();
+            auto* input=value->getCurrentTextEditor();
+            check(input,"Clicking BPM must start numeric editing");
+            input->setText("151",false);
+            value->hideEditor(false);
+            check(p.get("bpm")==151 && value->getText()=="151 BPM","Typed BPM did not update the processor");
+            const auto dragTempo=[&](float dy) {
+                bpm->mouseDown(event(bpm,point,ModifierKeys::leftButtonModifier,false));
+                const auto end=point.translated(0.f,dy);
+                bpm->mouseDrag(event(bpm,end,ModifierKeys::leftButtonModifier,true));
+                bpm->mouseUp(event(bpm,end,0,true));
+            };
+            dragTempo(-24.f);
+            check(p.get("bpm")>151,"Dragging up should raise BPM");
+            const auto raised=p.get("bpm");
+            dragTempo(12.f);
+            const auto manual=p.get("bpm");
+            check(manual<raised && manual>151,"Dragging down should lower BPM without jumping to an absolute position");
             sync->setToggleState(true,sendNotificationSync);
-            check(p.get("sync")==1 && !bpm->isVisible() && !label->isVisible(),"Manual BPM did not hide when SYNC was enabled");
+            host.bpm=265.5;p.processBlock(tempoBlock,tempoMidi);
+            Thread::sleep(35);Timer::callPendingTimersSynchronously();
+            dragTempo(-24.f);
+            check(p.get("sync")==1 && !bpm->isEnabled() && !value->isEditable() && !value->getCurrentTextEditor() &&
+                  p.get("bpm")==manual && value->getText()=="265.5 BPM",
+                  "Sync must display the current host tempo without changing the manual setting");
+            saveImage(*editor,out.getChildFile("Fun Billiards - Synced Tempo.png"));
             sync->setToggleState(false,sendNotificationSync);
+            check(bpm->getValue()==manual,"Unsyncing must restore the same manual tempo");
+            saveImage(*editor,out.getChildFile("Fun Billiards - Manual Tempo.png"));
             p.set("bpm",240);p.set("lanecount",0);p.set("lanediv",2);
             for(int i=0;i<16;++i) p.clearLaneSlot(i);
             p.set(rb::kLaneStepIds[7],3);p.set(rb::kLanePitchIds[7],-36);
@@ -956,10 +999,10 @@ int main(int argc,char** argv) {
             click(rb::table::project(rb::laneSlot(1,16)));
             check(pitch->isVisible() && bank->isVisible() && std::abs(gain->getValue()-ballGain)<1.e-4,
                   "Clicking a ball must focus its mixer and ball controls");
-            auto* tempoTab=dynamic_cast<TextButton*>(ed->findChildWithID("shot-tab"));
-            check(tempoTab,"Missing Tempo tab");
-            tempoTab->onClick();
-            check(!from->isVisible(),"Tempo should hide the Break controls");
+            auto* fxTab=dynamic_cast<TextButton*>(ed->findChildWithID("lane-fx-tab"));
+            check(fxTab,"Missing FX tab");
+            fxTab->onClick();
+            check(!from->isVisible(),"FX should hide the Break controls");
             const Point<float> breakGrip{(x(5)+x(9))*.5f,299.f};
             click(breakGrip);
             check(breakTab->getToggleState() && from->isVisible() && p.params().lane.playsBreak() &&
@@ -1038,7 +1081,7 @@ int main(int argc,char** argv) {
                   "A muted Break should retain its configured range in projects and presets");
             breakTab->onClick();
             check(p.params().lane.breakMuted,"Opening the right Break tab should preserve the mute state");
-            tempoTab->onClick();
+            fxTab->onClick();
             click(breakGrip);
             check(breakTab->getToggleState() && from->isVisible() && p.params().lane.breakMuted &&
                   breakButton->getButtonText()=="BREAK MUTED",
@@ -1449,7 +1492,8 @@ int main(int argc,char** argv) {
             saveImage(*ed,out.getChildFile("Fun Billiards - Free Table Reset.png"));
             sync->setToggleState(false,sendNotificationSync);
             auto* bpm=dynamic_cast<Slider*>(ed->findChildWithID("manual-bpm"));
-            check(bpm && bpm->isVisible(),"Free Table's restored tempo controls did not respond");
+            check(bpm && bpm->isVisible() && bpm->isEnabled() && bpm->getBottom()<87,
+                  "Free Table's header tempo controls did not respond");
             bpm->setValue(177.,sendNotificationSync);
             check(p.params().glitch.bpm==177 && p.get("bpm")==146,"Free Table's new tempo leaked into Step Lane");
             check(p.powerBreak(),"Could not take a Power Break after Reset");ready(p);

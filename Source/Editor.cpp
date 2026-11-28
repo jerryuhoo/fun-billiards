@@ -12,7 +12,7 @@ Colour bg{0xff101610}, slab{0xff1a241b}, line{0xff3d4d41}, dim{0xffb1bfb1},
        light{0xfff1eee0}, mint{0xffa1e8b9}, gold{0xffefc67d};
 const std::array<Colour,types> ink{Colour(0xff63d7f9),Colour(0xffffad69),Colour(0xffb0aafa),Colour(0xfff6d97d),Colour(0xfff194b8)};
 
-constexpr std::array<const char*,8> ids{"angle","power","speed","elastic","pitch","volume","dark","bpm"};
+constexpr std::array<const char*,7> ids{"angle","power","speed","elastic","pitch","volume","dark"};
 constexpr std::array<const char*,3> rackIds{"balls","coupleamt","friction"};
 constexpr std::array<const char*,5> fxIds{"fxmix","chance","repeats","crushamt","ringhz"};
 constexpr std::array<const char*,5> fxTitles{"Wet mix","Hit chance","Repeats","Crush depth","Ring freq."};
@@ -59,7 +59,7 @@ File sampleFromDragText(const String& text) {
     }
     return File::isAbsolutePath(value)?File(value):File{};
 }
-constexpr std::array<const char*,8> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay","Manual BPM"};
+constexpr std::array<const char*,7> titles{"Angle","Force","Speed","Elasticity","Pitch fall","Volume decay","High decay"};
 String fmt(double v,int d=0){return String(v,d);}
 float shotAngle(Point<float> direction) {return float(std::atan2(direction.y,direction.x)*180./pi);}
 float pullPower(Point<float> pull) {
@@ -537,7 +537,7 @@ void Editor::Theme::drawPopupMenuItem(Graphics& g,const Rectangle<int>& area,boo
 Label* Editor::Theme::createSliderTextBox(Slider& s) {
     auto* label=LookAndFeel_V4::createSliderTextBox(s);
     label->setComponentID("slider-value-field");
-    label->setFont(numberFont(11.3f));
+    label->setFont(numberFont(s.getComponentID()=="manual-bpm"?12.f:11.3f));
     label->setColour(Label::textWhenEditingColourId,label->findColour(Label::textColourId));
     label->setColour(Label::backgroundWhenEditingColourId,Colours::transparentBlack);
     label->setColour(Label::outlineWhenEditingColourId,Colours::transparentBlack);
@@ -559,15 +559,17 @@ void Editor::Theme::drawLabel(Graphics& g,Label& label) {
     }
     const auto box=label.getLocalBounds().toFloat().reduced(.6f);
     const bool focused=label.isBeingEdited()||label.hasKeyboardFocus(true);
-    const float alpha=label.isEnabled()?1.f:.43f;
-    const auto top=focused?Colour(0xff344635):Colour(0xff24362b);
+    const auto* parent=label.getParentComponent();
+    const bool syncedTempo=!label.isEnabled() && parent && parent->getComponentID()=="manual-bpm";
+    const float alpha=label.isEnabled() || syncedTempo?1.f:.43f;
+    const auto top=syncedTempo?Colour(0xff1c2b21):focused?Colour(0xff344635):Colour(0xff24362b);
     g.setGradientFill(ColourGradient(top.withAlpha(alpha),box.getTopLeft(),
         Colour(0xff14231b).withAlpha(alpha),box.getBottomLeft(),false));
     g.fillRoundedRectangle(box,5.f);
     g.setColour((focused?gold:Colour(0xff52654f)).withAlpha(alpha*(focused?.95f:.74f)));
     g.drawRoundedRectangle(box,5.f,focused?1.2f:.8f);
     if(!label.isBeingEdited()) {
-        g.setColour(label.findColour(Label::textColourId).withMultipliedAlpha(alpha));
+        g.setColour((syncedTempo?mint:label.findColour(Label::textColourId)).withMultipliedAlpha(alpha));
         g.setFont(label.getFont());
         g.drawFittedText(label.getText(),label.getLocalBounds().reduced(4,0),Justification::centred,1,.8f);
     }
@@ -692,6 +694,7 @@ void Editor::Theme::drawButtonText(Graphics& g,TextButton& b,bool hi,bool down) 
     word(g,b.getButtonText(),r,b.getHeight()>31?13.f:10.8f,colour,Justification::centred,true);
 }
 void Editor::Theme::drawLinearSlider(Graphics& g,int x,int y,int w,int h,float pos,float,float,Slider::SliderStyle,Slider& s) {
+    if(s.getComponentID()=="manual-bpm") return;
     const float cy=float(y)+float(h)*.5f;
     const float begin=float(x)+5.f, end=std::max(begin,float(x+w)-5.f);
     pos=jlimit(begin,end,pos);
@@ -929,7 +932,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     gameplayTab.setComponentID("gameplay-tab");effectsTab.setComponentID("effects-tab");
     motionTab.setComponentID("shot-tab");rackTab.setComponentID("table-tab");impactTab.setComponentID("impact-tab");
     gameplayTab.onClick=[this]{tab(gameplayPage);};effectsTab.onClick=[this]{tab(effectsPage);};
-    motionTab.onClick=[this]{if(laneOn) setSampleRackExpanded(false);tab(Panel::motion);};
+    motionTab.onClick=[this]{tab(Panel::motion);};
     glitchTab.onClick=[this]{tab(Panel::glitch);};
     rackTab.onClick=[this]{if(laneOn) setSampleRackExpanded(false);tab(laneOn?Panel::drums:Panel::rack);};
     impactTab.onClick=[this]{tab(Panel::impact);};fillTab.onClick=[this]{tab(Panel::fill);};
@@ -1056,9 +1059,19 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     fxClear.onClick=[this]{for(auto* id:switchIds) proc.setModeParameter(id,0);};
     addAndMakeVisible(sync);addAndMakeVisible(shuffle);
     sync.setComponentID("tempo-sync");
-    sync.onClick=[this]{updateManualTempo();};
-    knobs.back().label.setComponentID("manual-bpm-label");
-    knobs.back().slide.setComponentID("manual-bpm");
+    sync.setTitle("Sync tempo to host");
+    sync.setTooltip("Follow the host tempo. Turn Sync off to set BPM manually.");
+    sync.onClick=[this]{updateTempoControls();};
+    bpm.setComponentID("manual-bpm");
+    bpm.setTitle("Tempo in BPM");
+    bpm.setTooltip("Click to type or drag up or down. Turn Sync off to edit.");
+    bpm.setSliderStyle(Slider::LinearBarVertical);
+    bpm.setTextBoxStyle(Slider::TextBoxRight,false,94,28);
+    bpm.setSliderSnapsToMousePosition(false);
+    bpm.setMouseDragSensitivity(240);
+    bpm.setMouseCursor(MouseCursor::UpDownResizeCursor);
+    bpm.setScrollWheelEnabled(false);
+    addAndMakeVisible(bpm);
     shot.setComponentID("shot");halt.setComponentID("stop");
     halt.setTitle("Stop");halt.setTooltip("Stop playback (Esc)");
     addAndMakeVisible(shot);addAndMakeVisible(dice);addAndMakeVisible(halt);
@@ -1177,7 +1190,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     laneMode.onClick=[this]{
         if(clubOn)setClubMode(false);
         if(!laneOn){proc.set("steplane",1);modeChanged(true);}
-        else if(panel==Panel::drums) tab(Panel::motion);
+        else if(panel==Panel::drums) tab(Panel::laneFx);
     };
     clubMode.onClick=[this]{if(!clubOn)setClubMode(true);};
     for(int count=1;count<=maxLaneSteps;++count)
@@ -1581,12 +1594,11 @@ void Editor::modeChanged(bool on) {
     dice.setTitle(on?"Roll a new rhythm and samples":"Play and capture a random shot");
     dice.setTooltip(on?"Roll a new rhythm and samples. Switch the sound immediately while looping.":
         "Randomize angle and force, fire, and capture the WAV.");
-    motionTab.setButtonText(on?"TEMPO":"SHOT");
     rackTab.setButtonText(on?"DRUMS":"TABLE");
     shot.setButtonText(on?"PLAY LANE":"FIRE");
     shot.setTitle(on?"Play Step Lane":"Fire a shot");
     shot.setTooltip(on?"Loop the pattern until Stop. With Sync, start on the next host beat.":"Fire at the selected angle and force");
-    tab(!on?freePage:panel==Panel::laneFx||panel==Panel::drums||panel==Panel::laneBreak?panel:Panel::motion);
+    tab(!on?freePage:panel==Panel::drums||panel==Panel::laneBreak?panel:Panel::laneFx);
 }
 void Editor::showLaneControls(bool on) {
     for(auto* c:std::array<Component*,3>{&laneCount,&laneDivision,&laneSwing}) c->setVisible(on);
@@ -1693,7 +1705,7 @@ void Editor::showLoadedPreset(const String& name,int factoryIndex) {
     refreshLaneInspector(lane);
     refreshCellFx(lane);
     if(lane.drumsEnabled) tab(Panel::drums);
-    else if(panel==Panel::drums) tab(Panel::motion);
+    else if(panel==Panel::drums) tab(Panel::laneFx);
     timerCallback();
     repaint();
 }
@@ -1831,11 +1843,17 @@ void Editor::bindModeControls() {
     for(size_t i=0;i<fxKnobs.size();++i) bind(fxKnobs[i].attach,fxIds[i],fxKnobs[i].slide);
     for(size_t i=0;i<fxToggle.size();++i) bind(fxAttachments[i],switchIds[i],fxToggle[i]);
     for(size_t i=3;i<fillSwitch.size();++i) bind(fillSwitchAttach[i],kFillIds[i],fillSwitch[i]);
-    bind(aSync,"sync",sync);bind(aShuffle,"shuffle",shuffle);
+    bind(aSync,"sync",sync);bind(aShuffle,"shuffle",shuffle);bind(aBpm,"bpm",bpm);
+    bpm.setDoubleClickReturnValue(false,120.);
+    bpm.textFromValueFunction=[this](double manual){
+        const auto host=proc.tempo();
+        if(sync.getToggleState() && host>0.) return fmt(host,1)+" BPM";
+        return fmt(manual)+" BPM";
+    };
     bind(stepAttach,"fxstep",stepMenu);bind(reverseAttach,"revstyle",reverseTiming);
     bind(couplingAttach,"couple",coupling);
     bind(keyAttach,"keymode",keyMode);bind(rootAttach,"keyroot",root);bind(scaleAttach,"keyscale",scale);
-    updateManualTempo();
+    updateTempoControls();
 }
 void Editor::tab(Panel next) {
     const auto previous=panel;
@@ -1855,7 +1873,7 @@ void Editor::tab(Panel next) {
     }
     gameplayTab.setVisible(free);effectsTab.setVisible(free);
     gameplayTab.setToggleState(gameplay,dontSendNotification);effectsTab.setToggleState(effects,dontSendNotification);
-    motionTab.setVisible(gameplay||lane);rackTab.setVisible(gameplay||lane);playTab.setVisible(gameplay);
+    motionTab.setVisible(gameplay);rackTab.setVisible(gameplay||lane);playTab.setVisible(gameplay);
     impactTab.setVisible(effects);glitchTab.setVisible(effects);fillTab.setVisible(effects);
     laneFxTab.setVisible(lane);laneFxTab.setToggleState(laneFx,dontSendNotification);
     breakTab.setVisible(lane);breakTab.setToggleState(editingBreak,dontSendNotification);
@@ -1867,8 +1885,7 @@ void Editor::tab(Panel next) {
     if(!editingBreak) breakSliceDrag.reset();
     if(lane) updateBreakControls(proc.params().lane);
     if(lane) {
-        motionTab.setBounds(741,135,65,24);rackTab.setBounds(811,135,65,24);
-        laneFxTab.setBounds(881,135,65,24);breakTab.setBounds(951,135,65,24);
+        rackTab.setBounds(741,135,88,24);laneFxTab.setBounds(834,135,88,24);breakTab.setBounds(927,135,89,24);
     } else {
         motionTab.setBounds(741,143,88,24);rackTab.setBounds(834,143,88,24);playTab.setBounds(927,143,89,24);
         impactTab.setBounds(741,143,88,24);glitchTab.setBounds(834,143,88,24);fillTab.setBounds(927,143,89,24);
@@ -1893,14 +1910,15 @@ void Editor::tab(Panel next) {
     fillBeats.setVisible(fill);fillBeatsLabel.setVisible(fill);glassShot.setVisible(fill);reroll.setVisible(fill);
     motionTab.setToggleState(motion,dontSendNotification);glitchTab.setToggleState(glitch,dontSendNotification);
     impactTab.setToggleState(impact,dontSendNotification);rackTab.setToggleState((free&&next==Panel::rack)||drums,dontSendNotification);
-    for(size_t i=0;i+1<knobs.size();++i) {
+    for(size_t i=0;i<knobs.size();++i) {
         auto& k=knobs[i];
         const bool show=i<4?motion&&free:impact;
         k.label.setVisible(show); k.slide.setVisible(show);
     }
-    updateManualTempo();
     updateTableControls(proc.params());
-    sync.setVisible(motion);shuffle.setVisible(impact);
+    shuffle.setVisible(impact);
+    if(clubOn) bpm.hideTextBox(true);
+    sync.setVisible(!clubOn);bpm.setVisible(!clubOn);
     updateSampleRack();
     updateFxControls();
     if(previous!=next) fxViewport.setViewPosition(0,0);
@@ -2022,14 +2040,19 @@ void Editor::updateTableControls(const Params& p) {
     coupling.setVisible(impact);couplingLabel.setVisible(impact);
     coupling.setEnabled(p.rack.enabled);rackKnobs[1].slide.setEnabled(p.rack.enabled);
 }
-void Editor::updateManualTempo() {
-    const bool show=!clubOn && panel==Panel::motion && !sync.getToggleState();
-    knobs.back().label.setVisible(show);
-    knobs.back().slide.setVisible(show);
+void Editor::updateTempoControls() {
+    const bool editable=!sync.getToggleState();
+    if(!editable && bpm.isEnabled()) bpm.hideTextBox(true);
+    if(bpm.isEnabled()!=editable) {
+        bpm.setEnabled(editable);
+        bpm.setMouseCursor(editable?MouseCursor::UpDownResizeCursor:MouseCursor::NormalCursor);
+    }
+    bpm.updateText();
 }
 void Editor::resized() {
     laneMode.setBounds(489,36,98,31);tableMode.setBounds(591,36,99,31);clubMode.setBounds(694,36,100,31);
     newRack.setBounds(220,562,173,43);
+    sync.setBounds(822,36,63,28);bpm.setBounds(891,36,95,28);
     settingsButton.setBounds(1000,34,31,33);
     if(settings) settings->setBounds(getLocalBounds());
     laneCount.setBounds(77,196,94,26);
@@ -2092,12 +2115,12 @@ void Editor::resized() {
     rackKnobs[2].label.setBounds(740,266,97,24);rackKnobs[2].slide.setBounds(839,266,178,24);
     powerShot.setBounds(742,406,275,42);
     rackMaterial.setBounds(843,345,173,26);
-    for(int i=0;i<8;++i) {
-        const int y=i<4?224+i*34:i<7?183+(i-4)*29:377;
-        knobs[size_t(i)].label.setBounds(740,y,97,26);
-        knobs[size_t(i)].slide.setBounds(839,y,178,26);
+    for(size_t i=0;i<knobs.size();++i) {
+        const int y=i<4?224+int(i)*34:183+(int(i)-4)*29;
+        knobs[i].label.setBounds(740,y,97,26);
+        knobs[i].slide.setBounds(839,y,178,26);
     }
-    sync.setBounds(742,424,116,29);shuffle.setBounds(742,272,274,27);
+    shuffle.setBounds(742,272,274,27);
     shot.setBounds(42,562,90,43);halt.setBounds(142,562,68,43);dice.setBounds(220,562,80,43);
     saveTake.setBounds(312,562,108,43);
     for(int i=0;i<types;++i) {
@@ -2123,6 +2146,7 @@ void Editor::timerCallback() {
     if(settings) settings->poll();
     if(!clubOn && laneOn!=(proc.get("steplane")>.5)) modeChanged(!laneOn);
     bindModeControls();
+    updateTempoControls();
     auto fresh=proc.latest();
     bool playbackChanged=false;
     if(auto snapshot=proc.playbackSnapshot()) {
@@ -3174,11 +3198,7 @@ void Editor::paint(Graphics& g) {
     displayTitle(g,"Fun Billiards",{84,16,444,46},37.f);
     word(g,"BILLIARD SEQUENCER   /   COLLISION INSTRUMENT", {86,60,435,19},11,gold,Justification::centredLeft,true);
     card(g,{481,29,321,45},Colour(0xff131e16),11.f);
-    const auto tempo=proc.tempo();
-    const bool syncOn=proc.getModeParameter("sync")>.5, host=syncOn&&tempo>0.;
-    const auto tempoLine=!syncOn&&!laneOn?String("FREE RUN"):(host?"HOST  ":"MANUAL  ")+fmt(host?tempo:proc.getModeParameter("bpm"),1)+" BPM";
-    word(g,clubOn?"CLUB ARCADE":tempoLine,{811,31,175,19},12,mint,Justification::centredRight,true);
-    word(g,"v" JucePlugin_VersionString "   /   SESSION CAPTURE",{811,53,175,19},10,dim,Justification::centredRight);
+    if(clubOn) word(g,"CLUB ARCADE",{811,36,175,28},12,mint,Justification::centredRight,true);
     g.setColour(brass.withAlpha(.64f));g.drawHorizontalLine(87,28,1030);
     if(clubOn){drawClub(g);return;}
     card(g,{27,98,687,516},slab);
@@ -3251,11 +3271,6 @@ void Editor::paint(Graphics& g) {
         word(g,"IN",{742,355,132,19},9,dim,Justification::centredLeft,true);
         word(g,"OUT",{884,355,132,19},9,dim,Justification::centredLeft,true);
         word(g,"SPEED",{742,406,132,20},9,dim,Justification::centredLeft,true);
-    } else if(panel==Panel::motion && p.lane.enabled) {
-        word(g,p.sync?"STARTS ON THE NEXT BEAT IF THE HOST IS PLAYING.":"PLAY AT THE MANUAL BPM BELOW.",{741,190,274,23},10,dim);
-        word(g,"LOOPS UNTIL YOU PRESS STOP.",{741,218,274,23},10,dim);
-        word(g,p.sync?"HOST TEMPO IS READ WHEN YOU PRESS PLAY.":"MANUAL BPM CAN CHANGE DURING PLAYBACK.",
-             {741,330,274,23},10,dim);
     }
     card(g,{725,float(rackY),306.f,float(sidebarBottom-rackY)},slab);
     if(rackOpen) {

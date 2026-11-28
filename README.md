@@ -32,7 +32,7 @@ Fun Billiards is a billiard-inspired instrument and step sequencer built with JU
 - Use the pattern dice to roll rhythm and material together, material alone, or rhythm alone. The lock icon and Option/Alt-click protect individual steps, including rests. **Undo Roll** restores the previous pattern.
 - The left and right arrows beside **Break** rotate the Step Lane by one step. Balls, their settings, step FX, locks, and the Break move together. The drum grid plays its original steps. A Break that crosses Step 01 continues across the seam.
 
-With **Sync** on and the host playing, the loop starts on the next quarter-note beat. With the host stopped, playback starts immediately. Turn Sync off to set **Manual BPM**. Changes to the pattern, mix, and manual tempo update the running loop at its current beat. Click a numeric field to type a value.
+Use **Sync** and the BPM field in the top-right corner. With Sync on, the field shows the host tempo and is read-only. The loop starts on the next quarter-note beat if the host is playing, or immediately if it is stopped. With Sync off, click the BPM field to type a value or drag it up or down. Pattern, mix, and manual tempo edits update the running loop at its current beat.
 
 ### Drum Rack
 

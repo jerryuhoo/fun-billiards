@@ -50,7 +50,7 @@ private:
         std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> attach;
     };
     Processor& proc;
-    std::array<Knob,8> knobs;
+    std::array<Knob,7> knobs;
     juce::Component fxBody;
     juce::Viewport fxViewport;
     std::array<Knob,5> fxKnobs;
@@ -115,10 +115,12 @@ private:
     juce::ComboBox coupling;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ComboBoxAttachment> couplingAttach;
     void tab(Panel);
-    void updateManualTempo();
+    void updateTempoControls();
     void updateTableControls(const Params&);
     juce::ToggleButton sync{"SYNC"}, shuffle{"SHUFFLE MATERIALS"};
+    juce::Slider bpm;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> aSync,aShuffle;
+    std::unique_ptr<juce::AudioProcessorValueTreeState::SliderAttachment> aBpm;
     struct DiceButton final : juce::TextButton {
         DiceButton():juce::TextButton("RANDOM SHOT") {}
         int result=5;
