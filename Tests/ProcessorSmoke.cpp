@@ -42,6 +42,11 @@ void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=
 #include "LaneWorkflowRegression.inc"
 #include "EmptySlotRegression.inc"
 #include "LongBreakRegression.inc"
+#include "Round2TakePreview.inc"
+#include "Round2Export.inc"
+#include "Round2Lifecycle.inc"
+#include "Round2Transport.inc"
+#include "Round2BreakImport.inc"
 int main(int argc,char** argv) {
     try {
         ScopedJuceInitialiser_GUI setup;
@@ -49,6 +54,11 @@ int main(int argc,char** argv) {
         verifyEmptySlotEngine();
         verifyEmptySlotProcessor();
         verifyLongBreakRegression();
+        verifyTakePreviewPreservesLane();
+        verifyRound2Export();
+        verifyRound2Lifecycle();
+        verifyRound2Transport();
+        verifyRound2BreakImport();
         using UpdateStatus=rb::UpdateCheck::Status;
         check(rb::UpdateCheck::parseRelease(200,String("{\"tag_name\":\"v")+JucePlugin_VersionString+"\"}").status==UpdateStatus::current &&
               rb::UpdateCheck::parseRelease(200,"{\"tag_name\":\"v99.2.1\"}").status==UpdateStatus::available &&
@@ -1041,6 +1051,9 @@ int main(int argc,char** argv) {
             from->setSelectedId(5,sendNotificationSync);
             through->setSelectedId(9,sendNotificationSync);
             source->setSelectedItemIndex(1,sendNotificationSync);
+            for(int i=0;i<500 && p.breakTakeSelection().first!=capture.id;++i) {
+                Thread::sleep(10);Timer::callPendingTimersSynchronously();
+            }
             auto* regenerate=ed->findChildWithID("lane-break-regenerate");
             check(regenerate && regenerate->isVisible() && !regenerate->isEnabled() && !p.regenerateBreakRack(),
                   "A Take source must disable the random rack regeneration action");
@@ -1438,10 +1451,11 @@ int main(int argc,char** argv) {
                       "Preview icon did not show its active take");
                 for(int tries=0;tries<500;++tries) {
                     p.processBlock(buffer,midi);
-                    if(p.playedSamples.load()>=0) break;
+                    if(p.takePreviewPosition()>0) break;
                     Thread::sleep(2);
                 }
-                check(p.playedSamples.load()==256,"Take preview must start immediately while the host is off-grid");
+                check(p.takePreviewPosition()==256 && p.playedSamples.load()==-1,
+                      "Take preview must start immediately off-grid without moving the stopped lane");
                 for(int channel=0;channel<2;++channel)
                     check(std::equal(expected.getReadPointer(channel),expected.getReadPointer(channel)+256,buffer.getReadPointer(channel)),
                           "Take preview did not play the selected stereo WAV");

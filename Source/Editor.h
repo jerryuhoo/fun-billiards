@@ -93,6 +93,7 @@ private:
     std::vector<float> uiParams;
     double lastUiTempo=-1;
     int lastUiCursor=-999;
+    bool lastUiHostPaused=false;
     std::array<juce::ToggleButton,5> fillSwitch;
     std::array<std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>,5> fillSwitchAttach;
     juce::TextButton fillTab{"FILL"}, glassShot{"GLASS SUCK-IN"}, reroll{"REROLL TONE"};
@@ -208,7 +209,8 @@ private:
     DiceButton breakDice;
     std::pair<int,juce::String> shownBreakSource{-1,{}};
     size_t shownBreakCaptures=0;
-    Ref shownBreakAudio;
+    uint64_t breakTakeImportTicket=0;
+    int loadingBreakTakeId=0;
     BreakWave shownBreakWave;
     enum class BreakHandle { move, start, end };
     struct BreakDrag {BreakHandle handle;float x;int start,end,count;};

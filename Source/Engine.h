@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 #include "DrumBank.h"
+#include "PitchedResampler.h"
 
 namespace rb {
 constexpr double pi = 3.14159265358979323846, width = 1.6, height = 1., radius = .019;
@@ -688,18 +689,16 @@ inline Sample hybridVoice(const Sample& attack,const Sample& color,double blend)
     return o;
 }
 
-inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,double depth,int ma,int mb,const PlaySettings& play={},double pitchRatio=1.) {
+inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,double depth,int ma,int mb,const PlaySettings& play={},double pitchRatio=1.,PitchedResampler* shared=nullptr) {
     Sample o; o.rate=rate;
     const auto n=std::min(size_t(std::llround(rate*.48)),
         size_t(std::ceil(rate*std::max(a.left.size()/a.rate,b.left.size()/b.rate))));
     o.left.resize(n);o.right.resize(n);
     depth=std::clamp(depth,0.,1.);
-    auto read=[](const Sample& s,double index, bool right) {
-        auto& data=right && s.right.size()==s.left.size()?s.right:s.left;
-        auto k=size_t(index);
-        if(k>=data.size()) return 0.;
-        return double(data[k])+(index-double(k))*double((k+1<data.size()?data[k+1]:0.f)-data[k]);
-    };
+    PitchedResampler local;
+    auto& resampler=shared?*shared:local;
+    const auto* filterA=resampler.kernel(a.rate/rate);
+    const auto* filterB=resampler.kernel(b.rate/rate);
     constexpr double base[types]={980.,233.,543.,710.,108.};
     double envA=0.,envB=0.,phiA=0.,phiB=.6;
     const double attack=1.-std::exp(-1./(.0015*rate)), release=1.-std::exp(-1./(.020*rate));
@@ -708,7 +707,8 @@ inline Sample excitePair(const Sample& a,const Sample& b,double rate,int mode,do
     auto follow=[&](double& e,double x) {const auto v=std::abs(x);e+=(v-e)*(v>e?attack:release);};
     for(size_t i=0;i<n;++i) {
         const double ia=double(i)*a.rate/rate, ib=double(i)*b.rate/rate;
-        const double al=read(a,ia,false),ar=read(a,ia,true),bl=read(b,ib,false),br=read(b,ib,true);
+        const auto [al,ar]=resampler.read(a.left,a.right,ia,filterA);
+        const auto [bl,br]=resampler.read(b.left,b.right,ib,filterB);
         const double x=(al+ar)*.5, y=(bl+br)*.5;
         double l=.65*(al+bl), r=.65*(ar+br);
         if(mode>0 && depth>0.) {
@@ -913,6 +913,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
     out.left.resize(n); out.right.resize(n);
     size_t end=0,cutAt=0;
     double cutFade=.012;
+    PitchedResampler pitched;
     for(size_t h=0;h<events.size();++h) {
         auto& hit=events[h];
         const auto stage=out.anchor>0?2.0*hit.t/out.anchor:moving?std::max(0.,(hit.t-events.front().t)*2.2):double(h);
@@ -932,7 +933,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const auto voiceMaterial=primaryAudible?hit.material:hit.other;
         Sample combined;
         if(primaryAudible && partnerAudible) {
-            combined=excitePair(*chosen,*partner,rate,(hit.prism?2:hit.pair?p.rack.mode:0),hit.prism?.88:p.rack.depth,hit.material,hit.other,p.play,pitchRatio);
+            combined=excitePair(*chosen,*partner,rate,(hit.prism?2:hit.pair?p.rack.mode:0),hit.prism?.88:p.rack.depth,hit.material,hit.other,p.play,pitchRatio,&pitched);
             if(combined.left.size()>1) voice=&combined;
         }
         Sample frozen;
@@ -956,6 +957,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         }
         const auto& a=voice->left; const auto& b=voice->right;
         const double inc=pitchRatio*voice->rate/rate;
+        const auto* pitchFilter=pitched.kernel(inc);
         const double d=1-std::exp(-stage*.4);
         const double cutoff=std::min(rate*.45,18000.*std::exp(-p.dark*d*4.0));
         const double alpha=1-std::exp(-2*pi*cutoff/rate);
@@ -978,9 +980,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
                 hit.payoff==2?hit.t:out.anchor*.30)*rate));
             if(k>0) out.visuals.push_back({double(at-k)/rate,hit.p,HitReverse|HitInward,float(hit.impact),voiceMaterial,double(k)/rate});
             for(size_t j=0;j<k && j<at;++j) {
-                const auto ix=std::min(a.size()-1,size_t(double(k-1-j)*inc));
+                const double source=std::min(double(a.size()-1),double(k-1-j)*inc);
+                const auto mono=pitchFilter?pitched.read(a,b,source,pitchFilter).left:a[size_t(source)];
                 const auto env=std::sin(pi*.5*double(j)/std::max(size_t(1),k));
-                const float z=float((hit.payoff==2?.93:.42)*a[ix]*env*std::min(1.,double(k-1-j)/18.));
+                const float z=float((hit.payoff==2?.93:.42)*mono*env*std::min(1.,double(k-1-j)/18.));
                 out.left[at-k+j]+=z*.80f;out.right[at-k+j]+=z*.80f;
             }
         }
@@ -1022,10 +1025,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
                 out.visuals.push_back({double(offset-lead)/rate,hit.p,HitReverse|HitInward,float(hit.impact),voiceMaterial,double(lead)/rate});
                 for(size_t j=0;j<lead;++j) {
                     const double source=double(lead-1-j)*inc;
-                    const auto k=std::min(a.size()-2,size_t(source));
-                    const auto f=std::clamp(source-k,0.,1.);
-                    const auto x=a[k]+f*(a[k+1]-a[k]);
-                    const auto y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+                    const auto [x,y]=pitched.read(a,b,std::min(source,double(a.size()-1)),pitchFilter);
                     const auto rise=std::pow(std::sin(pi*.5*double(j)/lead),2.);
                     const auto taper=std::min(1.,double(lead-1-j)/(rate*.0016));
                     const float g=float(rise*taper*fx.mix*.82);
@@ -1047,7 +1047,7 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         double l=0,r=0;
         for(size_t j=0;dry>0 && j<count;++j) {
             double pos=double(j)*inc; auto k=size_t(pos); if(k+1>=a.size()) break;
-            auto f=pos-double(k); auto x=a[k]+f*(a[k+1]-a[k]); auto y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+            const auto [x,y]=pitched.read(a,b,pos,pitchFilter);
             l+=alpha*(x-l); r+=alpha*(y-r);
             auto ramp=float(std::min({1.,double(j)/24.,double(count-1-j)/96.}));
             out.left[offset+j]+=float(l)*gl*ramp*dry; out.right[offset+j]+=float(r)*gr*ramp*dry;
@@ -1059,6 +1059,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const auto bits=std::clamp(14-int(std::lround(fx.crushAmount*11.)),3,14);
         const double levels=double(1<<(bits-1));
         const auto hold=std::max(size_t(1),size_t(std::llround(rate/(rate*.92*std::pow(.03125,fx.crushAmount)))));
+        // Pitch-filter each repeated slice once; bitcrush and ring carrier still
+        // run per repeat at their original rate/phase.
+        std::vector<PitchedResampler::Stereo> repeated;
+        if(pitchFilter && countTaps>1) repeated.reserve(slice);
         for(int tap=0;tap<countTaps;++tap) {
             const size_t to=offset+size_t(tap)*interval;
             if(to>=n) break;
@@ -1078,9 +1082,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             const double phase=2*pi*std::min(rate*.225,fx.ringHz*(1.+.09*tap))/rate;
             for(size_t j=0;j<len;++j) {
                 const double xPos=double(fx.reverse?slice-1-j:j)*inc;
-                const auto k=std::min(a.size()-2,size_t(xPos));
-                const auto f=std::clamp(xPos-double(k),0.,1.);
-                const double x=a[k]+f*(a[k+1]-a[k]), y=b.size()==a.size()?b[k]+f*(b[k+1]-b[k]):x;
+                const auto sample=j<repeated.size()?repeated[j]:
+                    pitched.read(a,b,std::min(xPos,double(a.size()-1)),pitchFilter);
+                if(pitchFilter && countTaps>1 && j==repeated.size()) repeated.push_back(sample);
+                const auto [x,y]=sample;
                 fl+=alpha*(x-fl); fr+=alpha*(y-fr);
                 double xfx=fl, yfx=fr;
                 if(fx.crush) {

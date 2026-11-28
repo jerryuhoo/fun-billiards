@@ -597,5 +597,6 @@ int main() {
               ballsSolo.drumHits==0,"The Balls group solo should include the independent Break audio");
 
     }
+#include "Round2Resample.inc"
     std::cout<<"PASS: 30 samples, 360 angles, sync, speed loss, decay, shuffle, custom stereo, determinism, four glitch modes, wet/odds bypass, timed repeats and tail, swept multi-ball dynamics, all cross modes, toys, fill duration, exact anchors, geometry lock, called outcomes, groove, selective tuning, all six rail sockets, 60 new stereo voices, palette bypass, hybrid attack, custom priority, reverse lead parity, effect markers and bounded intro, exact Step Lane, accents, rests, 8/16 and manual BPM\n";
 }
