@@ -228,10 +228,9 @@ private:
     void updateBreakControls(const LaneSettings&);
     juce::ComboBox lanePresets, fxTarget, fxCellReverse, drumKitMenu;
     juce::TextButton previousPreset, nextPreset;
-    int factoryPresetIndex=-1;
     void selectFactoryPreset(int index);
     void stepFactoryPreset(int direction);
-    void showLoadedPreset(const juce::String& name,int factoryIndex);
+    void showLoadedPreset();
     juce::ToggleButton drumMaster{"DRUMS ON"};
     struct MixButtons {
         juce::TextButton mute{"M"}, solo{"S"};

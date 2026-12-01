@@ -108,6 +108,10 @@ struct StoredRackBreak {
     juce::String encoded;
 };
 struct FactoryLane;
+struct LanePresetSelection {
+    juce::String name;
+    int factoryIndex=-1;
+};
 class Processor final : public juce::AudioProcessor, private juce::AudioProcessorValueTreeState::Listener, private juce::Timer {
 public:
     Processor();
@@ -141,7 +145,9 @@ public:
     BreakWave breakTakeWaveform() const;
     BreakWave breakRackWave(bool fromImpact) const;
     juce::String serialiseLanePreset() const;
-    bool loadLanePreset(const juce::String& xml);
+    bool loadLanePreset(const juce::String& xml,const juce::String& name="User Preset");
+    bool saveLanePreset(const juce::File& target);
+    LanePresetSelection currentLanePreset() const {juce::ScopedLock lock(meta);return lanePreset;}
     static constexpr int maxPresetBytes=720*1024*1024;
     bool undoRoll();
     bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
@@ -208,7 +214,7 @@ public:
     void getStateInformation(juce::MemoryBlock&) override;
     void setStateInformation(const void*,int) override;
 private:
-    bool applyBuiltInLane(const FactoryLane&);
+    bool applyBuiltInLane(const FactoryLane&,LanePresetSelection);
     const std::atomic<float>* const stepLaneEnabled;
     struct LaneGridParameters {
         const std::atomic<float> *count,*extraCount,*division,*extraDivision,*swing,*start,*end;
@@ -243,6 +249,7 @@ private:
     std::shared_ptr<const Clip> lastClip;
     std::vector<Capture> captures;
     std::optional<LaneSettings> laneUndo;
+    LanePresetSelection lanePreset;
     ClubRound club=newClubRound();
     std::shared_ptr<const ClubReplay> clubReplay;
     int clubSerial=0,clubBest=0;

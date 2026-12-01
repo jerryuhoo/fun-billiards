@@ -1176,14 +1176,14 @@ void Processor::setLaneDivision(int division) {
 }
 bool Processor::loadFactoryLane(int index) {
     if(index<0 || index>=int(std::size(factoryLaneNames))) return false;
-    return applyBuiltInLane(factoryLane(size_t(index)));
+    return applyBuiltInLane(factoryLane(size_t(index)),{factoryLaneNames[index],index});
 }
 bool Processor::loadInitLane() {
     FactoryLane patch;
     patch.lane.steps.fill(0);
-    return applyBuiltInLane(patch);
+    return applyBuiltInLane(patch,{initPresetName,-1});
 }
-bool Processor::applyBuiltInLane(const FactoryLane& patch) {
+bool Processor::applyBuiltInLane(const FactoryLane& patch,LanePresetSelection selection) {
     if(busy.load()) return false;
     const auto& lane=patch.lane;const auto& fx=patch.fx;
     setLaneStepCount(lane.count());setLaneDivision(lane.division);
@@ -1212,16 +1212,18 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch) {
         set(kLaneRhythmIds[i],float(lane.rhythms[size_t(i)]));
         set(kLaneMixIds[i],float(lane.fxMix[size_t(i)]));set(kLaneReverseIds[i],float(lane.fxReverse[size_t(i)]));
     }
-    bool hadTake;
+    bool metadataChanged;
     {
         const ScopedLock lock(meta);
         laneUndo.reset();
-        hadTake=breakTake.audio||breakRack.rack;
+        const bool hadTake=breakTake.audio||breakRack.rack;
+        metadataChanged=hadTake || lanePreset.name!=selection.name || lanePreset.factoryIndex!=selection.factoryIndex;
+        lanePreset=std::move(selection);
         invalidateBreakImport();
         breakTake={};breakTakeWave={};breakTakeId=0;breakRack={};++breakSourceEpoch;
         if(hadTake) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
-    if(hadTake) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    if(metadataChanged) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     queueLanePlayback(0,LaneRender::replace);
     return true;
 }
@@ -1246,7 +1248,24 @@ String Processor::serialiseLanePreset() const {
     appendRackBreak(e,rack);
     return e.toString();
 }
-bool Processor::loadLanePreset(const String& xml) {
+bool Processor::saveLanePreset(const File& target) {
+    if(target==File{}) return false;
+    const auto text=serialiseLanePreset();
+    const auto bytes=text.getNumBytesAsUTF8();
+    if(bytes==0 || bytes>maxPresetBytes) return false;
+    TemporaryFile temp(target,TemporaryFile::useHiddenFile);
+    {
+        auto stream=temp.getFile().createOutputStream();
+        if(!stream || !stream->write(text.toRawUTF8(),bytes)) return false;
+        stream->flush();
+        if(stream->getStatus().failed()) return false;
+    }
+    if(!temp.overwriteTargetFileWithTemporary()) return false;
+    {const ScopedLock lock(meta);lanePreset={target.getFileNameWithoutExtension(),-1};}
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    return true;
+}
+bool Processor::loadLanePreset(const String& xml,const String& name) {
     if(xml.getNumBytesAsUTF8()>maxPresetBytes || busy.load()) return false;
     const auto tree=parseXML(xml);
     if(!tree || !tree->hasTagName("FUN_BILLIARDS_LANE")) return false;
@@ -1310,18 +1329,20 @@ bool Processor::loadLanePreset(const String& xml) {
     }
     if(!valid) return false;
     for(const auto& edit:edits) set(edit.first,edit.second);
-    bool sourceChanged;
+    bool metadataChanged;
     {
         const ScopedLock lock(meta);
         laneUndo.reset();
-        sourceChanged=bool(samples)||breakTake.audio||take->audio||breakRack.rack||rack->rack;
+        const bool sourceChanged=bool(samples)||breakTake.audio||take->audio||breakRack.rack||rack->rack;
+        metadataChanged=sourceChanged || lanePreset.name!=name || lanePreset.factoryIndex>=0;
+        lanePreset={name,-1};
         if(samples) imported=std::move(*samples);
         invalidateBreakImport();
         breakTake=std::move(*take);breakTakeWave=takeWave;breakTakeId=0;
         breakRack=std::move(*rack);++breakSourceEpoch;
         if(sourceChanged) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
-    if(sourceChanged) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
+    if(metadataChanged) updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
     queueLanePlayback(0,LaneRender::replace);
     return true;
 }
@@ -2020,8 +2041,14 @@ void Processor::getStateInformation(MemoryBlock& m) {
     SampleAssignments samples;
     SampleAssignment take;
     StoredRackBreak rack;
-    {ScopedLock lock(meta);samples=imported;take=breakTake;rack=breakRack;}
+    LanePresetSelection selection;
+    {ScopedLock lock(meta);samples=imported;take=breakTake;rack=breakRack;selection=lanePreset;}
     if(auto xml=state.copyState().createXml()) {
+        if(selection.name.isNotEmpty()) {
+            auto* preset=xml->createNewChildElement("LANE_PRESET");
+            preset->setAttribute("name",selection.name);
+            preset->setAttribute("factory",selection.factoryIndex>=0);
+        }
         appendSamples(*xml,samples);
         appendBreakTake(*xml,take);
         appendRackBreak(*xml,rack);
@@ -2061,6 +2088,14 @@ void Processor::setStateInformation(const void* b,int n) {
             else sampleError="Could not find or read "+file.getFileName()+".";
         }
         for(int i=0;i<types;++i) xml->removeAttribute("sample"+String(i));
+        LanePresetSelection selection;
+        if(auto* preset=xml->getChildByName("LANE_PRESET")) {
+            selection.name=preset->getStringAttribute("name").substring(0,255);
+            if(preset->getBoolAttribute("factory"))
+                for(size_t i=0;i<std::size(factoryLaneNames);++i)
+                    if(selection.name==factoryLaneNames[i]) {selection.factoryIndex=int(i);break;}
+            xml->removeChildElement(preset,true);
+        }
         auto saved=ValueTree::fromXml(*xml);
         auto restoreMissing=[&](const String& id) { if(!saved.getChildWithProperty("id",id).isValid()) {
             if(auto* param=state.getParameter(id)) {
@@ -2105,6 +2140,7 @@ void Processor::setStateInformation(const void* b,int n) {
         {
             const ScopedLock lock(meta);
             imported=std::move(samples);
+            lanePreset=std::move(selection);
             invalidateBreakImport();
             breakTake=std::move(*take);breakTakeWave=takeWave;breakTakeId=0;
             breakRack=std::move(*rack);++breakSourceEpoch;

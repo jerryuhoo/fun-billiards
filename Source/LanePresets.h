@@ -2,6 +2,7 @@
 #include "Engine.h"
 
 namespace rb {
+inline constexpr const char* initPresetName="Init Preset";
 inline constexpr const char* factoryLaneNames[]{
     "Pocket Dust","Glass Pickup","Rust Ratchet","Neon Replies","Rubber Swing","After Hours Relay",
     "Pearl Skips","Mahogany Answer","Soda Pop","Mercury Stairs","Glass Rewind","Porcelain Tripwire",

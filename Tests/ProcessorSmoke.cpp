@@ -79,6 +79,42 @@ int main(int argc,char** argv) {
         if(ctest) std::cout<<"Smoke test output: "<<out.getFullPathName()<<std::endl;
         File clipFile;
         {
+            rb::Processor p;
+            check(p.loadFactoryLane(2),"Could not load the preset navigation fixture");
+            p.set(rb::kLanePanIds[0],47);
+            for(int open=0;open<2;++open) {
+                const auto editor=makeTestEditor(p);
+                const auto* menu=dynamic_cast<ComboBox*>(editor->findChildWithID("lane-presets"));
+                check(menu && menu->getTextWhenNothingSelected()=="Rust Ratchet" && p.get(rb::kLanePanIds[0])==47,
+                      "Opening an editor must show the loaded factory preset and retain edits");
+            }
+            MemoryBlock state;p.getStateInformation(state);
+            rb::Processor recalled;
+            recalled.setStateInformation(state.getData(),int(state.getSize()));
+            const auto editor=makeTestEditor(recalled);
+            auto* next=dynamic_cast<TextButton*>(editor->findChildWithID("next-preset"));
+            check(next && recalled.currentLanePreset().name=="Rust Ratchet","Project recall lost the preset name");
+            next->onClick();
+            check(recalled.currentLanePreset().name=="Neon Replies","Next must advance from the restored factory preset");
+
+            const auto file=out.getNonexistentChildFile("Custom lane",".fbpreset");
+            check(recalled.saveLanePreset(file) && recalled.currentLanePreset().name==file.getFileNameWithoutExtension(),
+                  "Save As must remember the user preset only after writing the file");
+            const auto xml=file.loadFileAsString();
+            check(recalled.loadLanePreset(xml,"Rust Ratchet") && !recalled.loadLanePreset("bad","Wrong name") &&
+                  recalled.currentLanePreset().name=="Rust Ratchet" && recalled.currentLanePreset().factoryIndex==-1,
+                  "A user preset may share a factory name, and a failed load must preserve its identity");
+            check(!recalled.saveLanePreset(file.getChildFile("invalid.fbpreset")) &&
+                  recalled.currentLanePreset().name=="Rust Ratchet","A failed save must preserve the preset name");
+            MemoryBlock custom;recalled.getStateInformation(custom);
+            p.setStateInformation(custom.getData(),int(custom.getSize()));
+            check(p.currentLanePreset().name=="Rust Ratchet" && p.currentLanePreset().factoryIndex==-1,
+                  "A custom preset must remain custom after project recall");
+            MemoryBlock unnamed;AudioProcessor::copyXmlToBinary(*p.state.copyState().createXml(),unnamed);
+            p.setStateInformation(unnamed.getData(),int(unnamed.getSize()));
+            check(p.currentLanePreset().name.isEmpty(),"Older projects must clear a previously displayed preset name");
+        }
+        {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",0);p.set("sync",0);
             p.set("angle",-112);p.set("power",.8f);
             check(p.params().rack.railPockets && !p.params().rack.pocketSound && p.fire(false,22),

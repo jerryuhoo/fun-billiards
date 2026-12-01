@@ -46,7 +46,6 @@ std::array<Rectangle<float>,2> breakBands(const LaneSettings& lane) {
 }
 constexpr int sidebarTop=98, sidebarBottom=751, rackOpenY=478, rackClosedY=707;
 constexpr int initPresetItem=98, openPresetItem=99, savePresetItem=100;
-constexpr const char* initPresetName="Init Preset";
 Rectangle<int> sampleRackRow(int row) {return {736,517+41*row,284,36};}
 Rectangle<int> drumSampleRow(int row) {return {741,273+32*row,275,29};}
 Rectangle<int> drumGridRow(int row) {return {76,int(drumY+drumRowH*row),574,40};}
@@ -1462,7 +1461,7 @@ Editor::Editor(Processor& p):AudioProcessorEditor(p),proc(p) {
     lanePresets.onChange=[this] {
         const int id=lanePresets.getSelectedId();lanePresets.setSelectedId(0,dontSendNotification);
         if(id==initPresetItem) {
-            if(proc.loadInitLane()) showLoadedPreset(initPresetName,-1);
+            if(proc.loadInitLane()) showLoadedPreset();
         } else if(id==openPresetItem || id==savePresetItem) {
             chooseLanePresetFile(id==savePresetItem);
         } else {
@@ -1718,16 +1717,15 @@ void Editor::setBreakSlice(const LaneSettings& lane,int in,int out) {
     updateBreakControls(proc.params().lane);repaint();
 }
 void Editor::selectFactoryPreset(int index) {
-    if(proc.loadFactoryLane(index)) showLoadedPreset(factoryLaneNames[index],index);
+    if(proc.loadFactoryLane(index)) showLoadedPreset();
 }
 void Editor::stepFactoryPreset(int direction) {
     const auto count=int(std::size(factoryLaneNames));
+    const auto factoryPresetIndex=proc.currentLanePreset().factoryIndex;
     const auto index=factoryPresetIndex<0?(direction>0?0:count-1):(factoryPresetIndex+count+direction)%count;
     selectFactoryPreset(index);
 }
-void Editor::showLoadedPreset(const String& name,int factoryIndex) {
-    factoryPresetIndex=factoryIndex;
-    lanePresets.setTextWhenNothingSelected(name);
+void Editor::showLoadedPreset() {
     selectedLane=-1;
     breakDrag.reset();breakSliceDrag.reset();
     const auto lane=proc.params().lane;
@@ -1852,12 +1850,13 @@ void Editor::chooseLanePresetFile(bool save) {
         bool ok=false;
         if(save) {
             const auto target=path.withFileExtension("fbpreset");
-            if(target==path || !target.existsAsFile()) ok=target.replaceWithText(safe->proc.serialiseLanePreset());
+            if(target==path || !target.existsAsFile()) ok=safe->proc.saveLanePreset(target);
         }
-        else if(path.existsAsFile() && path.getSize()<=Processor::maxPresetBytes) ok=safe->proc.loadLanePreset(path.loadFileAsString());
+        else if(path.existsAsFile() && path.getSize()<=Processor::maxPresetBytes)
+            ok=safe->proc.loadLanePreset(path.loadFileAsString(),path.getFileNameWithoutExtension());
         safe->presetStatus=ok?(save?"PRESET SAVED":""):(save?"SAVE FAILED":"LOAD FAILED");
         safe->presetStatusUntil=Time::getMillisecondCounterHiRes()+4000.;
-        if(ok && !save) safe->showLoadedPreset(path.getFileNameWithoutExtension(),-1);
+        if(ok && !save) safe->showLoadedPreset();
         safe->repaint();
     });
 }
@@ -2290,6 +2289,10 @@ void Editor::timerCallback() {
     fxBypass.setToggleState(p.glitch.bypassed,dontSendNotification);
     updateTableControls(p);
     if(laneOn && !clubOn) {
+        const auto preset=proc.currentLanePreset();
+        const auto label=preset.name.isNotEmpty()?preset.name:String("LOAD PRESET");
+        if(lanePresets.getTextWhenNothingSelected()!=label)
+            lanePresets.setTextWhenNothingSelected(label);
         laneCount.setSelectedId(p.lane.count(),dontSendNotification);
         laneDivision.setSelectedId(p.lane.division+1,dontSendNotification);
         refreshLaneInspector(p.lane);
