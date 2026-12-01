@@ -90,7 +90,7 @@ Aim by moving the mouse, pull back and release, or press **Shoot**. Pocket six b
 
 ## Samples and WAV export
 
-Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. An empty selected slot stays silent in both preview and playback. **Auto** uses the factory variations. Play the selected sound with the triangle icon, use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
+Each Sample Rack material has ten numbered sound slots. Browse with the left and right arrows. Slots 01–06 start with factory sounds, and 07–10 start empty. An empty selected slot stays silent in both preview and playback. **Auto** uses the factory variations. Play the selected sound with the triangle icon. Browsing or replacing the sound on a playing row auditions the new selection. Use the folder to load into the selected slot, or drop files onto the row to fill the available user slots. The reset arrow clears the custom sounds for that material and restores its factory slots.
 
 The rack has Material, Synth, and Texture banks. **Hybrid** preserves the material attack and adds an electronic tail. Sample Rack and Drum Rack accept WAV, AIFF, FLAC, OGG, and MP3, including drops from DAWs that provide the underlying file. Each sample uses up to the first three seconds of mono or stereo audio. The slot contents and selection are embedded in the project and user preset.
 

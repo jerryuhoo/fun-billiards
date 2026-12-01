@@ -308,9 +308,10 @@ private:
     std::optional<BreakPreviewState> breakPreviewState;
     int mixSamplePreview(juce::AudioBuffer<float>&,double);
     int mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
-    std::optional<uint64_t> beginSamplePreview(int slot);
+    enum class PreviewRequest { toggle, restartIfPlaying };
+    std::optional<uint64_t> beginSamplePreview(int slot,PreviewRequest request=PreviewRequest::toggle);
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
-    void toggleSamplePreview(int slot);
+    void prepareRackPreview(int slot,PreviewRequest request);
     Custom selectedMaterialAudio(Params&) const;
     struct RenderSources {
         Custom materials;

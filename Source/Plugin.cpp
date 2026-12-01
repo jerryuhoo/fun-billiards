@@ -694,10 +694,10 @@ int Processor::takePreviewPosition() {
     return previewingTake() && samplePreview?int(samplePreviewCursor):-1;
 }
 void Processor::toggleMaterialPreview(int material) {
-    if(material>=0 && material<types) toggleSamplePreview(material);
+    if(material>=0 && material<types) prepareRackPreview(material,PreviewRequest::toggle);
 }
 void Processor::toggleDrumPreview(int row) {
-    if(row>=0 && row<drumRows) toggleSamplePreview(types+row);
+    if(row>=0 && row<drumRows) prepareRackPreview(types+row,PreviewRequest::toggle);
 }
 int Processor::previewingMaterial() const {
     const auto slot=previewSample.load();
@@ -708,12 +708,14 @@ int Processor::previewingDrum() const {
     return slot>=types && slot<breakPreviewSlot?slot-types:-1;
 }
 bool Processor::previewingBreak() const {return previewSample.load()==breakPreviewSlot;}
-std::optional<uint64_t> Processor::beginSamplePreview(int slot) {
+std::optional<uint64_t> Processor::beginSamplePreview(int slot,PreviewRequest request) {
     uint64_t generation;
     Ref previous;
     {
         const SpinLock::ScopedLockType lock(audioGate);
-        const bool stopping=previewSample.load()==slot;
+        const bool sameSlot=previewSample.load()==slot;
+        if(request==PreviewRequest::restartIfPlaying && !sameSlot) return std::nullopt;
+        const bool stopping=sameSlot && request==PreviewRequest::toggle;
         generation=samplePreviewGeneration.fetch_add(1)+1;
         previewSample.store(stopping?-1:slot);
         previous.swap(samplePreview);
@@ -733,8 +735,8 @@ void Processor::publishSamplePreview(uint64_t generation,Ref sample,std::optiona
     breakPreviewState=std::move(liveBreak);
     samplePreview=std::move(sample);
 }
-void Processor::toggleSamplePreview(int slot) {
-    const auto generation=beginSamplePreview(slot);
+void Processor::prepareRackPreview(int slot,PreviewRequest request) {
+    const auto generation=beginSamplePreview(slot,request);
     if(!generation) return;
     const int palette=int(get("palette"));
     const int tone=get("steplane")>.5?int(get("lanetone")):0;
@@ -1739,7 +1741,7 @@ void Processor::loadMaterialSample(int material,int slot,const File& file) {
         error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
-    if(previewingMaterial()==material) toggleSamplePreview(material);
+    prepareRackPreview(material,PreviewRequest::restartIfPlaying);
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 int Processor::selectedMaterialSlot(int material) const {
@@ -1755,7 +1757,7 @@ void Processor::selectMaterialSlot(int material,int slot) {
         selected=slot;
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
-    if(previewingMaterial()==material) toggleSamplePreview(material);
+    prepareRackPreview(material,PreviewRequest::restartIfPlaying);
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 void Processor::loadDrumSample(int row,File file) {
@@ -1774,6 +1776,7 @@ void Processor::loadDrumSample(int row,File file) {
         error.clear();
         laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
+    prepareRackPreview(types+row,PreviewRequest::restartIfPlaying);
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 void Processor::prepareToPlay(double sr,int) {

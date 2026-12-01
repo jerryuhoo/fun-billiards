@@ -47,6 +47,7 @@ void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=
 #include "EmptySlotRegression.inc"
 #include "LongBreakRegression.inc"
 #include "Round2TakePreview.inc"
+#include "RackAuditionTests.inc"
 #include "Round2Export.inc"
 #include "Round2Lifecycle.inc"
 #include "Round2Transport.inc"
@@ -60,6 +61,7 @@ int main(int argc,char** argv) {
         verifyLongBreakRegression();
         verifyTakePreviewPreservesLane();
         verifyBreakAuditionBoundaries();
+        verifyRackAuditions();
         verifyRound2Export();
         verifyRound2Lifecycle();
         verifyRound2Transport();
