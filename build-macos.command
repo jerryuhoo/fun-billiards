@@ -25,10 +25,10 @@ if [[ "${1:-}" == "--install" ]]; then
   done
 fi
 build="build-macos-$(uname -m)"
-args=()
+args=(-S . -B "$build" -DCMAKE_BUILD_TYPE=Release)
 if [[ -n "${RICOCHET_JUCE_PATH:-}" ]]; then args+=("-DRICOCHET_JUCE_PATH=$RICOCHET_JUCE_PATH"); fi
 if [[ -n "${RICOCHET_CLAP_PATH:-}" ]]; then args+=("-DRICOCHET_CLAP_PATH=$RICOCHET_CLAP_PATH"); fi
-cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release "${args[@]}"
+cmake "${args[@]}"
 cmake --build "$build" --config Release --target RicochetFill_VST3 RicochetFill_AU RicochetFill_CLAP RicochetFill_Standalone --parallel 4
 result="$PWD/$build/RicochetFill_artefacts/Release"
 printf '\nStandalone: %s\nVST3: %s\nAudio Unit: %s\nCLAP: %s\n' "$result/Standalone" "$result/VST3" "$result/AU" "$result/CLAP"
