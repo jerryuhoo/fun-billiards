@@ -16,7 +16,7 @@ static void verifyRound2BreakImport() {
         }
         check(false,error);
     };
-    auto editor=std::unique_ptr<AudioProcessorEditor>(p.createEditor());
+    auto editor=makeTestEditor(p);
     const auto openBreak=[&](AudioProcessorEditor& ed) {
         auto* tab=dynamic_cast<TextButton*>(ed.findChildWithID("lane-break-tab"));
         auto* chooser=dynamic_cast<ComboBox*>(ed.findChildWithID("lane-break-source"));
@@ -55,7 +55,7 @@ static void verifyRound2BreakImport() {
 
     chooser->setSelectedId(100+second.id,sendNotificationSync);
     editor.reset(); // Do not pump the message thread until the owning Editor is gone.
-    editor.reset(p.createEditor());chooser=openBreak(*editor);
+    editor=makeTestEditor(p);chooser=openBreak(*editor);
     drain([&]{return chooser->getSelectedId()==1;},"Reopened Editor showed a closed window's pending Break");
     check(!p.breakTakeAudio(),"A closed Editor's pending Take was committed");
 

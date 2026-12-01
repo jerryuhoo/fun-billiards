@@ -21,7 +21,6 @@ defaults:
 jobs:
   build:
     name: ${{ matrix.platform }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -60,11 +59,13 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y ninja-build libasound2-dev libcurl4-openssl-dev \
             libfreetype6-dev libfontconfig1-dev libgl1-mesa-dev libx11-dev \
-            libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxi-dev
+            libxext-dev libxinerama-dev libxrandr-dev libxcursor-dev libxi-dev \
+            xvfb xauth openbox x11-utils fonts-dejavu-core
 
       - name: Configure
         run: |
           args=(-DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DRICOCHET_BUILD_CLAP=ON
+                -DRICOCHET_INTEGRATION_TESTS=ON
                 "-DFUN_BILLIARDS_RELEASE_REPOSITORY=$GITHUB_REPOSITORY")
           case "$RUNNER_OS" in
             Windows) args+=(-G "Visual Studio 17 2022" -A x64) ;;
@@ -73,10 +74,25 @@ jobs:
           esac
           cmake -S . -B build "${args[@]}"
 
-      - name: Build and test
+      - name: Build
         run: |
           cmake --build build --config Release --parallel 3
-          ctest --test-dir build --build-config Release --output-on-failure
+
+      - name: Run regression tests
+        if: runner.os != 'Linux'
+        run: ctest --test-dir build --build-config Release --output-on-failure --no-tests=error
+
+      - name: Run regression tests with a virtual display
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a --server-args="-screen 0 1280x1024x24 -nolisten tcp -extension MIT-SHM" bash -e -c '
+            openbox --sm-disable > "$RUNNER_TEMP/openbox.log" 2>&1 &
+            for attempt in {1..40}; do
+              if xprop -root _NET_SUPPORTING_WM_CHECK | grep -q "window id"; then break; fi
+              sleep 0.25
+            done
+            ctest --test-dir build --build-config Release --output-on-failure --no-tests=error
+          '
 
       - name: Package plug-ins and standalone
         env:

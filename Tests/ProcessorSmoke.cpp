@@ -7,6 +7,11 @@
 
 using namespace juce;
 void check(bool p, const char* msg){if(!p) throw std::runtime_error(msg);}
+std::unique_ptr<AudioProcessorEditor> makeTestEditor(rb::Processor& p) {
+    // Isolate these offline tests from the user's saved "Check on Startup" preference.
+    p.claimStartupUpdateCheck();
+    return std::unique_ptr<AudioProcessorEditor>(p.createEditor());
+}
 void ready(rb::Processor& p) {
     for(int i=0;i<500 && p.busy.load();++i) Thread::sleep(10);
     check(!p.busy.load(),"Worker timeout");
@@ -34,10 +39,9 @@ struct Host final : AudioPlayHead {
 };
 void saveImage(Component& ed,const File& f, Rectangle<int> area={}, float scale=1.f) {
     auto stream=f.createOutputStream();
-    if(stream) {
-        auto screenshot=ed.createComponentSnapshot(area.isEmpty()?ed.getLocalBounds():area,true,scale);
-        PNGImageFormat format; check(format.writeImageToStream(screenshot,*stream),"Could not save screenshot");
-    }
+    check(stream && stream->setPosition(0) && stream->truncate().wasOk(),"Could not open screenshot for writing");
+    auto screenshot=ed.createComponentSnapshot(area.isEmpty()?ed.getLocalBounds():area,true,scale);
+    PNGImageFormat format; check(format.writeImageToStream(screenshot,*stream),"Could not save screenshot");
 }
 #include "LaneWorkflowRegression.inc"
 #include "EmptySlotRegression.inc"
@@ -66,8 +70,12 @@ int main(int argc,char** argv) {
               rb::UpdateCheck::parseRelease(404,"{}").status==UpdateStatus::noRelease &&
               rb::UpdateCheck::parseRelease(500,"{}").status==UpdateStatus::unavailable,
               "Update notices should distinguish a newer stable release from current, missing and failed results");
-        const auto out=argc>1?File::getCurrentWorkingDirectory().getChildFile(argv[1]):File::getSpecialLocation(File::tempDirectory);
-        out.createDirectory();
+        const bool ctest=argc==2 && String(argv[1])=="--ctest";
+        const auto temp=File::getSpecialLocation(File::tempDirectory);
+        const auto out=ctest?temp.getChildFile("FunBilliards-smoke-"+Uuid().toString()):
+                       argc>1?File::getCurrentWorkingDirectory().getChildFile(argv[1]):temp;
+        check(out.createDirectory().wasOk(),"Could not create smoke test output directory");
+        if(ctest) std::cout<<"Smoke test output: "<<out.getFullPathName()<<std::endl;
         File clipFile;
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",0);p.set("sync",0);
@@ -82,7 +90,7 @@ int main(int argc,char** argv) {
             AudioBuffer<float> buffer(2,256);MidiBuffer midi;p.processBlock(buffer,midi);
             check(p.playedSamples.load()==256 && buffer.getMagnitude(0,256)==0.f,
                   "A pocket-only shot must advance visuals without audio");
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto ed=makeTestEditor(p);
             auto* pockets=dynamic_cast<TextButton*>(ed->findChildWithID("pockets-tab"));
             auto* sound=dynamic_cast<ToggleButton*>(ed->findChildWithID("pocket-sound"));
             check(pockets && sound,"Missing Free Table Pocket Sound controls");
@@ -153,7 +161,7 @@ int main(int argc,char** argv) {
                 check(std::abs(wetWav.getSample(0,i)-wet->take.left[size_t(i)])<=2e-7f &&
                       std::abs(wetWav.getSample(1,i)-wet->take.right[size_t(i)])<=2e-7f,"Glitch WAV differs from playback source");
             check(wet->file.copyFileTo(out.getChildFile("Ricochet - Glitch.wav")),"Glitch demo copy failed");
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto ed=makeTestEditor(p);
             ed->setVisible(true);
             saveImage(*ed,out.getChildFile("Ricochet Fill.png"));
             p.loadSample(0,clipFile);
@@ -298,7 +306,7 @@ int main(int argc,char** argv) {
                         check(std::abs(stored.getSample(0,sample)-take->take.left[size_t(sample)])<2e-7f,"FM wet WAV parity failed");
                     AudioBuffer<float> b(2,256); MidiBuffer midi;
                     for(int j=0;j<105;++j) rack.processBlock(b,midi);
-                    std::unique_ptr<AudioProcessorEditor> ui(rack.createEditor());
+                    auto ui=makeTestEditor(rack);
                     ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Break.png"));
                     const auto takes=rack.history();
                     const Rectangle<int> waveformArea{132,655,263,90};
@@ -360,7 +368,7 @@ int main(int argc,char** argv) {
             check(toys->take.scene.hasPocket && toys->take.scene.hasPrism &&
                 toys->file.copyFileTo(out.getChildFile("Ear Candy - Prism and Pocket.wav")),"Toys capture missing");
             p.set("fill",1);p.set("accent",1);p.set("sync",1);
-            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());
+            auto ui=makeTestEditor(p);
             ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Ear Candy.png"));
             MemoryBlock blob;p.getStateInformation(blob);
             rb::Processor saved;saved.setStateInformation(blob.getData(),int(blob.getSize()));
@@ -386,7 +394,7 @@ int main(int argc,char** argv) {
             p.set(rb::kBagAxes[0][0],float(rb::pocketDefaults[0].x));p.set(rb::kBagAxes[0][1],float(rb::pocketDefaults[0].y));
             p.set(rb::kBagAxes[2][0],float(rb::pocketDefaults[2].x));p.set(rb::kBagAxes[2][1],float(rb::pocketDefaults[2].y));
             check(p.fire(false,64120),"Ring take didn't launch");ready(p);
-            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());
+            auto ui=makeTestEditor(p);
             ui->setVisible(true);saveImage(*ui,out.getChildFile("Ricochet - Play.png"));
             const auto now=Time::getCurrentTime();
             const auto a=rb::table::project({1.465,.79});
@@ -414,7 +422,7 @@ int main(int argc,char** argv) {
                 pool.set("breaktable",1);pool.set("balls",15);pool.set("angle",0);pool.set("power",1);
                 pool.set("callpocket",1);pool.set("groove",3);pool.set("fill",1);pool.set("keymode",1);
                 pool.set("keyroot",2);pool.set("target",1);
-                std::unique_ptr<AudioProcessorEditor> table(pool.createEditor());
+                auto table=makeTestEditor(pool);
                 table->setVisible(true);saveImage(*table,out.getChildFile("Ricochet - Billiard Table.png"));
             }
         }
@@ -436,7 +444,7 @@ int main(int argc,char** argv) {
                       "Palette WAV copy failed");
             }
             check(p.materialLabel(0)=="Material + electronic layer","Hybrid label wrong");
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto ed=makeTestEditor(p);
             ed->setVisible(true);saveImage(*ed,out.getChildFile("Ricochet - Sound Bank.png"));
             MemoryBlock state;p.getStateInformation(state);
             rb::Processor recalled;recalled.setStateInformation(state.getData(),int(state.getSize()));
@@ -465,7 +473,7 @@ int main(int argc,char** argv) {
             AudioBuffer<float> b(2,256);MidiBuffer midi;
             for(int i=0;i<50;++i) p.processBlock(b,midi);
             p.set("callpocket",0);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto ed=makeTestEditor(p);
             ed->setVisible(true);
             for(auto* child:ed->getChildren())
                 if(auto* btn=dynamic_cast<TextButton*>(child);btn&&btn->getButtonText()=="GLITCH"&&btn->onClick) btn->onClick();
@@ -483,7 +491,7 @@ int main(int argc,char** argv) {
             p.set(rb::kLaneStepIds[0],2);p.set(rb::kLaneStepIds[6],rb::types+3);
             p.set(rb::kLaneStepIds[9],4);
             p.set("fill",1);p.set("breaktable",1);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             const auto mouse=Desktop::getInstance().getMainMouseSource();
             const auto click=[&](int i,int mods){
                 const auto now=Time::getCurrentTime();
@@ -547,7 +555,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* grid=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-count"));
             auto* division=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-division"));
             check(grid && division && grid->getNumItems()==rb::maxLaneSteps &&
@@ -584,7 +592,7 @@ int main(int argc,char** argv) {
             p.setLaneStepCount(8);
             for(int i=0;i<16;++i) p.clearLaneSlot(i);
             p.set(rb::kLaneStepIds[1],2);p.set(rb::kLaneStepIds[2],3);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* rhythm=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-ball-rhythm"));
             check(rhythm && rhythm->isVisible() && !rhythm->isEnabled(),"Rhythm should require selecting a ball");
             const auto selectBall=[&](int slot) {
@@ -633,7 +641,7 @@ int main(int argc,char** argv) {
             Host host;host.bpm=127.5;
             rb::Processor p;p.setPlayHead(&host);p.prepareToPlay(48000.,257);p.set("steplane",1);
             AudioBuffer<float> tempoBlock(2,257);MidiBuffer tempoMidi;p.processBlock(tempoBlock,tempoMidi);
-            std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
+            auto editor=makeTestEditor(p);
             auto* sync=dynamic_cast<ToggleButton*>(editor->findChildWithID("tempo-sync"));
             auto* bpm=dynamic_cast<Slider*>(editor->findChildWithID("manual-bpm"));
             auto* shotTab=editor->findChildWithID("shot-tab");
@@ -766,7 +774,7 @@ int main(int argc,char** argv) {
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("steplane",1);
             p.set("lanecount",0);p.set(rb::kLaneStepIds[14],5);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             TextButton* dice=nullptr;
             for(auto* child:ed->getChildren())
                 if(child->getComponentID()=="roll-dice") dice=dynamic_cast<TextButton*>(child);
@@ -838,7 +846,7 @@ int main(int argc,char** argv) {
             p.set(rb::kLaneFxIds[2],rb::LaneRing);
             p.set("reverse",1);p.set("revstyle",1);p.set("fxmix",.85f);p.set("chance",1);
             p.set("repeats",7);p.set("ringhz",916);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* viewport=dynamic_cast<Viewport*>(ed->findChildWithID("fx-viewport"));
             check(viewport && viewport->getViewedComponent(),"FX viewport should contain the action buttons");
             auto* panel=viewport->getViewedComponent();
@@ -893,7 +901,7 @@ int main(int argc,char** argv) {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",1);p.set("sync",0);
             for(int i=0;i<16;++i) p.clearLaneSlot(i);
             for(int i:{0,1,3,6,9,11,13,15}) p.set(rb::kLaneStepIds[i],1);
-            std::unique_ptr<AudioProcessorEditor> ui(p.createEditor());ui->setVisible(true);
+            auto ui=makeTestEditor(p);ui->setVisible(true);
             auto slider=[&](const char* id) -> Slider* {
                 for(auto* c:ui->getChildren())
                     if(c->getComponentID()==id) return dynamic_cast<Slider*>(c);
@@ -1031,7 +1039,7 @@ int main(int argc,char** argv) {
                   b->read(&trim,0,trim.getNumSamples(),0,true,true),"Both exports must decode");
             for(int j=0;j<trim.getNumSamples();++j) for(int ch=0;ch<2;++ch)
                 check(keep.getSample(ch,j)==trim.getSample(ch,j),"Trim altered the samples it retained");
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             saveImage(*ed,out.getChildFile("Ricochet - Selective Roll and Relay.png"));
             const auto ball=rb::table::project(rb::laneSlot(1,16));
             const auto mouse=Desktop::getInstance().getMainMouseSource();
@@ -1342,7 +1350,7 @@ int main(int argc,char** argv) {
                 return state->toString();
             };
             const auto beforeSettings=settings();
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* breakTab=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-tab"));
             auto* regenerate=dynamic_cast<TextButton*>(ed->findChildWithID("lane-break-regenerate"));
             check(breakTab && regenerate,"Missing random rack regeneration control");
@@ -1396,7 +1404,7 @@ int main(int argc,char** argv) {
             check(p.fire(false),"Could not start the loop for the drag redraw check");ready(p);
             AudioBuffer<float> buffer(2,256);MidiBuffer midi;
             for(int i=0;i<60;++i) p.processBlock(buffer,midi);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());
+            auto ed=makeTestEditor(p);
             ed->setVisible(true);
             const auto started=p.latest();
             const auto phase=p.playedSamples.load();
@@ -1456,7 +1464,7 @@ int main(int argc,char** argv) {
             const auto captures=p.history();
             check(captures.size()==4 && captures.front().trimSeconds>0.,"Preview fixtures need a trimmed take on the older page");
             p.set("exportstart",1);
-            std::unique_ptr<AudioProcessorEditor> editor(p.createEditor());
+            auto editor=makeTestEditor(p);
             TextButton* preview=nullptr;
             TextButton* older=nullptr;
             for(auto* child:editor->getChildren()) {
@@ -1537,7 +1545,7 @@ int main(int argc,char** argv) {
                 p.addListener(&changes);
                 for(int i=0;i<16;++i) p.clearLaneSlot(i);
                 p.set(rb::kLaneStepIds[1],1);p.set(rb::kDrumIds[0],4);
-                std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+                auto ed=makeTestEditor(p);ed->setVisible(true);
                 auto* files=dynamic_cast<FileDragAndDropTarget*>(ed.get());
                 auto* text=dynamic_cast<TextDragAndDropTarget*>(ed.get());
                 auto* restore=dynamic_cast<TextButton*>(ed->findChildWithID("sample-restore-drum-1"));
@@ -1619,7 +1627,7 @@ int main(int argc,char** argv) {
             p.set(rb::kTargetIds[0][0],.5f);p.set(rb::kTargetIds[0][2],1);p.set(rb::kTargetIds[0][3],150);
             p.selectMaterialSlot(0,2);p.set("palette",2);
             const auto lane=p.serialiseLanePreset();
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* reset=dynamic_cast<TextButton*>(ed->findChildWithID("free-table-reset"));
             auto* table=dynamic_cast<TextButton*>(ed->findChildWithID("mode-table"));
             auto* step=dynamic_cast<TextButton*>(ed->findChildWithID("mode-lane"));
@@ -1671,7 +1679,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("sync",0);p.set("lanecount",0);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto button=[&](const char* id,const char* text)->TextButton*{
                 for(auto* c:ed->getChildren()) if(auto* b=dynamic_cast<TextButton*>(c);
                    b && (b->getComponentID()==id || b->getButtonText()==text)) return b;
@@ -1946,7 +1954,7 @@ int main(int argc,char** argv) {
             auto prior=p.latest();
             const auto count=p.history().size();
             check(p.resetClub(),"Could not set up club game");
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* club=dynamic_cast<TextButton*>(ed->findChildWithID("mode-club"));
             auto* lane=dynamic_cast<TextButton*>(ed->findChildWithID("mode-lane"));
             auto* again=dynamic_cast<TextButton*>(ed->findChildWithID("club-new-rack"));
@@ -2004,7 +2012,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
             auto* viewport=dynamic_cast<Viewport*>(ed->findChildWithID("fx-viewport"));
             auto* controls=dynamic_cast<TextButton*>(ed->findChildWithID("lane-controls-heading"));
@@ -2195,7 +2203,7 @@ int main(int argc,char** argv) {
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,512);p.set("steplane",1);p.set("bpm",128);p.set("sync",0);
-            std::unique_ptr<AudioProcessorEditor> ed(p.createEditor());ed->setVisible(true);
+            auto ed=makeTestEditor(p);ed->setVisible(true);
             auto* menu=dynamic_cast<ComboBox*>(ed->findChildWithID("lane-presets"));
             for(int index:{31,39,47}) {
                 p.stop();
@@ -2308,6 +2316,7 @@ int main(int argc,char** argv) {
                   "Mixer settings did not survive project reload");
         }
         check(!clipFile.existsAsFile(),"Temporary take not cleaned up");
+        if(ctest) check(out.deleteRecursively(),"Could not clean up the smoke test output");
         std::cout<<"PASS: processor, VST-style stereo preview, 1/16 onset, 24-bit WAV parity, import, state, stop, cleanup, wet WAV parity, glitch-state restore, Break controls, four captures, FM parity, Break project restore, exact Fill scheduling, reroll, toys, three called WAVs, Play state, pocket docking, four actual palette WAVs, palette state recall, impact timeline, three reverse WAVs, GUI snapshots, Step Lane UI editing, timing, exact replay, WAVs and recall, dice animation, separate roll behaviour, Swing and per-ball inspector, selective lock and undo, Relay and exact alternate WAV origin, custom source restore, mode rail, input hitboxes, material brush, stop while rendering, control themes and popup selection, six-ball game, stopped host and final scoring, per-step FX and preset round trip, factory menus and layered Drum Rack\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -13,12 +13,13 @@ ctest --test-dir build -C Release --output-on-failure
 - `capture_start` covers 24-bit export trimming and reverse pre-roll.
 - `club_game` covers collision outcomes, pocket scoring, scratches, and game feedback.
 - `drum_bank` covers the original drum voices, step timing, and stereo mixing.
+- `processor_editor` exercises the processor, GUI, state recall, and stereo output together. Configure with `-DRICOCHET_INTEGRATION_TESTS=ON` to include it. CI runs this suite on macOS, Windows, and Linux, using a virtual display on Linux.
 
-For processor and editor tests, configure with `-DRICOCHET_INTEGRATION_TESTS=ON`. Build and run `ricochet_smoke` in a graphical session and pass a temporary output directory. It exercises host timing with a mocked playhead, real audio blocks, WAV export and preview, editor interactions, live Break audition edits, and exact recall of embedded samples and random Break audio. The workflow regressions cover live host tempo changes without restarting, immediate Take export after edits, full-length Break Takes with preset/project round-trips, mixer isolation for printed Break clips, and silent Sample Rack slots. Additional regression cases cover DAW seeks, loops and stop/resume, Take audition without interrupting the pattern, audio-device reset while rendering, and grid-length export of short Breaks without clipping longer tails, and background Break loading with cancellation and recovery. Engine tests also verify pitched sample playback rejects aliases while preserving base pitches.
+Run `ricochet_smoke` directly in a graphical session with an output directory to keep its WAVs and screenshots. CTest uses a fresh temporary directory for each run and keeps the output on failure. The suite uses a simulated host playhead and real audio blocks to check transport, export, preview, live edits, and exact recall of embedded samples and random Break audio.
 
 ## macOS build checks
 
-Use the macOS build script to generate AU, VST3, and Standalone. Confirm that all three report version 0.1 and that the editor displays v0.1. The Audio Unit version is represented by a three-part number in macOS validation.
+Use the macOS build script to generate AU, VST3, CLAP, and Standalone. Confirm that each reports version 0.1 and that the editor displays v0.1. The Audio Unit version is represented by a three-part number in macOS validation.
 
 ```sh
 auval -v aumu RcFl RcLb
