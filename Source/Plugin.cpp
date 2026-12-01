@@ -3,8 +3,6 @@
 #include "SelectiveDice.h"
 #include "CaptureStart.h"
 #include "LanePresets.h"
-#include <cstring>
-#include <functional>
 #include <limits>
 #include <sstream>
 #include <locale>
@@ -13,321 +11,10 @@ namespace rb {
 using namespace juce;
 namespace {
 constexpr double hostTempoThreshold=.01;
-constexpr double maxSampleRate=384000.;
-constexpr double maxTakeRate=192000.;
-constexpr int sampleSeconds=3;
-constexpr int rackBreakSeconds=20; // Includes cue travel and the longest rendered FX tail.
-// Six quarter notes per dotted whole step at 30 BPM, plus legacy rack/FX tails.
-constexpr int breakTakeSeconds=maxLaneSteps*6*2+rackBreakSeconds;
-constexpr int sampleHeaderBytes=16;
-constexpr size_t sampleCodecBlockFrames=4096;
-constexpr auto sampleAssetsTag="SAMPLE_ASSETS";
-constexpr auto breakTakeTag="BREAK_TAKE";
-constexpr auto breakRackTag="BREAK_RACK";
 constexpr auto breakEndId="lanebreakend";
 constexpr int breakPreviewSlot=types+drumRows;
 constexpr int firstTakePreviewSlot=breakPreviewSlot+1;
 
-using CancelSampleRead=std::function<bool()>;
-String encodeSample(const Sample& sample,const CancelSampleRead& cancelled={}) {
-    MemoryOutputStream packed;
-    {
-        GZIPCompressorOutputStream compressor(packed,1);
-        // Keep the existing little-endian header and separate float channels. A long
-        // Break need not be duplicated in a second, uncompressed memory stream.
-        if(!compressor.writeDouble(sample.rate) || !compressor.writeInt(int(sample.left.size())) ||
-           !compressor.writeInt(sample.right.empty()?1:2)) return {};
-        const auto writeChannel=[&](const std::vector<float>& channel) {
-            for(size_t offset=0;offset<channel.size();offset+=sampleCodecBlockFrames) {
-                if(cancelled && cancelled()) return false;
-                const auto count=std::min(sampleCodecBlockFrames,channel.size()-offset);
-                const auto* source=channel.data()+offset;
-#if JUCE_BIG_ENDIAN
-                std::array<uint32_t,sampleCodecBlockFrames> words;
-                std::memcpy(words.data(),source,count*sizeof(float));
-                for(size_t i=0;i<count;++i) words[i]=ByteOrder::swap(words[i]);
-                if(!compressor.write(words.data(),count*sizeof(float))) return false;
-#else
-                if(!compressor.write(source,count*sizeof(float))) return false;
-#endif
-            }
-            return true;
-        };
-        if(!writeChannel(sample.left) || !writeChannel(sample.right)) return {};
-    }
-    if(!cancelled) return Base64::toBase64(packed.getData(),packed.getDataSize());
-    const auto size=packed.getDataSize();
-    MemoryOutputStream encoded((size+2)/3*4);
-    const auto* bytes=static_cast<const char*>(packed.getData());
-    constexpr size_t chunk=3*16384; // A multiple of three; only the final block may add Base64 padding.
-    for(size_t offset=0;offset<size;offset+=chunk) {
-        if(cancelled() || !Base64::convertToBase64(encoded,bytes+offset,std::min(chunk,size-offset))) return {};
-    }
-    return cancelled()?String{}:encoded.toString();
-}
-Ref decodeSample(const String& encoded,int seconds=sampleSeconds,double maxRate=maxSampleRate) {
-    const auto maxBytes=sampleHeaderBytes+int64(seconds)*int64(maxRate)*2*int64(sizeof(float));
-    // Allow zlib's small worst-case expansion as well as Base64 padding.
-    const auto maxPackedBytes=maxBytes+maxBytes/100+1024;
-    const auto encodedBytes=encoded.getNumBytesAsUTF8();
-    if(encodedBytes==0 || encodedBytes>size_t((maxPackedBytes+2)/3*4)) return {};
-    MemoryOutputStream packed(encodedBytes/4*3);
-    if(!Base64::convertFromBase64(packed,encoded)) return {};
-    MemoryInputStream input(packed.getData(),packed.getDataSize(),false);
-    GZIPDecompressorInputStream inflater(input);
-    std::array<char,sampleHeaderBytes> header;
-    if(inflater.read(header.data(),sampleHeaderBytes)!=sampleHeaderBytes) return {};
-    MemoryInputStream data(header.data(),header.size(),false);
-    const auto rate=data.readDouble();
-    const auto frames=data.readInt(), channels=data.readInt();
-    if(!std::isfinite(rate) || rate<8000. || rate>maxRate || frames<2 || frames>rate*seconds ||
-       (channels!=1 && channels!=2)) return {};
-    auto sample=std::make_shared<Sample>();
-    sample->rate=rate;
-    auto readChannel=[&](std::vector<float>& channel) {
-        std::array<float,sampleCodecBlockFrames> block;
-        for(size_t offset=0;offset<size_t(frames);offset+=sampleCodecBlockFrames) {
-            const auto count=std::min(sampleCodecBlockFrames,size_t(frames)-offset);
-            const auto bytes=int(count*sizeof(float));
-            if(inflater.read(block.data(),bytes)!=bytes) return false;
-#if JUCE_BIG_ENDIAN
-            for(size_t i=0;i<count;++i) {
-                uint32_t bits;
-                std::memcpy(&bits,&block[i],sizeof(bits));
-                bits=ByteOrder::swap(bits);
-                std::memcpy(&block[i],&bits,sizeof(bits));
-            }
-#endif
-            if(std::any_of(block.begin(),block.begin()+count,[](float value) {
-                return !std::isfinite(value) || std::abs(value)>1.f;
-            })) return false;
-            if(channel.empty()) channel.reserve(size_t(frames));
-            channel.insert(channel.end(),block.begin(),block.begin()+count);
-        }
-        return true;
-    };
-    if(!readChannel(sample->left) || (channels==2 && !readChannel(sample->right))) return {};
-    char extra;
-    if(inflater.read(&extra,1)!=0 || !inflater.isExhausted()) return {};
-    return sample;
-}
-// For Break Takes the entire source is required. Ordinary sample imports still read just
-// their initial excerpt. A non-null tooLong asks for strict length and reports that failure.
-std::optional<SampleAssignment> readSampleFile(const File& file,int seconds=sampleSeconds,double maxRate=maxSampleRate,
-                                               bool* tooLong=nullptr,const CancelSampleRead& cancelled={}) {
-    if(tooLong) *tooLong=false;
-    if(cancelled && cancelled()) return std::nullopt;
-    if(file==File{}) return SampleAssignment{};
-    AudioFormatManager formats;formats.registerBasicFormats();
-    std::unique_ptr<AudioFormatReader> reader(formats.createReaderFor(file));
-    if(!reader || !std::isfinite(reader->sampleRate) || reader->sampleRate<8000. ||
-       reader->sampleRate>maxRate || reader->lengthInSamples<2 || reader->numChannels==0) return std::nullopt;
-    const auto frameLimit=int64(reader->sampleRate*seconds);
-    if(tooLong && reader->lengthInSamples>frameLimit) {
-        *tooLong=true;
-        return std::nullopt;
-    }
-    const auto frames=int(std::min(reader->lengthInSamples,frameLimit));
-    const auto channels=int(std::min(2u,reader->numChannels));
-    auto sample=std::make_shared<Sample>();
-    sample->rate=reader->sampleRate;
-    sample->left.resize(size_t(frames));
-    if(channels==2) sample->right.resize(size_t(frames));
-    // Let JUCE convert directly into the retained channels, not a full temporary buffer.
-    float* destinations[]{sample->left.data(),channels==2?sample->right.data():nullptr};
-    AudioBuffer<float> buffer(destinations,channels,frames);
-    if(cancelled) {
-        for(int offset=0;offset<frames;) {
-            const auto chunk=std::min(65536,frames-offset);
-            if(cancelled() || !reader->read(&buffer,offset,chunk,offset,true,channels==2)) return std::nullopt;
-            offset+=chunk;
-        }
-    } else if(!reader->read(&buffer,0,frames,0,true,channels==2)) return std::nullopt;
-    auto sanitise=[](std::vector<float>& channel) {
-        for(auto& value:channel) value=std::isfinite(value)?std::clamp(value,-1.f,1.f):0.f;
-    };
-    sanitise(sample->left);sanitise(sample->right);
-    if(cancelled && cancelled()) return std::nullopt;
-    auto encoded=encodeSample(*sample,cancelled);
-    const auto encodedBytes=encoded.getNumBytesAsUTF8();
-    if(encodedBytes==0) return std::nullopt;
-    return SampleAssignment{std::move(sample),file.getFileName(),std::move(encoded),encodedBytes};
-}
-struct PreparedBreakTake {SampleAssignment sample; BreakWave wave; String error;};
-PreparedBreakTake readCapturedBreakTake(const File& file,int captureId,const CancelSampleRead& cancelled={}) {
-    try {
-        bool tooLong=false;
-        auto sample=readSampleFile(file,breakTakeSeconds,maxTakeRate,&tooLong,cancelled);
-        if(!sample || !sample->audio)
-            return {{},{},tooLong?"Break Take is longer than the "+String(breakTakeSeconds)+"-second source limit."
-                                 :String("Could not read the selected Break Take.")};
-        sample->name="Take "+String(captureId).paddedLeft('0',2);
-        if(cancelled && cancelled()) return {};
-        const auto& audio=*sample->audio;
-        auto wave=measureBreakWave(audio.left,audio.right,0,audio.rate);
-        return {std::move(*sample),wave,{}};
-    } catch(const std::bad_alloc&) {
-        return {{},{},"Not enough memory to load this Break Take."};
-    }
-}
-constexpr auto breakTakeStorageError="The Break Take and user samples exceed the project storage limit.";
-bool canEmbedBreakTake(const SampleAssignment& take,const SampleAssignments& samples,
-                       const SampleAssignment* replace=nullptr,const SampleAssignment* replacement=nullptr) {
-    if(!take.audio) return true;
-    auto bytes=take.encodedBytes;
-    const auto add=[&](const SampleAssignment& slot) {
-        bytes+=(&slot==replace?*replacement:slot).encodedBytes;
-    };
-    for(const auto& row:samples.materials) for(const auto& slot:row.samples) add(slot);
-    for(const auto& slot:samples.drums) add(slot);
-    // Asset data are Base64 (never XML-escaped). Reserve room for parameter XML,
-    // names, tags and the host-state wrapper, without increasing the existing cap.
-    return bytes<=size_t(Processor::maxPresetBytes)-1024*1024;
-}
-void appendSamples(XmlElement& root,const SampleAssignments& samples) {
-    auto* assets=root.createNewChildElement(sampleAssetsTag);
-    assets->setAttribute("version",2);
-    const auto write=[&](const SampleAssignment& sample,int index,int variant) {
-        if(!sample.audio) return;
-        auto* slot=assets->createNewChildElement("SAMPLE");
-        slot->setAttribute("slot",index);
-        if(variant>=0) slot->setAttribute("variant",variant);
-        slot->setAttribute("name",sample.name);
-        slot->setAttribute("data",sample.encoded);
-    };
-    for(int i=0;i<types;++i) {
-        const auto& row=samples.materials[size_t(i)];
-        assets->setAttribute("selected"+String(i),row.selected);
-        for(int slot=0;slot<materialSlotCount;++slot) write(row.samples[size_t(slot)],i,slot);
-    }
-    for(int row=0;row<drumRows;++row) write(samples.drums[size_t(row)],types+row,-1);
-}
-std::optional<SampleAssignments> readSamples(const XmlElement& assets) {
-    const auto version=assets.getIntAttribute("version");
-    if(version!=1 && version!=2) return std::nullopt;
-    SampleAssignments samples;
-    if(version==2) for(int i=0;i<types;++i) {
-        const auto value=assets.getIntAttribute("selected"+String(i),-1);
-        if(value< -1 || value>=materialSlotCount) return std::nullopt;
-        samples.materials[size_t(i)].selected=value;
-    }
-    for(const auto* slot:assets.getChildIterator()) {
-        const int index=slot->getIntAttribute("slot",-1);
-        if(!slot->hasTagName("SAMPLE") || index<0 || index>=types+drumRows) return std::nullopt;
-        const auto variant=version==1?factorySampleCount:slot->getIntAttribute("variant",-1);
-        if(index<types && (variant<0 || variant>=materialSlotCount)) return std::nullopt;
-        auto& sample=index<types?samples.materials[size_t(index)].samples[size_t(variant)]:
-                                  samples.drums[size_t(index-types)];
-        if(sample.audio) return std::nullopt;
-        auto encoded=slot->getStringAttribute("data");
-        auto audio=decodeSample(encoded);
-        if(!audio) return std::nullopt;
-        const auto encodedBytes=encoded.getNumBytesAsUTF8();
-        sample={std::move(audio),slot->getStringAttribute("name","Custom sample").substring(0,255),
-                std::move(encoded),encodedBytes};
-        if(version==1 && index<types) samples.materials[size_t(index)].selected=variant;
-    }
-    return samples;
-}
-void appendBreakTake(XmlElement& root,const SampleAssignment& take) {
-    if(!take.audio) return;
-    auto* asset=root.createNewChildElement(breakTakeTag);
-    asset->setAttribute("name",take.name);
-    asset->setAttribute("data",take.encoded);
-}
-std::optional<SampleAssignment> readBreakTake(const XmlElement& root,BreakWave& wave) {
-    auto* asset=root.getChildByName(breakTakeTag);
-    if(!asset) return SampleAssignment{};
-    auto encoded=asset->getStringAttribute("data");
-    auto audio=decodeSample(encoded,breakTakeSeconds,maxTakeRate);
-    if(!audio) return std::nullopt;
-    wave=measureBreakWave(audio->left,audio->right,0,audio->rate);
-    const auto encodedBytes=encoded.getNumBytesAsUTF8();
-    return SampleAssignment{std::move(audio),asset->getStringAttribute("name","Take").substring(0,255),
-                            std::move(encoded),encodedBytes};
-}
-void appendRackBreak(XmlElement& root,const StoredRackBreak& stored) {
-    if(!stored.rack) return;
-    const auto& rack=*stored.rack;
-    const auto& p=rack.recipe;
-    auto* asset=root.createNewChildElement(breakRackTag);
-    asset->setAttribute("data",stored.encoded);
-    asset->setAttribute("seed",String(uint64(p.seed)));
-    asset->setAttribute("bpm",std::clamp(p.bpm,30.,320.));asset->setAttribute("sync",int(p.sync));
-    asset->setAttribute("speed",p.speed);asset->setAttribute("elasticity",p.elasticity);
-    asset->setAttribute("balls",p.rack.balls);asset->setAttribute("friction",p.rack.friction);
-    StringArray ballMaterials;
-    for(const auto material:p.rack.ballMaterials) ballMaterials.add(String(material));
-    asset->setAttribute("ballMaterials",ballMaterials.joinIntoString(","));
-    asset->setAttribute("prism",int(p.fill.prism));asset->setAttribute("pocket",int(p.fill.pocket));
-    asset->setAttribute("materials",int(rack.materials));asset->setAttribute("hits",int(rack.audibleHits));
-    StringArray frameList;
-    for(const auto frame:rack.impactFrames) frameList.add(String(frame));
-    asset->setAttribute("frames",frameList.joinIntoString(","));
-    for(const auto& visual:rack.visuals) {
-        auto* mark=asset->createNewChildElement("V");
-        mark->setAttribute("t",visual.t);mark->setAttribute("life",visual.life);
-        mark->setAttribute("x",visual.p.x);mark->setAttribute("y",visual.p.y);
-        mark->setAttribute("shape",int(visual.shape));mark->setAttribute("material",visual.material);
-        mark->setAttribute("strength",double(visual.strength));
-    }
-}
-std::optional<StoredRackBreak> readRackBreak(const XmlElement& root) {
-    const auto* asset=root.getChildByName(breakRackTag);
-    if(!asset) return StoredRackBreak{};
-    auto encoded=asset->getStringAttribute("data");
-    auto audio=decodeSample(encoded,rackBreakSeconds,maxTakeRate);
-    if(!audio) return std::nullopt;
-    auto rack=std::make_shared<RackBreak>();
-    rack->audio=std::move(audio);
-    auto& p=rack->recipe;
-    const auto seed=asset->getStringAttribute("seed").getLargeIntValue();
-    const auto mask=asset->getIntAttribute("materials",-1);
-    const auto hits=asset->getIntAttribute("hits",-1);
-    if(seed<0 || uint64(seed)>std::numeric_limits<uint32_t>::max() || mask<1 || unsigned(mask)>allLaneMaterials ||
-       hits<1 || hits>1024) return std::nullopt;
-    p.seed=uint32_t(seed);rack->materials=unsigned(mask);rack->audibleHits=size_t(hits);
-    const auto inRange=[](double v,double low,double high){return std::isfinite(v)&&v>=low&&v<=high;};
-    p.bpm=asset->getDoubleAttribute("bpm");p.sync=asset->getBoolAttribute("sync");
-    p.speed=asset->getDoubleAttribute("speed");p.elasticity=asset->getDoubleAttribute("elasticity");
-    p.rack.balls=asset->getIntAttribute("balls");p.rack.friction=asset->getDoubleAttribute("friction");
-    if(asset->hasAttribute("ballMaterials")) {
-        const auto choices=StringArray::fromTokens(asset->getStringAttribute("ballMaterials"),",","");
-        if(choices.size()!=rackBallLimit) return std::nullopt;
-        for(int i=0;i<rackBallLimit;++i) {
-            const auto choice=choices[i].getIntValue();
-            if(choice<0 || choice>types || String(choice)!=choices[i]) return std::nullopt;
-            p.rack.ballMaterials[size_t(i)]=choice;
-        }
-    }
-    p.fill.prism=asset->getBoolAttribute("prism");p.fill.pocket=asset->getBoolAttribute("pocket");
-    if(!inRange(p.bpm,30.,320.) || !inRange(p.speed,.44,2.51) ||
-       !inRange(p.elasticity,.41,.95) || !inRange(p.rack.friction,.24,2.51) ||
-       p.rack.balls<3 || p.rack.balls>21) return std::nullopt;
-    const auto frames=asset->getStringAttribute("frames");
-    if(frames.length()>10240 || asset->getNumChildElements()>2048) return std::nullopt;
-    if(frames.isNotEmpty()) for(const auto& token:StringArray::fromTokens(frames,",","")) {
-        const auto frame=token.getIntValue();
-        if(String(frame)!=token || frame<0 || frame>rackBreakSeconds*rack->audio->rate ||
-           (!rack->impactFrames.empty() && frame<rack->impactFrames.back())) return std::nullopt;
-        rack->impactFrames.push_back(frame);
-    }
-    for(const auto* mark:asset->getChildIterator()) {
-        if(!mark->hasTagName("V")) return std::nullopt;
-        const auto t=mark->getDoubleAttribute("t"), life=mark->getDoubleAttribute("life");
-        const auto x=mark->getDoubleAttribute("x"), y=mark->getDoubleAttribute("y");
-        const auto shape=mark->getIntAttribute("shape"), material=mark->getIntAttribute("material",-1);
-        const auto strength=mark->getDoubleAttribute("strength");
-        if(!inRange(t,0.,rackBreakSeconds) || !inRange(life,0.,rackBreakSeconds) ||
-           !inRange(x,-4.,4.) || !inRange(y,-4.,4.) || !inRange(strength,0.,8.) ||
-           shape<0 || shape>2047 || material<0 || material>=types) return std::nullopt;
-        rack->visuals.push_back({t,{x,y},unsigned(shape),float(strength),material,life});
-    }
-    auto recipe=p;
-    rack->scene=std::make_shared<Scene>(traceRandomBreak(recipe,rack->materials));
-    rack->measureWaveforms();
-    return StoredRackBreak{std::move(rack),std::move(encoded)};
-}
 template<class F> void forEachLanePresetDrumId(F&& f) {
     for(const auto* id:{"drumsenabled","lanemute","drumkit","drumlevel"}) f(id);
     for(auto* id:kDrumIds) f(id);
@@ -852,7 +539,7 @@ BreakWave Processor::breakRackWave(bool fromImpact) const {
     return fromImpact?breakRack.rack->impactWave:breakRack.rack->fullWave;
 }
 bool Processor::setBreakTake(int captureId) {
-    PreparedBreakTake prepared;
+    assets::PreparedBreakTake prepared;
     File file;
     uint64_t epoch;
     {
@@ -865,13 +552,13 @@ bool Processor::setBreakTake(int captureId) {
         invalidateBreakImport();
         epoch=breakSourceEpoch;
     }
-    if(captureId>0) prepared=readCapturedBreakTake(file,captureId);
+    if(captureId>0) prepared=assets::readCapturedBreakTake(file,captureId);
     SampleAssignment retired;
     {
         const ScopedLock lock(meta);
         if(epoch!=breakSourceEpoch || breakImport) return false;
         if(prepared.error.isNotEmpty()) {error=std::move(prepared.error);return false;}
-        if(!canEmbedBreakTake(prepared.sample,imported)) {error=breakTakeStorageError;return false;}
+        if(!assets::canEmbedBreakTake(prepared.sample,imported)) {error=assets::breakTakeStorageError;return false;}
         retired=installBreakTake(std::move(prepared.sample),prepared.wave,captureId);
     }
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -909,7 +596,7 @@ uint64_t Processor::requestBreakTakeImport(int captureId) {
     breakImportPool.addJob([file,request] {
         auto cancelled=[&]{return request->cancelled.load(std::memory_order_relaxed);};
         if(cancelled()) return;
-        auto prepared=readCapturedBreakTake(file,request->captureId,cancelled);
+        auto prepared=assets::readCapturedBreakTake(file,request->captureId,cancelled);
         if(cancelled()) return;
         request->sample=std::move(prepared.sample);
         request->wave=prepared.wave;
@@ -928,7 +615,7 @@ Processor::BreakImportStatus Processor::pollBreakTakeImport(uint64_t ticket) {
         if(!breakImport->ready.load(std::memory_order_acquire)) return BreakImportStatus::loading;
         request=std::move(breakImport);
         if(request->error.isNotEmpty()) {error=std::move(request->error);return BreakImportStatus::failed;}
-        if(!canEmbedBreakTake(request->sample,imported)) {error=breakTakeStorageError;return BreakImportStatus::failed;}
+        if(!assets::canEmbedBreakTake(request->sample,imported)) {error=assets::breakTakeStorageError;return BreakImportStatus::failed;}
         retired=installBreakTake(std::move(request->sample),request->wave,request->captureId);
     }
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
@@ -951,7 +638,7 @@ void Processor::clearGeneratedBreak() {
 }
 StoredRackBreak Processor::renderStoredRackBreak(Params p,const Custom& custom,double rate,unsigned materials) const {
     auto rack=std::make_shared<RackBreak>(renderRackBreak(p,bank,custom,rate,&synthBank,&textureBank,materials));
-    auto encoded=rack->audio->left.size()>1?encodeSample(*rack->audio):String{};
+    auto encoded=rack->audio->left.size()>1?assets::encodeSample(*rack->audio):String{};
     return {std::move(rack),std::move(encoded)};
 }
 std::shared_ptr<const RackBreak> Processor::generateRackBreak(Params p,const Custom& custom,double rate,
@@ -1247,9 +934,9 @@ String Processor::serialiseLanePreset() const {
     SampleAssignment take;
     StoredRackBreak rack;
     {ScopedLock lock(meta);samples=imported;take=breakTake;rack=breakRack;}
-    appendSamples(e,samples);
-    appendBreakTake(e,take);
-    appendRackBreak(e,rack);
+    assets::appendSamples(e,samples);
+    assets::appendBreakTake(e,take);
+    assets::appendRackBreak(e,rack);
     return e.toString();
 }
 bool Processor::saveLanePreset(const File& target) {
@@ -1277,12 +964,12 @@ bool Processor::loadLanePreset(const String& xml,const String& name) {
     if(schema<1 || schema>3 || (schema<3 && xml.length()>65536)) return false;
     std::optional<SampleAssignments> samples;
     if(schema==3) {
-        const auto* assets=tree->getChildByName(sampleAssetsTag);
-        if(!assets || !(samples=readSamples(*assets))) return false;
+        const auto* sampleTree=tree->getChildByName(assets::sampleAssetsTag);
+        if(!sampleTree || !(samples=assets::readSamples(*sampleTree))) return false;
     }
     BreakWave takeWave;
-    auto take=readBreakTake(*tree,takeWave);
-    auto rack=readRackBreak(*tree);
+    auto take=assets::readBreakTake(*tree,takeWave);
+    auto rack=assets::readRackBreak(*tree);
     if(!take || !rack || (take->audio && rack->rack)) return false;
     std::vector<std::pair<const char*,float>> edits;
     bool valid=true;
@@ -1719,7 +1406,7 @@ void Processor::loadSample(int material,File file) {
 }
 void Processor::loadMaterialSample(int material,int slot,const File& file) {
     if(material<0 || material>=types || slot< -1 || slot>=materialSlotCount) return;
-    auto sample=readSampleFile(file);
+    auto sample=assets::readSampleFile(file);
     {
         const ScopedLock lock(meta);
         if(!sample) {error="Could not read "+file.getFileName()+".";return;}
@@ -1732,8 +1419,8 @@ void Processor::loadMaterialSample(int material,int slot,const File& file) {
                 if(free==row.samples.end()) {error="Sample row full. Choose a slot to replace.";return;}
                 slot=int(free-row.samples.begin());
             }
-            if(!canEmbedBreakTake(breakTake,imported,&row.samples[size_t(slot)],&*sample)) {
-                error=breakTakeStorageError;return;
+            if(!assets::canEmbedBreakTake(breakTake,imported,&row.samples[size_t(slot)],sample->encodedBytes)) {
+                error=assets::breakTakeStorageError;return;
             }
             row.samples[size_t(slot)]=std::move(*sample);
             row.selected=slot;
@@ -1762,15 +1449,15 @@ void Processor::selectMaterialSlot(int material,int slot) {
 }
 void Processor::loadDrumSample(int row,File file) {
     if(row<0 || row>=drumRows) return;
-    auto sample=readSampleFile(file);
+    auto sample=assets::readSampleFile(file);
     {
         const ScopedLock lock(meta);
         if(!sample) {
             error="Could not read "+file.getFileName()+".";
             return;
         }
-        if(!canEmbedBreakTake(breakTake,imported,&imported.drums[size_t(row)],&*sample)) {
-            error=breakTakeStorageError;return;
+        if(!assets::canEmbedBreakTake(breakTake,imported,&imported.drums[size_t(row)],sample->encodedBytes)) {
+            error=assets::breakTakeStorageError;return;
         }
         imported.drums[size_t(row)]=std::move(*sample);
         error.clear();
@@ -2054,9 +1741,9 @@ void Processor::getStateInformation(MemoryBlock& m) {
             preset->setAttribute("name",selection.name);
             preset->setAttribute("factory",selection.factoryIndex>=0);
         }
-        appendSamples(*xml,samples);
-        appendBreakTake(*xml,take);
-        appendRackBreak(*xml,rack);
+        assets::appendSamples(*xml,samples);
+        assets::appendBreakTake(*xml,take);
+        assets::appendRackBreak(*xml,rack);
         copyXmlToBinary(*xml,m);
     }
 }
@@ -2064,29 +1751,29 @@ void Processor::setStateInformation(const void* b,int n) {
     if(n<=0 || n>maxPresetBytes) return;
     if(auto xml=getXmlFromBinary(b,n)) if(xml->hasTagName(state.state.getType())) {
         BreakWave takeWave;
-        auto take=readBreakTake(*xml,takeWave);
-        auto rack=readRackBreak(*xml);
+        auto take=assets::readBreakTake(*xml,takeWave);
+        auto rack=assets::readRackBreak(*xml);
         if(!take || !rack || (take->audio && rack->rack)) {
             const ScopedLock lock(meta);error="Could not restore the embedded Break audio.";
             return;
         }
-        xml->deleteAllChildElementsWithTagName(breakTakeTag);
-        xml->deleteAllChildElementsWithTagName(breakRackTag);
+        xml->deleteAllChildElementsWithTagName(assets::breakTakeTag);
+        xml->deleteAllChildElementsWithTagName(assets::breakRackTag);
         SampleAssignments samples;
         String sampleError;
-        if(auto* assets=xml->getChildByName(sampleAssetsTag)) {
-            auto restored=readSamples(*assets);
+        if(auto* sampleTree=xml->getChildByName(assets::sampleAssetsTag)) {
+            auto restored=assets::readSamples(*sampleTree);
             if(!restored) {
                 const ScopedLock lock(meta);error="Could not restore the embedded samples.";
                 return;
             }
             samples=std::move(*restored);
-            xml->removeChildElement(assets,true);
+            xml->removeChildElement(sampleTree,true);
         } else for(int i=0;i<types;++i) {
             const auto path=xml->getStringAttribute("sample"+String(i));
             if(path.isEmpty() || !File::isAbsolutePath(path)) continue;
             const auto file=File(path);
-            if(auto sample=readSampleFile(file)) {
+            if(auto sample=assets::readSampleFile(file)) {
                 samples.materials[size_t(i)].samples[factorySampleCount]=std::move(*sample);
                 samples.materials[size_t(i)].selected=factorySampleCount;
             }
@@ -2102,45 +1789,15 @@ void Processor::setStateInformation(const void* b,int n) {
             xml->removeChildElement(preset,true);
         }
         auto saved=ValueTree::fromXml(*xml);
-        auto restoreMissing=[&](const String& id) { if(!saved.getChildWithProperty("id",id).isValid()) {
-            if(auto* param=state.getParameter(id)) {
-                ValueTree restored("PARAM");
-                restored.setProperty("id",id,nullptr);
-                // Projects that predate the mode selectors used the fixed Free Table.
-                const StringRef paramId(id);
-                const bool legacyTableMode=paramId==StringRef("steplane") || paramId==StringRef("breaktable");
-                const auto initial=legacyTableMode?0.f:param->convertFrom0to1(param->getDefaultValue());
-                restored.setProperty("value",initial,nullptr);
-                saved.appendChild(restored,nullptr);
-            }
-        }};
-        restoreMissing(independentFreeTable);
-        forEachSharedTableParameter([&](const char* id){restoreMissing(freeTableParameterId(id));});
-        for(auto* id:kGlitchIds) restoreMissing(id);
-        restoreMissing(kLaneFxBypass);restoreMissing(kFreeFxBypass);
-        for(auto* id:kBreakIds) restoreMissing(id);
-        for(auto* id:kRackBallMaterialIds) restoreMissing(id);
-        for(auto* id:kFillIds) restoreMissing(id);
-        for(auto* id:kPlayIds) restoreMissing(id);
-        for(const auto& target:kTargetIds) for(auto* id:target) restoreMissing(id);
-        restoreMissing("palette");restoreMissing("palblend");restoreMissing("revstyle");restoreMissing("impactui");
-        restoreMissing("steplane");restoreMissing("lanecount");restoreMissing("lanediv");restoreMissing("lanetone");
-        for(auto* id:extraLaneGridIds) restoreMissing(id);
-        restoreMissing("laneswing");restoreMissing("lanelocks");restoreMissing("lanehandoff");
-        restoreMissing(breakEndId);
-        for(auto* id:kBreakSettingIds) restoreMissing(id);
-        restoreMissing("laneroll");restoreMissing("exportstart");
-        for(auto* id:kLaneStepIds) restoreMissing(id);
-        for(auto* id:kLanePitchIds) restoreMissing(id);
-        for(auto* id:kLaneGainIds) restoreMissing(id);
-        for(auto* id:kLanePanIds) restoreMissing(id);
-        for(auto* id:kLanePaletteIds) restoreMissing(id);
-        for(auto* id:kLaneRhythmIds) restoreMissing(id);
-        for(auto* id:kLaneFxIds) restoreMissing(id);
-        for(auto* id:kLaneMixIds) restoreMissing(id);
-        for(auto* id:kLaneReverseIds) restoreMissing(id);
-        forEachLanePresetDrumId(restoreMissing);
-        forEachLaneMixerId(restoreMissing);
+        // APVTS supplies the registered defaults for absent parameters. Projects
+        // predating the two mode selectors opened on the fixed Free Table.
+        for(const auto* id:{"steplane","breaktable"}) {
+            if(saved.getChildWithProperty("id",id).isValid()) continue;
+            ValueTree mode("PARAM");
+            mode.setProperty("id",id,nullptr);
+            mode.setProperty("value",0.f,nullptr);
+            saved.appendChild(mode,nullptr);
+        }
         state.replaceState(saved);
         {
             const ScopedLock lock(meta);

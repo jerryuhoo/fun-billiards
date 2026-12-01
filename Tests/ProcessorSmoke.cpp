@@ -115,6 +115,17 @@ int main(int argc,char** argv) {
             MemoryBlock unnamed;AudioProcessor::copyXmlToBinary(*p.state.copyState().createXml(),unnamed);
             p.setStateInformation(unnamed.getData(),int(unnamed.getSize()));
             check(p.currentLanePreset().name.isEmpty(),"Older projects must clear a previously displayed preset name");
+
+            p.set("bpm",177);p.set("speed",2.f);p.set(rb::kLaneRhythmIds[4],2);p.set("lanesteps",7);
+            ValueTree sparse("Ricochet"),angle("PARAM");
+            angle.setProperty("id","angle",nullptr);angle.setProperty("value",42.f,nullptr);
+            sparse.addChild(angle,-1,nullptr);
+            MemoryBlock older;AudioProcessor::copyXmlToBinary(*sparse.createXml(),older);
+            p.setStateInformation(older.getData(),int(older.getSize()));
+            check(p.get("angle")==42 && p.get("steplane")==0 && p.get("breaktable")==0 &&
+                  p.get("bpm")==120 && std::abs(p.get("speed")-1.18)<1.e-5 &&
+                  p.get(rb::kLaneRhythmIds[4])==0 && p.laneStepCount()==16,
+                  "Missing project parameters must restore defaults on a previously edited instance");
         }
         {
             rb::Processor p;p.prepareToPlay(48000.,256);p.set("steplane",0);p.set("sync",0);

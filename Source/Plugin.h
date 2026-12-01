@@ -1,6 +1,6 @@
 #pragma once
 #include <juce_audio_utils/juce_audio_utils.h>
-#include "Engine.h"
+#include "SampleAssets.h"
 #include "ClubGame.h"
 #include <optional>
 
@@ -90,23 +90,6 @@ struct Capture {
     double gridPadSeconds=0.;
     juce::File exportFile(bool trim) const {return trim?trimmedFile:file;}
 };
-struct SampleAssignment {
-    Ref audio;
-    juce::String name, encoded;
-    size_t encodedBytes=0;
-};
-struct MaterialSamples {
-    std::array<SampleAssignment,materialSlotCount> samples;
-    int selected=-1;
-};
-struct SampleAssignments {
-    std::array<MaterialSamples,types> materials;
-    std::array<SampleAssignment,drumRows> drums;
-};
-struct StoredRackBreak {
-    std::shared_ptr<const RackBreak> rack;
-    juce::String encoded;
-};
 struct FactoryLane;
 struct LanePresetSelection {
     juce::String name;
@@ -148,7 +131,7 @@ public:
     bool loadLanePreset(const juce::String& xml,const juce::String& name="User Preset");
     bool saveLanePreset(const juce::File& target);
     LanePresetSelection currentLanePreset() const {juce::ScopedLock lock(meta);return lanePreset;}
-    static constexpr int maxPresetBytes=720*1024*1024;
+    static constexpr int maxPresetBytes=assets::maxStateBytes;
     bool undoRoll();
     bool canUndoRoll() const {juce::ScopedLock l(meta);return laneUndo.has_value();}
     void toggleLaneLock(int i);
