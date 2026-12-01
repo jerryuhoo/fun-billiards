@@ -920,7 +920,6 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         }
         return first.get();
     };
-    out.left.resize(n); out.right.resize(n);
     size_t end=0,cutAt=0;
     double cutFade=.012;
     PitchedResampler pitched;
@@ -938,6 +937,10 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
         const auto playable=[](const Sample* sample) {return sample && sample->left.size()>1;};
         const bool primaryAudible=playable(chosen),partnerAudible=playable(partner);
         if(!primaryAudible && !partnerAudible) continue;
+        if(out.left.empty()) {
+            out.left.resize(n);
+            out.right.resize(n);
+        }
         ++out.audibleHits;
         const Sample* voice=primaryAudible?chosen:partner;
         const auto voiceMaterial=primaryAudible?hit.material:hit.other;

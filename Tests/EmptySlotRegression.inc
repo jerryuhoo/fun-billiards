@@ -28,6 +28,8 @@ static void verifyEmptySlotEngine() {
     const auto silent=playLane();
     check(!sounds(silent) && silent.audibleHits==0 && silent.scene.hits.size()==1,
           "A Rack ball pointing at an empty user slot must keep its event without sounding");
+    check(silent.left.capacity()==0 && silent.right.capacity()==0,
+          "A silent lane should not reserve two full-length render buffers for its transport");
     rb::Custom imported{};
     imported[0]=bank[1][0];
     check(sounds(playLane(imported)),"An occupied user slot should still sound");
