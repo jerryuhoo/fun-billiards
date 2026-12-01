@@ -768,6 +768,8 @@ void Processor::toggleSamplePreview(int slot) {
                 }
             }
         }
+        if(sample && sample->rate>rate)
+            sample=std::make_shared<Sample>(resampleAtRate(*sample,rate));
         publishSamplePreview(generation,std::move(sample));
     });
 }

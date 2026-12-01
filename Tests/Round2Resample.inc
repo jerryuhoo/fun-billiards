@@ -24,6 +24,10 @@
         p.lane.steps[0]=1;
         p.lane.semitones[0]=12;
         rb::Custom test;
+        const auto imported=rb::renderDrumVoice(0,0,48000.,voice(96000.,30000.,1000.));
+        check(imported.left.size()==11520 && harmonic(imported.right,1000.,48000.,960,3840)>.09 &&
+              harmonic(imported.left,18000.,48000.,960,3840)<.00006,
+              "Resampling an imported drum must preserve the pass band and reject folded high frequencies");
         p.materialSlots[0]=rb::materialSlotCount-1; // User File.
         test[0]=voice(48000.,15000.,3000.);
         const auto pitched=rb::render(p,bank,test,48000.);

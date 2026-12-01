@@ -6,8 +6,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <iterator>
+#include <utility>
 #include <vector>
-#include "Sample.h"
+#include "PitchedResampler.h"
 
 namespace rb
 {
@@ -24,6 +26,10 @@ struct DrumLayer
 namespace drum_detail
 {
 constexpr double tau = 6.283185307179586;
+inline bool canRender(int kit,double rate) {
+    return kit>=0 && kit<static_cast<int>(std::size(drumKitNames)) &&
+           std::isfinite(rate) && rate>=1000. && rate<=768000.;
+}
 
 inline double noise (std::uint32_t& state)
 {
@@ -119,31 +125,20 @@ inline DrumLayer oneShot (int kit, int role, double rate)
 // tempo, swing and offsets; all four voices share its exact step times.
 inline DrumLayer renderDrumVoice (int kit, int role, double rate, const Ref& sample = {})
 {
-    if (!sample || sample->left.empty() || !(sample->rate > 0.0))
+    if (!drum_detail::canRender(kit,rate) || role<0 || role>=drumRows) return {};
+    if (!sample || sample->left.empty() || !std::isfinite(sample->rate) || sample->rate<=0.)
         return drum_detail::oneShot (kit, role, rate);
 
-    const auto sourceFrames = sample->left.size();
-    const auto frames = static_cast<std::size_t> (std::ceil (sourceFrames * rate / sample->rate));
-    DrumLayer voice { std::vector<float> (frames), std::vector<float> (frames), 1 };
-    const auto& right = sample->right.size() == sourceFrames ? sample->right : sample->left;
-    for (std::size_t i = 0; i < frames; ++i)
-    {
-        const auto position = i * sample->rate / rate;
-        const auto index = std::min (static_cast<std::size_t> (position), sourceFrames - 1);
-        const auto next = std::min (index + 1, sourceFrames - 1);
-        const auto fraction = static_cast<float> (position - index);
-        voice.left[i] = sample->left[index] + (sample->left[next] - sample->left[index]) * fraction;
-        voice.right[i] = right[index] + (right[next] - right[index]) * fraction;
-    }
-    return voice;
+    auto voice=resampleAtRate(*sample,rate);
+    if(voice.right.size()!=voice.left.size()) voice.right=voice.left;
+    return {std::move(voice.left),std::move(voice.right),1};
 }
 
 inline DrumLayer renderDrums (const std::array<std::uint16_t, 4>& masks, int kit, int count,
                               const std::array<double, 16>& seconds, double rate, const DrumSamples& samples = {})
 {
     DrumLayer result;
-    if (kit < 0 || kit >= static_cast<int> (sizeof (drumKitNames) / sizeof (drumKitNames[0]))
-        || !std::isfinite (rate) || rate < 1000.0 || rate > 768000.0)
+    if (!drum_detail::canRender(kit,rate))
         return result;
     count = std::clamp (count, 0, static_cast<int> (seconds.size()));
     for (int role = 0; role < static_cast<int> (masks.size()); ++role)

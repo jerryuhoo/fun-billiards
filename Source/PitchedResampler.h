@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 #include <vector>
+#include "Sample.h"
 
 namespace rb {
 // Collision takes are rendered on the worker, not in the audio callback. Keep a
@@ -109,4 +110,30 @@ private:
         return {l,r};
     }
 };
+
+// Prepare imported voices on the render worker, using the same anti-alias
+// filter as pitched collisions. Mono sources retain a single channel.
+inline Sample resampleAtRate(const Sample& source,double rate)
+{
+    Sample output;
+    output.rate=rate;
+    if(source.left.empty() || !std::isfinite(rate) || rate<=0. ||
+       !std::isfinite(source.rate) || source.rate<=0.) return output;
+    if(rate==source.rate) return source;
+    const auto increment=source.rate/rate;
+    const auto frames=static_cast<std::size_t>(std::ceil(source.left.size()/increment));
+    output.left.resize(frames);
+    const bool stereo=source.right.size()==source.left.size();
+    if(stereo) output.right.resize(frames);
+
+    PitchedResampler resampler;
+    const auto* filter=resampler.kernel(increment);
+    const auto last=double(source.left.size()-1);
+    for(std::size_t i=0;i<frames;++i) {
+        const auto sample=resampler.read(source.left,source.right,std::min(i*increment,last),filter);
+        output.left[i]=float(sample.left);
+        if(stereo) output.right[i]=float(sample.right);
+    }
+    return output;
+}
 }
