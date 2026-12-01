@@ -97,6 +97,9 @@ int main() {
     billiards.power=1;billiards.speed=1.55;billiards.angle=0;
     auto spread=rb::traceBreak(billiards);
     check(spread.bodies.size()==22,"Incorrect rack ball count");
+    check(rb::setupBreak(0).size()==4 && rb::setupBreak(2).size()==4 &&
+          rb::setupBreak(rb::rackBallLimit+1).size()==size_t(rb::rackBallLimit+1),
+          "Rack creation must clamp once to the supported range, including the cue ball");
     auto paired=std::count_if(spread.hits.begin(),spread.hits.end(),[](const rb::Hit& h){return h.pair;});
     check(paired>=20 && spread.hits.size()-size_t(paired)>=10,"A power break must generate pair and wall hits");
     check(std::count_if(spread.bodies.begin()+1,spread.bodies.end(),[&](const rb::Body& b){
@@ -188,6 +191,12 @@ int main() {
     failed.angle=-90;failed.power=.04;failed.speed=.45;failed.rack.friction=2.5;
     auto miss=rb::render(failed,bank,{},48000);
     check(!miss.scene.sunk&&miss.scene.hits.empty()&&!miss.left.empty(),"Miss must still export");
+    failed.fill.enabled=false;
+    failed.glitch.stutter=true;
+    failed.glitch.chance=1.;
+    auto quietCall=rb::render(failed,bank,{},48000);
+    check(quietCall.scene.hits.empty() && quietCall.audibleHits==1 && !quietCall.left.empty(),
+          "A called shot without contact must render its fallback sound with Fill disabled");
     std::vector<rb::Hit> line{{.053,{},0,.03},{.101,{},0,.68},{.184,{},0,.58},{.302,{},0,.53},
         {.451,{},0,.04},{.50,{},0,.91}};
     line.back().anchor=true;auto untouched=line;

@@ -381,8 +381,9 @@ inline Scene trace(Params p) {
 inline std::vector<Body> setupBreak(int count,const std::array<int,rackBallLimit>* overrides=nullptr) {
     constexpr std::array<double,types> density{1.1,.84,1.63,1.26,.77};
     std::vector<Body> bodies{{breakStart,{},.032,2.0,3}};
-    for(int row=0,i=0;i<std::clamp(count,3,maxBodies-1);++row) {
-        for(int col=0;col<=row && i<count && i<maxBodies-1;++col,++i) {
+    const int rackSize=std::clamp(count,3,rackBallLimit);
+    for(int row=0,i=0;i<rackSize;++row) {
+        for(int col=0;col<=row && i<rackSize;++col,++i) {
             const int material=(i*3+row)%types;
             const int choice=overrides?(*overrides)[size_t(i)]:0;
             const auto sound=choice>=1 && choice<=types?choice-1:material;
@@ -1024,7 +1025,9 @@ inline Take renderSingle(Params p, const Bank& bank, const Custom& custom, doubl
             return double(laneHash(p.seed^(0x9e3779b9u*uint32_t(1+hit.stepIndex))))/4294967296.;
         };
         const bool effect = !hit.capture && !(p.fill.glass&&hit.anchor) && count>1 && fx.enabled() && gate() < fx.chance*layer;
-        if(!p.fill.enabled && !p.fill.accent) out.scene.hits[h].glitched=effect;
+        // A missed called pocket has a synthetic audio event with no physical hit.
+        if(!p.fill.enabled && !p.fill.accent && h<out.scene.hits.size())
+            out.scene.hits[h].glitched=effect;
         hit.glitched=effect;
         bool wetSlices=effect;
         if(effect && fx.reverse && fx.reverseLead) {
