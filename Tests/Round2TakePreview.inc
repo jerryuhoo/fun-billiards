@@ -38,3 +38,59 @@ static void verifyTakePreviewPreservesLane() {
     p.processBlock(audio,midi);
     check(!p.previewingTake() && p.playedSamples.load()>=0,"Canceling a preview must not stop the lane");
 }
+
+static void verifyBreakAuditionBoundaries() {
+    rb::Processor p;
+    p.prepareToPlay(48000.,256);
+    check(p.loadInitLane(),"Could not initialise Break audition fixture");
+    p.set("sync",0);
+    for(const auto* step:rb::kLaneStepIds) p.set(step,1);
+    const auto take=saveLaneTake(p);
+    check(p.setBreakTake(take.id),"Could not use the captured pattern as a Break");
+    p.set("lanehandoff",1);p.set("lanebreakend",1);p.set(rb::kBreakMute,1);
+    check(p.fire(false),"Could not play the underlying Step Lane");ready(p);
+    const auto clip=p.latest();
+    MidiBuffer midi;
+    AudioBuffer<float> firstBlock(2,256);
+    p.processBlock(firstBlock,midi);
+    const auto start=p.playedSamples.load();
+    const auto beginPreview=[&] {
+        p.toggleBreakPreview();
+        // Saving queues behind preview preparation on the same worker without advancing playback.
+        check(p.saveLane(),"Could not synchronise the audition worker");ready(p);
+        check(p.previewingBreak(),"The Break preview did not start");
+    };
+    beginPreview();
+    constexpr int previewFrames=6000;
+    AudioBuffer<float> crossing(2,8192);
+    p.processBlock(crossing,midi);
+    check(!p.previewingBreak() && p.playedSamples.load()==start+crossing.getNumSamples(),
+          "The background loop should advance across the end of a Break audition");
+    for(int ch=0;ch<2;++ch) {
+        const auto& channel=clip->loopAudio[ch].empty()?(ch==0?clip->take.left:clip->take.right):clip->loopAudio[ch];
+        const auto* actual=crossing.getReadPointer(ch);
+        check(std::equal(actual+previewFrames,actual+crossing.getNumSamples(),channel.data()+start+previewFrames),
+              "The background loop must resume on the first sample after a Break audition, even mid-block");
+    }
+    p.stop();
+    p.set("lanehandoff",2);p.set("lanebreakend",4);
+    beginPreview();
+    p.processBlock(firstBlock,midi);
+    p.set("lanehandoff",6);p.set("lanebreakend",8);
+    AudioBuffer<float> toEnd(2,3*previewFrames-firstBlock.getNumSamples());
+    p.processBlock(toEnd,midi);
+    check(!p.previewingBreak(),"Moving the entire Break must preserve its three-step audition length");
+
+    p.set("lanehandoff",1);p.set("lanebreakend",2);
+    beginPreview();
+    p.processBlock(firstBlock,midi);
+    p.set("bpm",240);
+    AudioBuffer<float> retimed(2,previewFrames-firstBlock.getNumSamples()/2);
+    p.processBlock(retimed,midi);
+    check(!p.previewingBreak(),"A bounded Break audition must follow the current BPM");
+
+    p.set("lanehandoff",16);p.set("lanebreakend",16);
+    beginPreview();p.processBlock(firstBlock,midi);
+    p.setLaneStepCount(8);p.processBlock(firstBlock,midi);
+    check(!p.previewingBreak(),"Hiding the auditioned range must release the preview");
+}

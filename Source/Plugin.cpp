@@ -547,9 +547,13 @@ Processor::Processor()
   :AudioProcessor(BusesProperties().withOutput("Output",AudioChannelSet::stereo(),true)),
    state(*this,nullptr,"Ricochet",layout()),
    stepLaneEnabled(state.getRawParameterValue("steplane")),
+   laneGridParameters{state.getRawParameterValue("lanecount"),state.getRawParameterValue(extraLaneSteps),
+       state.getRawParameterValue("lanediv"),state.getRawParameterValue(extraLaneDivision),
+       state.getRawParameterValue("laneswing"),state.getRawParameterValue("lanehandoff"),state.getRawParameterValue(breakEndId)},
    breakPreviewParameters{state.getRawParameterValue(kBreakIn),state.getRawParameterValue(kBreakOut),
        state.getRawParameterValue(kBreakSpeed),state.getRawParameterValue(kBreakReverse),
-       state.getRawParameterValue(kBreakGain),state.getRawParameterValue(kBreakPan),state.getRawParameterValue(breakEndId)} {
+       state.getRawParameterValue(kBreakGain),state.getRawParameterValue(kBreakPan),
+       state.getRawParameterValue("sync"),state.getRawParameterValue("bpm")} {
     session=File::getSpecialLocation(File::tempDirectory).getChildFile("FunBilliards-"+Uuid().toString());
     session.createDirectory();
     pool.addJob([this] {bank=makeBank();synthBank=makeAlternateBank(false);textureBank=makeAlternateBank(true);});
@@ -800,10 +804,9 @@ void Processor::toggleBreakPreview() {
         const bool fromTake=bool(audio);
         const auto impactStart=rack?rack->impactStart():size_t(0);
         if(!audio && rack) audio=rack->audio;
-        const auto bpm=p.sync?p.bpm:p.glitch.bpm;
         const ScopedLock lock(meta);
         if(epoch!=breakSourceEpoch) audio.reset();
-        publishSamplePreview(generation,std::move(audio),BreakPreviewState{p.lane,bpm,fromTake,impactStart});
+        publishSamplePreview(generation,std::move(audio),BreakPreviewState{p.lane,fromTake,impactStart});
     });
 }
 String Processor::materialLabel(int m) const {
@@ -1108,11 +1111,8 @@ Params Processor::params() const {
     p.play.key=shared("keymode")>.5;p.play.root=int(shared("keyroot"));p.play.scale=int(shared("keyscale"));
     for(int i=0;i<3;++i) p.play.pockets[size_t(i)]={get(kBagAxes[i][0]),get(kBagAxes[i][1])};
     p.palette=int(get("palette"));p.paletteMix=get("palblend");
-    p.lane.length=laneStepCount();
-    const int divisionOverride=int(get(extraLaneDivision));
-    p.lane.division=divisionOverride>0?divisionOverride+legacyLaneDivisionCount-1:int(get("lanediv"));
+    readLaneGrid(p.lane);
     p.lane.tone=int(get("lanetone"));
-    p.lane.swing=get("laneswing");p.lane.handoff=int(get("lanehandoff"));p.lane.breakEnd=int(get(breakEndId));
     p.lane.breakPlayback={int(get(kBreakIn)),int(get(kBreakOut)),
                           std::round(get(kBreakSpeed)*100.)*.01,get(kBreakReverse)>.5};
     p.lane.breakMuted=get(kBreakMute)>.5;
@@ -1147,8 +1147,18 @@ Params Processor::params() const {
     return p;
 }
 int Processor::laneStepCount() const {
-    const int count=int(get(extraLaneSteps));
-    return count>0?count:get("lanecount")>.5?16:8;
+    const auto& grid=laneGridParameters;
+    const int count=int(grid.extraCount->load(std::memory_order_relaxed));
+    return count>0?count:grid.count->load(std::memory_order_relaxed)>.5f?16:8;
+}
+void Processor::readLaneGrid(LaneSettings& lane) const {
+    const auto& grid=laneGridParameters;
+    const int extra=int(grid.extraDivision->load(std::memory_order_relaxed));
+    lane.length=laneStepCount();
+    lane.division=extra>0?extra+legacyLaneDivisionCount-1:int(grid.division->load(std::memory_order_relaxed));
+    lane.swing=grid.swing->load(std::memory_order_relaxed);
+    lane.handoff=int(grid.start->load(std::memory_order_relaxed));
+    lane.breakEnd=int(grid.end->load(std::memory_order_relaxed));
 }
 void Processor::setLaneStepCount(int count) {
     count=std::clamp(count,1,maxLaneSteps);
@@ -1808,20 +1818,30 @@ struct PlaybackAudio {
     const double increment;
 };
 }
-bool Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sample& source,BreakPreviewState& preview) {
+int Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sample& source,BreakPreviewState& preview) {
     const auto read=[](const std::atomic<float>* parameter){return parameter->load(std::memory_order_relaxed);};
     const auto& p=breakPreviewParameters;
-    const BreakPreviewValues values{
-        {int(read(p.in)),int(read(p.out)),std::round(read(p.speed)*100.)*.01,read(p.reverse)>.5f},
-        std::round(read(p.gain)*10.)*.1,int(read(p.pan)),int(read(p.end))
-    };
+    readLaneGrid(preview.lane);
+    if(!preview.lane.hasBreak()) {
+        previewSample.store(-1);
+        return 0;
+    }
+    const BreakPlayback playback{int(read(p.in)),int(read(p.out)),std::round(read(p.speed)*100.)*.01,read(p.reverse)>.5f};
+    std::optional<size_t> windowFrames;
+    if(preview.lane.breakEnd>0 || preview.fromTake || !playback.isDefault()) {
+        double bpm=read(p.manualBpm);
+        if(read(p.sync)>.5f) {
+            const auto host=tempo();
+            if(host>0.) bpm=host;
+            else if(active && active->loopSamples && active->sync) bpm=active->take.laneBpm;
+        }
+        const auto window=breakWindow(preview.lane,bpm,rate);
+        windowFrames=window.end-window.start;
+    }
+    const BreakPreviewValues values{playback,std::round(read(p.gain)*10.)*.1,int(read(p.pan)),windowFrames};
     auto& current=preview.current;
     if(!current.slice.frames || !(values==current.values)) {
-        preview.lane.breakEnd=values.end;
-        const auto bounded=values.end>0 || preview.fromTake || !values.playback.isDefault();
-        const auto window=breakWindow(preview.lane,preview.bpm,rate);
-        const auto slice=breakSlice(values.playback,source,rate,bounded?preview.impactStart:0,
-                                    bounded?std::optional<size_t>(window.end-window.start):std::nullopt);
+        const auto slice=breakSlice(playback,source,rate,windowFrames?preview.impactStart:0,windowFrames);
         const auto previousFrames=current.slice.frames;
         auto cursor=current.cursor;
         if(previousFrames && slice.frames!=previousFrames)
@@ -1835,14 +1855,15 @@ bool Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sam
     }
     if(current.cursor>=current.slice.frames) {
         previewSample.store(-1);
-        return false;
+        return 0;
     }
     auto& previous=preview.previous;
     const BreakSliceReader reader(source,current.slice,current.values.playback.reverse,current.values.gain,current.values.pan);
     const BreakSliceReader oldReader(source,previous.slice,previous.values.playback.reverse,previous.values.gain,previous.values.pan);
     auto* left=buffer.getWritePointer(0);
     auto* right=buffer.getNumChannels()>1?buffer.getWritePointer(1):nullptr;
-    for(int i=0;i<buffer.getNumSamples() && current.cursor<current.slice.frames;++i) {
+    const auto samples=int(std::min(current.slice.frames-current.cursor,size_t(buffer.getNumSamples())));
+    for(int i=0;i<samples;++i) {
         auto [x,y]=reader.read(current.cursor++);
         if(preview.fadeRemaining>0) {
             const auto [oldX,oldY]=previous.cursor<previous.slice.frames?
@@ -1854,14 +1875,14 @@ bool Processor::mixBreakPreview(AudioBuffer<float>& buffer,double rate,const Sam
         if(right) right[i]=y;
     }
     if(current.cursor>=current.slice.frames) previewSample.store(-1);
-    return true;
+    return samples;
 }
 int Processor::mixSamplePreview(AudioBuffer<float>& buffer,double rate) {
     const auto slot=previewSample.load();
     if(slot<0 || !samplePreview) return 0;
     const auto& sample=*samplePreview;
     if(slot==breakPreviewSlot)
-        return breakPreviewState && mixBreakPreview(buffer,rate,sample,*breakPreviewState)?buffer.getNumSamples():0;
+        return breakPreviewState?mixBreakPreview(buffer,rate,sample,*breakPreviewState):0;
     const auto& sourceRight=sample.right.empty()?sample.left:sample.right;
     const auto frames=sample.left.size();
     const double increment=sample.rate/rate;

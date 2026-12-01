@@ -59,6 +59,7 @@ int main(int argc,char** argv) {
         verifyEmptySlotProcessor();
         verifyLongBreakRegression();
         verifyTakePreviewPreservesLane();
+        verifyBreakAuditionBoundaries();
         verifyRound2Export();
         verifyRound2Lifecycle();
         verifyRound2Transport();

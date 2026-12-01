@@ -210,8 +210,13 @@ public:
 private:
     bool applyBuiltInLane(const FactoryLane&);
     const std::atomic<float>* const stepLaneEnabled;
+    struct LaneGridParameters {
+        const std::atomic<float> *count,*extraCount,*division,*extraDivision,*swing,*start,*end;
+    };
+    const LaneGridParameters laneGridParameters;
+    void readLaneGrid(LaneSettings&) const;
     struct BreakPreviewParameters {
-        const std::atomic<float> *in,*out,*speed,*reverse,*gain,*pan,*end;
+        const std::atomic<float> *in,*out,*speed,*reverse,*gain,*pan,*sync,*manualBpm;
     };
     const BreakPreviewParameters breakPreviewParameters;
     Bank bank{}, synthBank{}, textureBank{};
@@ -275,9 +280,10 @@ private:
     struct BreakPreviewValues {
         BreakPlayback playback;
         double gain=0.;
-        int pan=0,end=0;
+        int pan=0;
+        std::optional<size_t> windowFrames;
         bool operator==(const BreakPreviewValues& other) const {
-            return playback==other.playback && gain==other.gain && pan==other.pan && end==other.end;
+            return playback==other.playback && gain==other.gain && pan==other.pan && windowFrames==other.windowFrames;
         }
     };
     struct BreakPreviewStream {
@@ -287,7 +293,6 @@ private:
     };
     struct BreakPreviewState {
         LaneSettings lane;
-        double bpm;
         bool fromTake;
         size_t impactStart;
         BreakPreviewStream current{},previous{};
@@ -295,7 +300,7 @@ private:
     };
     std::optional<BreakPreviewState> breakPreviewState;
     int mixSamplePreview(juce::AudioBuffer<float>&,double);
-    bool mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
+    int mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
     std::optional<uint64_t> beginSamplePreview(int slot);
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void toggleSamplePreview(int slot);
