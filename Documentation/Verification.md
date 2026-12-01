@@ -16,6 +16,8 @@ ctest --test-dir build -C Release --output-on-failure
 - `processor_editor` exercises the processor, GUI, state recall, and stereo output together. Configure with `-DRICOCHET_INTEGRATION_TESTS=ON` to include it. CI runs this suite on macOS, Windows, and Linux, using a virtual display on Linux.
 - The format tests load the built VST3 and CLAP from disk and check identity, parameter/state round-trips, and stereo processing. macOS also registers the built AU factory inside its test process and renders through Audio Unit APIs.
 
+Linux CI enables AddressSanitizer and UndefinedBehaviorSanitizer on the five core test executables. To run the same checks locally with GCC or Clang, configure with `-DRICOCHET_SANITIZE_CORE_TESTS=ON`.
+
 Run `ricochet_smoke` directly in a graphical session with an output directory to keep its WAVs and screenshots. CTest uses a fresh temporary directory for each run and keeps the output on failure. The suite uses a simulated host playhead and real audio blocks to check transport, export, preview, live edits, and exact recall of embedded samples and random Break audio.
 
 ## macOS build checks
