@@ -93,4 +93,20 @@ static void verifyBreakAuditionBoundaries() {
     beginPreview();p.processBlock(firstBlock,midi);
     p.setLaneStepCount(8);p.processBlock(firstBlock,midi);
     check(!p.previewingBreak(),"Hiding the auditioned range must release the preview");
+
+    p.set("lanehandoff",1);p.set("lanebreakend",2);
+    beginPreview();
+    check(!p.setBreakTake(1000000) && p.previewingBreak(),"A failed source change must preserve the existing audition");
+    check(p.setBreakTake(0) && !p.previewingBreak(),"Selecting another Break source must stop the old source");
+    p.processBlock(firstBlock,midi);
+    check(firstBlock.getMagnitude(0,256)==0.f,"The previous Break source continued after being replaced");
+    p.toggleDrumPreview(0);
+    check(p.loadInitLane() && p.previewingDrum()<0,"Loading a new preset must invalidate pending rack auditions");
+    MemoryBlock state;p.getStateInformation(state);
+    p.toggleMaterialPreview(0);
+    p.setStateInformation(state.getData(),int(state.getSize()));
+    check(p.saveLane(),"Could not drain the old audition after a project restore");ready(p);
+    p.processBlock(firstBlock,midi);
+    check(p.previewingMaterial()<0 && firstBlock.getMagnitude(0,256)==0.f,
+          "A queued audition must not publish into a restored project");
 }

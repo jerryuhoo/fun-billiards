@@ -292,6 +292,7 @@ private:
     int mixSamplePreview(juce::AudioBuffer<float>&,double);
     int mixBreakPreview(juce::AudioBuffer<float>&,double,const Sample&,BreakPreviewState&);
     enum class PreviewRequest { toggle, restartIfPlaying };
+    void cancelAudition(std::optional<int> onlySlot={});
     std::optional<uint64_t> beginSamplePreview(int slot,PreviewRequest request=PreviewRequest::toggle);
     void publishSamplePreview(uint64_t generation,Ref,std::optional<BreakPreviewState> = {});
     void prepareRackPreview(int slot,PreviewRequest request);

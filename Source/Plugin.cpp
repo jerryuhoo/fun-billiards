@@ -395,6 +395,16 @@ int Processor::previewingDrum() const {
     return slot>=types && slot<breakPreviewSlot?slot-types:-1;
 }
 bool Processor::previewingBreak() const {return previewSample.load()==breakPreviewSlot;}
+void Processor::cancelAudition(std::optional<int> onlySlot) {
+    Ref retired;
+    const SpinLock::ScopedLockType lock(audioGate);
+    if(onlySlot && previewSample.load()!=*onlySlot) return;
+    samplePreviewGeneration.fetch_add(1);
+    previewSample.store(-1);
+    retired.swap(samplePreview);
+    samplePreviewCursor=0.;
+    breakPreviewState.reset();
+}
 std::optional<uint64_t> Processor::beginSamplePreview(int slot,PreviewRequest request) {
     uint64_t generation;
     Ref previous;
@@ -569,6 +579,7 @@ void Processor::invalidateBreakImport() {
     breakImport.reset();
 }
 SampleAssignment Processor::installBreakTake(SampleAssignment selected,BreakWave wave,int captureId) {
+    cancelAudition(breakPreviewSlot);
     auto retired=std::move(breakTake);
     breakTake=std::move(selected);breakTakeWave=wave;breakTakeId=captureId;
     breakRack={};++breakSourceEpoch;error.clear();
@@ -631,6 +642,7 @@ void Processor::clearGeneratedBreak() {
         const ScopedLock lock(meta);
         invalidateBreakImport();
         hadRack=bool(breakRack.rack);
+        if(!breakTake.audio) cancelAudition(breakPreviewSlot);
         breakRack={};++breakSourceEpoch;
         if(hadRack) laneEditRevision.fetch_add(1,std::memory_order_relaxed);
     }
@@ -675,6 +687,7 @@ bool Processor::regenerateBreakRack() {
             const ScopedLock lock(meta);
             if(epoch==breakSourceEpoch) {
                 if(generated.encoded.isNotEmpty()) {
+                    cancelAudition(breakPreviewSlot);
                     breakRack=std::move(generated);
                     laneEditRevision.fetch_add(1,std::memory_order_relaxed);
                     breakRackDirty.store(true);
@@ -909,6 +922,7 @@ bool Processor::applyBuiltInLane(const FactoryLane& patch,LanePresetSelection se
         laneUndo.reset();
         const bool hadTake=breakTake.audio||breakRack.rack;
         metadataChanged=hadTake || lanePreset.name!=selection.name || lanePreset.factoryIndex!=selection.factoryIndex;
+        cancelAudition();
         lanePreset=std::move(selection);
         invalidateBreakImport();
         breakTake={};breakTakeWave={};breakTakeId=0;breakRack={};++breakSourceEpoch;
@@ -1026,6 +1040,7 @@ bool Processor::loadLanePreset(const String& xml,const String& name) {
         laneUndo.reset();
         const bool sourceChanged=bool(samples)||breakTake.audio||take->audio||breakRack.rack||rack->rack;
         metadataChanged=sourceChanged || lanePreset.name!=name || lanePreset.factoryIndex>=0;
+        cancelAudition();
         lanePreset={name,-1};
         if(samples) imported=std::move(*samples);
         invalidateBreakImport();
@@ -1801,6 +1816,7 @@ void Processor::setStateInformation(const void* b,int n) {
         state.replaceState(saved);
         {
             const ScopedLock lock(meta);
+            cancelAudition();
             imported=std::move(samples);
             lanePreset=std::move(selection);
             invalidateBreakImport();
