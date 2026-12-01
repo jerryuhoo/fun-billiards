@@ -1371,18 +1371,18 @@ bool Processor::fire(bool random, uint32_t seed, bool reroll) {
     const auto requestedGeneration=playGeneration.load();
     const auto sr=std::clamp(hostRate.load(),8000.,192000.);
     std::shared_ptr<Scene> rolledScene;
-    auto& rng=Random::getSystemRandom();
-    p.seed=seed?seed:uint32_t(rng.nextInt());
+    p.seed=seed?seed:uint32_t(Random::getSystemRandom().nextInt());
     if(random) {
+        Random rng(p.seed);
         auto draw=[&] {
             p.angle=double(rng.nextInt(360)-180);p.power=.01*double(40+rng.nextInt(61));
         };
         draw();
         if(p.rack.enabled) {
-            // Retry weak shots that stop before making contact.
+            // The dice promises a Take. A scratch alone only sounds with Pocket Sound on.
             for(int i=0;i<3;++i) {
                 auto scene=traceBreak(p);
-                if(!scene.hits.empty() || scene.called>=0 || scene.lastRailPocketTime()>=0.) {
+                if(!scene.hits.empty() || scene.called>=0 || (p.rack.pocketSound && scene.lastRailPocketTime()>=0.)) {
                     rolledScene=std::make_shared<Scene>(std::move(scene));break;
                 }
                 draw();

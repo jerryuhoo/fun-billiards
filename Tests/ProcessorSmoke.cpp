@@ -154,6 +154,15 @@ int main(int argc,char** argv) {
             rb::Processor recall;recall.setStateInformation(state.getData(),int(state.getSize()));
             check(recall.params().rack.pocketSound && recall.resetFreeTable() && !recall.params().rack.pocketSound,
                   "Pocket Sound must persist in projects and reset to off");
+            // This seed draws the same clean scratch as the manual shot above.
+            constexpr uint32_t scratchSeed=24437;
+            check(p.fire(true,scratchSeed),"Could not roll a shot with Pocket Sound");ready(p);
+            check(p.get("angle")==-112 && p.latest()->take.scene.pocketAt[0]==0 && p.takeCount()==2,
+                  "The dice should keep a pocket-only shot when its pocket is audible");
+            sound->setToggleState(false,sendNotificationSync);
+            check(p.fire(true,scratchSeed),"Could not roll a shot with silent pockets");ready(p);
+            check(p.get("angle")!=-112 && p.latest()->take.audibleHits>0 && p.takeCount()==3,
+                  "The dice must retry a silent scratch and record an audible shot");
         }
         {
             rb::Processor p; Host h; p.setPlayHead(&h);p.prepareToPlay(48000.,256);
