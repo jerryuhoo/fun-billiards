@@ -1,6 +1,6 @@
 // Include after ProcessorSmoke's check(), ready(), saveLaneTake() and Host.
 static void verifyLongBreakRegression() {
-    constexpr double rate=8000.;
+    static constexpr double rate=8000.;
     Host host;host.bpm=30.;host.ppq=0.;
     rb::Processor p;
     p.setPlayHead(&host);p.prepareToPlay(rate,256);
